@@ -197,7 +197,8 @@ class RolePermissionController extends Controller
       $role = Role::findOrFail($id);
 
       if($role){
-        $this->updatemodule();
+        // Audit run-5 W1: no longer rebuilds (truncates) the module/permission tables on every GET —
+        // the 2026_11_28 migration seeds them once if empty.
 
         $permissions = Permission::get();
         $modules = AdminModule::with(['module_permissions'])->orderBy('name')->get();

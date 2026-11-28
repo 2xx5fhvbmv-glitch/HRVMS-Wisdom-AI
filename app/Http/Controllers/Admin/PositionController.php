@@ -273,7 +273,8 @@ class PositionController extends Controller
         $position = Position::findOrFail($id);
 
         if($position){
-          $this->updatemodule();
+          // Audit run-5 W1: no longer rebuilds (truncates) the module/permission tables on every GET —
+          // the 2026_11_28 migration seeds them once if empty.
 
           $permissions = ResortPermission::get();
           $modules = ResortModule::with(['module_permissions'])->orderBy('name')->get();

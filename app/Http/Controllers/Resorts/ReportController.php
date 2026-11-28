@@ -316,6 +316,9 @@ class ReportController extends Controller
 
         // ---- Base query: resort + department scoping + created_at date range ----
         $query = DB::table($table);
+        if (Schema::hasColumn($table, 'deleted_at')) {
+            $query->whereNull("$table.deleted_at"); // audit run-5 P19: soft-deleted rows stay out of reports
+        }
         if (Schema::hasColumn($table, 'resort_id')) {
             $query->where("$table.resort_id", $this->resort->resort_id);
         }

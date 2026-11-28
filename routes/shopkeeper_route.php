@@ -1,6 +1,5 @@
 <?php
 
-Route::get('shopkeeper/payment/confirm-purchased/{id}', ['App\Http\Controllers\Shopkeeper\PaymentController','confirmPurchased'])->name('dashboard.payment.confirm');
 
 /** Routes without login ***/
 Route::prefix('shopkeeper')->namespace('Shopkeeper')->group(function () {
@@ -32,7 +31,6 @@ Route::prefix('shopkeeper')->middleware(['auth:shopkeeper','forcePasswordChange:
     Route::put('/products/inline-update/{id?}', 'ConfigurationController@inlineUpdate')->name('shopkeeper.products.inlineUpdate');
   
     Route::get('/products/export', 'ConfigurationController@exportProducts')->name('shopkeeper.products.download');
-    Route::post('/products/Import', 'ConfigurationController@ImportProducts')->name('shopkeeper.products.import');
     Route::post('products/import/preview', 'ConfigurationController@importPreview')->name('shopkeeper.products.import.preview');
     Route::post('products/imports/submit', 'ConfigurationController@submit')->name('shopkeeper.products.import.submit');
 

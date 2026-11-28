@@ -516,7 +516,8 @@ $('#send-reminder-btn').on('click', function (e) {
 function sendEmploymentCertificate() {
     $.ajax({
         url: "{{ route('people.exit-clearance.employement-certificate', base64_encode($exit_clearance->id)) }}",
-        type: 'GET',
+        type: 'POST',
+        data: { _token: '{{ csrf_token() }}' },
         success: function (response) {
             if (response && response.success) {
                 toastr.success(response.message || 'Certificate sent.', 'Success', { positionClass: 'toast-bottom-right' });

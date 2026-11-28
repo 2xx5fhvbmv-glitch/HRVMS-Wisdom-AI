@@ -187,6 +187,7 @@ class ConfigrationController extends Controller
     //    Geo Location
     public function GeoLocation(Request $request)
     {
+        if ($guard = $this->requireHrAccess()) return $guard; // audit run-5 W21: base geofence decides every punch
         try
         {
             DB::beginTransaction();

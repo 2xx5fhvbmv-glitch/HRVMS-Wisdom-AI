@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Mail;
 use Auth;
 use Config;
 use Common;
+use App\Helpers\StorageHelper;
 use DB;
 use Carbon\Carbon;
 
@@ -1279,6 +1280,9 @@ class ExitClearanceController extends Controller
 
     public function employementCertificate(Request $request, $id)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W5
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         $id = base64_decode($id);
        
         $page_title = 'Employement Certificate';
@@ -1372,6 +1376,8 @@ class ExitClearanceController extends Controller
             $probationLetterTemplate->content
         );
         $letterContent = strtr($letterContent, $placeholders);
+        // Audit run-5: the template and the employee fields go into DomPDF raw — strip scripts/remote tricks.
+        $letterContent = \Mews\Purifier\Facades\Purifier::clean($letterContent, 'richtext');
 
         // Render the PDF through the shared letterhead wrapper so the
         // resort's configured Letterhead & E-signature is applied at the
@@ -1412,24 +1418,31 @@ class ExitClearanceController extends Controller
         // (resort-uploaded headers/footers/signatures live on disk).
         $pdf->getDomPDF()->getOptions()->set('isRemoteEnabled', true);
         
-        $directory = public_path(config('settings.experienceLetters')).'/' . $this->resort->resort->resort_id.'/'.$employee->Emp_id;
-        if (!file_exists($directory)) {
-            mkdir($directory, 0777, true);
-        }
-
-        $pdfPath = $directory . '/' . $employee->Emp_id . '.pdf';
-       
-        file_put_contents($pdfPath, $pdf->output());
+        // Audit run-5 W5: was written to a predictable public path (public/<experienceLetters>/<resort>/<Emp_id>/<Emp_id>.pdf)
+        // anyone could download. Attach from a temp file, keep the copy on the private disk via StorageHelper.
+        $pdfBytes = $pdf->output();
+        $tmp = tempnam(sys_get_temp_dir(), 'cert');
+        $pdfPath = $tmp . '.pdf';
+        file_put_contents($pdfPath, $pdfBytes);
+        StorageHelper::put(
+            config('settings.experienceLetters') . '/' . $resort_id . '/' . $employee->Emp_id . '/' . \Illuminate\Support\Str::random(32) . '.pdf',
+            $pdfBytes,
+            ['visibility' => 'private']
+        );
 
         $employeeResignation->certificate_issue = 'yes';
         $employeeResignation->save();
         // Send email
-        Mail::to($employee->resortAdmin->email)->send(new EmployementCertificateMail($employee, $pdfPath, $type, $resort,$employeeResignation));
+        try {
+            Mail::to($employee->resortAdmin->email)->send(new EmployementCertificateMail($employee, $pdfPath, $type, $resort,$employeeResignation));
+        } finally {
+            @unlink($pdfPath);
+            @unlink($tmp);
+        }
 
         return response()->json([
             'success' => true,
             'message' => 'Employment certificate sent to ' . $employee->resortAdmin->email . ' successfully.',
-            'pdf_path' => $pdfPath,
         ]);
     }
 
@@ -1524,6 +1537,9 @@ class ExitClearanceController extends Controller
 
     public function getStatus(Request $request)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W5
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         $id = $request->resignation_id;
         $resort_id = $this->resort->resort_id;
 

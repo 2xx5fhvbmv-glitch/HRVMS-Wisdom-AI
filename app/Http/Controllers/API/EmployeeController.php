@@ -308,12 +308,12 @@ class EmployeeController extends Controller
             || (in_array($rank, [1, 2, 3, 4], true) && Common::isHRDepartment($employee->Dept_id ?? null))) {
             return null;
         }
-        $ids = [(int) $employee->id];
+        // Anyone with reports sees their reports (run-5: was MGR/SUP only, so e.g. a line-rank
+        // reporting manager lost their team's balances); HOD/EXCOM also see their department.
+        $ids = array_merge([(int) $employee->id], (array) Common::getSubordinates($employee->id));
         if (in_array($rank, [1, 2], true)) {
             $deptIds = Common::getScopedDepartmentIds($employee) ?? [];
             $ids = array_merge($ids, Employee::where('resort_id', $resortId)->whereIn('Dept_id', $deptIds)->pluck('id')->all());
-        } elseif (in_array($rank, [4, 5], true)) {
-            $ids = array_merge($ids, Common::getSubordinates($employee->id));
         }
         return array_values(array_unique(array_map('intval', $ids)));
     }

@@ -270,6 +270,23 @@ return array(
         "enable_remote" => true,
 
         /**
+         * Audit run-5 W22: remote fetching stays on (PDFs embed photos/logos by URL from our own app and the Wasabi
+         * bucket), but only from those hosts — never an arbitrary URL that ended up in the HTML.
+         */
+        "allowed_remote_hosts" => array_values(array_unique(array_filter(array_map(
+            fn ($u) => $u ? strtolower((string) parse_url($u, PHP_URL_HOST)) : null,
+            [
+                env('APP_URL'),
+                env('WASABI_URL'),
+                env('WASABI_ENDPOINT'),
+                // virtual-hosted bucket URLs: <bucket>.<endpoint host>
+                env('WASABI_BUCKET') && env('WASABI_ENDPOINT') ? 'https://' . env('WASABI_BUCKET') . '.' . parse_url(env('WASABI_ENDPOINT'), PHP_URL_HOST) : null,
+                env('AWS_URL'),
+                env('AWS_BUCKET') ? 'https://' . env('AWS_BUCKET') . '.s3.' . env('AWS_DEFAULT_REGION', 'us-east-1') . '.amazonaws.com' : null,
+            ]
+        )))),
+
+        /**
          * A ratio applied to the fonts height to be more like browsers' line height
          */
         "font_height_ratio" => 1.1,

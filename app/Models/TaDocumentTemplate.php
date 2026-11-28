@@ -2,8 +2,6 @@
 
 namespace App\Models;
 
-use App\Helpers\Common;
-use App\Helpers\StorageHelper;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Str;
@@ -32,7 +30,7 @@ class TaDocumentTemplate extends Model
         $folder = Resort::where('id', $resortId)->value('resort_id') ?: $resortId;
         $path = $folder . '/private/talent_acquisition/templates/'
             . $type . '_' . time() . '_' . Str::random(12) . '.docx.enc';
-        StorageHelper::put($path, Common::encryptFileBytes($bytes));
+        ApplicantOfferContract::putPrivate($path, $bytes);   // throws unless written and read back intact
         return $path;
     }
 

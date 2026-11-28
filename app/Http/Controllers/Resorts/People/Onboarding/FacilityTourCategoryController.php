@@ -58,6 +58,9 @@ class FacilityTourCategoryController extends Controller
 
     public function store(Request $request)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W9: facility-tour setup is HR's
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         
         $validator = Validator::make($request->all(), [
             'facilityTourName' => 'required|string|max:255',
@@ -146,6 +149,9 @@ class FacilityTourCategoryController extends Controller
 
     public function update(Request $request, $id)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W9: facility-tour setup is HR's
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
        
         $facilityTourCategory = FacilityTourCategories::where('resort_id', $this->resort->resort_id)->findOrFail($id);
 
@@ -165,6 +171,9 @@ class FacilityTourCategoryController extends Controller
 
     public function destroy($id)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W9: facility-tour setup is HR's
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         $facilityTourCategory = FacilityTourCategories::where('resort_id', $this->resort->resort_id)->findOrFail($id);
     
         if ($facilityTourCategory->image) {
@@ -196,6 +205,9 @@ class FacilityTourCategoryController extends Controller
     }
 
     public function imageUpdate(Request $request){
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W9: facility-tour setup is HR's
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
 
         $validator = Validator::make($request->all(), [
             'image' => 'required|mimes:jpeg,png,jpg,gif,svg,webp,heic,heif|max:4096',
@@ -247,6 +259,9 @@ class FacilityTourCategoryController extends Controller
     
     public function imageDelete(Request $request)
     {
+        if (!Common::canManageEmployeeRecords()) { // audit run-5 W9: facility-tour setup is HR's
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         if($request->type == 'thumbnail'){
             $facilityTourCategory = FacilityTourCategories::where('resort_id', $this->resort->resort_id)->findOrFail($request->id);
             if($facilityTourCategory){

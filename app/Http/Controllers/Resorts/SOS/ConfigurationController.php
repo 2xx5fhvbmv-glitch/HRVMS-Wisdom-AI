@@ -51,6 +51,20 @@ class ConfigurationController extends Controller
             abort(403, 'Unauthorized action.');
         }
     }
+    /** Audit run-5: null when every posted employee / SOS role / SOS team id belongs to this resort, else an error message. */
+    private function foreignSosIds(array $empIds, array $roleIds = [], array $teamIds = []): ?string
+    {
+        $rid = $this->resort->resort_id;
+        $check = function (string $table, array $ids) use ($rid) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+            return count($ids) === DB::table($table)->where('resort_id', $rid)->whereIn('id', $ids)->count();
+        };
+        if (!$check('employees', $empIds)) return 'One or more selected employees are not in this resort.';
+        if (!$check('sos_role_management', $roleIds)) return 'One or more selected roles are not in this resort.';
+        if (!$check('sos_teams', $teamIds)) return 'The selected team is not in this resort.';
+        return null;
+    }
+
     public function index()
     {
         $page_title = "Configuration";
@@ -209,8 +223,16 @@ class ConfigurationController extends Controller
         ]);
 
         $validator->after(function ($validator) use ($request, $resort_id) {
+            // Audit run-5: member and role ids must be this resort's (a foreign employee id put them on our SOS team).
+            if ($msg = $this->foreignSosIds(
+                collect($request->employee ?? [])->pluck('team_member')->flatten()->all(),
+                collect($request->employee ?? [])->pluck('member_role')->flatten()->all()
+            )) {
+                $validator->errors()->add('employee', $msg);
+                return;
+            }
             $pairs = [];
-            foreach ($request->employee as $index => $employeeData) {
+            foreach ((array) $request->employee as $index => $employeeData) {
                 $role = $employeeData['member_role'] ?? null;
                 $members = $employeeData['team_member'] ?? [];
                 if (!is_array($members)) {
@@ -758,6 +780,10 @@ class ConfigurationController extends Controller
         ]);
 
         $validator->after(function ($validator) use ($request, $Main_id) {
+            if ($msg = $this->foreignSosIds([$request->member_id], [$request->role_id], array_filter([$request->team_id]))) { // audit run-5
+                $validator->errors()->add('member_id', $msg);
+                return;
+            }
             if ($request->role_id && $request->member_id) {
 
                 $exists = SOSTeamMemeberModel::where('emp_id', $request->member_id) 
@@ -878,6 +904,14 @@ class ConfigurationController extends Controller
         ]);
 
         $validator->after(function ($validator) use ($request, $resort_id, $id) {
+            // Audit run-5: member and role ids must be this resort's (a foreign employee id put them on our SOS team).
+            if ($msg = $this->foreignSosIds(
+                collect($request->employee ?? [])->pluck('team_member')->flatten()->all(),
+                collect($request->employee ?? [])->pluck('member_role')->flatten()->all()
+            )) {
+                $validator->errors()->add('employee', $msg);
+                return;
+            }
             $pairs = [];
             foreach ($request->employee as $index => $employeeData) {
                 $role = $employeeData['member_role'] ?? null;

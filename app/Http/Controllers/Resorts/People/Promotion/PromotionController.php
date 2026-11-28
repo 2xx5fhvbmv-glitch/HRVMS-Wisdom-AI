@@ -747,6 +747,8 @@ class PromotionController extends Controller
         if (!$promotion) {
             abort(404, 'Promotion not found.');
         }
+        // Audit run-5 U4: salary before/after — HR, the initiator, or one of this promotion's approvers.
+        abort_unless($this->canViewPromotion($promotion), 403, 'Unauthorized action.');
 
         // Live fallback for the budget-exceed warning — promotions submitted
         // before the budgeted_salary column existed have NULL there, so the
@@ -1130,6 +1132,8 @@ class PromotionController extends Controller
         if (!$promotion) {
             abort(404, 'Promotion not found.');
         }
+        // Audit run-5 U4: salary before/after — HR, the initiator, or one of this promotion's approvers.
+        abort_unless($this->canViewPromotion($promotion), 403, 'Unauthorized action.');
 
         // Live fallback so the budget-exceed warning fires even on promotions
         // submitted before the budgeted_salary column existed.
@@ -1411,6 +1415,8 @@ class PromotionController extends Controller
 
     public function exportPDF()
     {
+        // Audit run-5 U4: approved promotions with salaries — HR or the Finance/GM approver pool.
+        abort_unless(Common::canManageEmployeeRecords() || $this->getUserPromotionRole(optional($this->resort->GetEmployee)->id, $this->resort->resort_id), 403, 'Unauthorized action.');
         $promotions = EmployeePromotion::with(['employee.position',
             'employee.department',
             'employee.resortAdmin',
@@ -1426,6 +1432,8 @@ class PromotionController extends Controller
 
     public function exportExcel()
     {
+        // Audit run-5 U4: approved promotions with salaries — HR or the Finance/GM approver pool.
+        abort_unless(Common::canManageEmployeeRecords() || $this->getUserPromotionRole(optional($this->resort->GetEmployee)->id, $this->resort->resort_id), 403, 'Unauthorized action.');
         return Excel::download(new PromotionHistoryExport, 'promotion-history.xlsx');
     }
 
@@ -1563,6 +1571,26 @@ class PromotionController extends Controller
         }
 
         return collect();
+    }
+
+    /** Audit run-5 U4: HR, the initiator, or anyone who holds (or may act for) one of its approval slots. */
+    private function canViewPromotion(EmployeePromotion $promotion): bool
+    {
+        if (Common::canManageEmployeeRecords() || (int) $promotion->created_by === (int) $this->resort->id) return true;
+        $me = $this->resort->GetEmployee;
+        if (!$me) return false;
+        $resortId = (int) $this->resort->resort_id;
+        $role = $this->getUserPromotionRole($me->id, $resortId);
+        foreach ($promotion->approvals as $a) {
+            if ((int) $a->approved_by === (int) $me->id
+                || Common::hasDelegationAuthority($me->id, $a->approved_by, $resortId)
+                || ($role && $a->approval_rank === $role)) {
+                return true;
+            }
+        }
+        // HOD/EXCOM of the promoted employee's department (the HOD slot's pool).
+        return in_array((int) $me->rank, [1, 2], true)
+            && (int) $me->Dept_id === (int) optional($promotion->employee)->Dept_id;
     }
 
     /**

@@ -49,17 +49,17 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/admins/edit/{id}', 'AdminController@edit')->name('admin.edit');
         Route::post('/admins/update/{id}', 'AdminController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.update');
         Route::delete('/admins/destroy/{id}', 'AdminController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.destroy');
-        Route::get('/admins/inactive/{id}', 'AdminController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.inactive');
-        Route::get('/admins/active/{id}', 'AdminController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.active');
+        Route::post('/admins/inactive/{id}', 'AdminController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.inactive');
+        Route::post('/admins/active/{id}', 'AdminController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.active');
         Route::get('/admins/massremove', 'AdminController@massremove')->middleware('admin.reauth')->name('admin.massremove');
 
         Route::post('/admins/check-email-exists', 'AdminController@checkEmailExists')->name('admin.checkEmailExists');
-        Route::get('/admins/block/{id}', 'AdminController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.block');
-        Route::get('/admins/active/{id}', 'AdminController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.active');
+        Route::post('/admins/block/{id}', 'AdminController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.block');
+        Route::post('/admins/active/{id}', 'AdminController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.active');
 
         /*** Settings ***/
         Route::get('/settings/update', 'SettingsController@updateSettings')->name('settings.update');
-        Route::post('/settings/save', 'SettingsController@saveSettings')->name('settings.save');
+        Route::post('/settings/save', 'SettingsController@saveSettings')->middleware('admin.reauth')->name('settings.save');
 
         /** Email template Module **/
         Route::get('/email-templates', 'EmailTemplateController@index')->name('admin.emailTemplate.index');
@@ -85,8 +85,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/roles/edit-permissions/{id}', 'RolePermissionController@editRolePermissions')->name('admin.role.edit_role_permissions');
         Route::post('/roles/update-permissions/{id}', 'RolePermissionController@updateRolePermissions')->middleware('admin.reauth')->name('admin.role.update_role_permissions');
         Route::get('/roles/massremove', 'RolePermissionController@massremove')->middleware('admin.reauth')->name('admin.role.massremove');
-        Route::get('/roles/block/{id}', 'RolePermissionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.role.block');
-        Route::get('/roles/active/{id}', 'RolePermissionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.role.active');
+        Route::post('/roles/block/{id}', 'RolePermissionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.role.block');
+        Route::post('/roles/active/{id}', 'RolePermissionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.role.active');
 
 
         /**Resorts Module**/
@@ -100,15 +100,11 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::post('/resorts/update/{id}', 'ResortsController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.update');
         Route::delete('/resorts/destroy/{id}', 'ResortsController@destroy')->middleware('admin.reauth')->name('admin.resorts.destroy');
         Route::post('/resorts/restore/{id}', 'ResortsController@restore')->middleware('admin.reauth')->name('admin.resorts.restore');
-        Route::get('/resorts/inactive/{id}', 'ResortsController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.inactive');   // own name: a duplicate name broke route:cache
-        Route::get('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
+        Route::post('/resorts/inactive/{id}', 'ResortsController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.inactive');   // own name: a duplicate name broke route:cache
+        Route::post('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
         Route::get('/resorts/mass-remove', 'ResortsController@massremove')->middleware('admin.reauth')->name('admin.resorts.massremove');
-        Route::get('/resorts/block/{id}', 'ResortsController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.block');
-        Route::get('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
-        Route::post('/resorts/store/image', 'ResortsController@storeImage')->name('admin.resorts.store.image');
-        Route::post('/resorts/delete/image', 'ResortsController@deleteImage')->name('admin.resorts.delete.image');
-        Route::post('/resorts/check-email-exists', 'ResortsController@checkEmailExists')->name('admin.resorts.checkEmailExists');
-        Route::get('/resort/login/{id}', 'ResortsController@loginAsResortAdmin')->name('admin.resorts.login');
+        Route::post('/resorts/block/{id}', 'ResortsController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.block');
+        Route::post('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
 
         /** Resort Data Setup — migrate a client's exports from their previous HR system **/
         Route::get('/resort-data-setup', 'ResortDataSetupController@index')->name('admin.resort_data_setup.index');
@@ -140,8 +136,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::delete('/divisions/destroy/{id}', 'DivisionController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.destroy');
         Route::post('/divisions/update/{id}', 'DivisionController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.update');
         Route::get('/divisions/massremove', 'DivisionController@massremove')->middleware('admin.reauth')->name('admin.divisions.massremove');
-        Route::get('/divisions/inactive/{id}', 'DivisionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.block');
-        Route::get('/divisions/active/{id}', 'DivisionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.active');
+        Route::post('/divisions/inactive/{id}', 'DivisionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.block');
+        Route::post('/divisions/active/{id}', 'DivisionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.divisions.active');
         Route::get('/divisions/sample-sheet', 'DivisionController@downloadSample')->name('admin.divisions.sample');
         Route::post('/divisions/import', 'DivisionController@import')->middleware('admin.reauth')->name('admin.divisions.import');
 
@@ -154,8 +150,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::delete('/department/destroy/{id}', 'DepartmentController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.destroy');
         Route::post('/department/update/{id}', 'DepartmentController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.update');
         Route::get('/department/massremove', 'DepartmentController@massremove')->middleware('admin.reauth')->name('admin.department.massremove');
-        Route::get('/department/inactive/{id}', 'DepartmentController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.block');
-        Route::get('/department/active/{id}', 'DepartmentController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.active');
+        Route::post('/department/inactive/{id}', 'DepartmentController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.block');
+        Route::post('/department/active/{id}', 'DepartmentController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.department.active');
         Route::get('/department/sample-sheet', 'DepartmentController@downloadSample')->name('admin.department.sample');
         Route::post('/department/import', 'DepartmentController@import')->middleware('admin.reauth')->name('admin.department.import');
 
@@ -168,8 +164,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::delete('/sections/destroy/{id}', 'SectionController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.destroy');
         Route::post('/sections/update/{id}', 'SectionController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.update');
         Route::get('/sections/massremove', 'SectionController@massremove')->middleware('admin.reauth')->name('admin.sections.massremove');
-        Route::get('/sections/inactive/{id}', 'SectionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.block');
-        Route::get('/sections/active/{id}', 'SectionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.active');
+        Route::post('/sections/inactive/{id}', 'SectionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.block');
+        Route::post('/sections/active/{id}', 'SectionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.sections.active');
         Route::get('/sections/sample-sheet', 'SectionController@downloadSample')->name('admin.sections.sample');
         Route::post('/sections/import', 'SectionController@import')->middleware('admin.reauth')->name('admin.sections.import');
 
@@ -184,8 +180,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/positions/massremove', 'PositionController@massremove')->middleware('admin.reauth')->name('admin.positions.massremove');
         Route::get('/positions/edit-permissions/{id}', 'PositionController@editPermissions')->name('admin.positions.edit_permissions');
         Route::post('/positions/update-permissions/{id}', 'PositionController@updatePermissions')->middleware('admin.reauth')->whereNumber('id')->name('admin.positions.update_permissions');
-        Route::get('/positions/inactive/{id}', 'PositionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.positions.block');
-        Route::get('/positions/active/{id}', 'PositionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.positions.active');
+        Route::post('/positions/inactive/{id}', 'PositionController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.positions.block');
+        Route::post('/positions/active/{id}', 'PositionController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.positions.active');
         Route::get('/positions/sample-sheet', 'PositionController@downloadSample')->name('admin.positions.sample');
         Route::post('/positions/import', 'PositionController@import')->middleware('admin.reauth')->name('admin.positions.import');
 
@@ -198,8 +194,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::delete('/notifications/destroy/{id}', 'NotificationController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.destroy');
         Route::post('/notifications/update/{id}', 'NotificationController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.update');
         Route::get('/notifications/massremove', 'NotificationController@massremove')->middleware('admin.reauth')->name('admin.notifications.massremove');
-        Route::get('/notifications/block/{id}', 'NotificationController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.block');
-        Route::get('/notifications/active/{id}', 'NotificationController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.active');
+        Route::post('/notifications/block/{id}', 'NotificationController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.block');
+        Route::post('/notifications/active/{id}', 'NotificationController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.notifications.active');
 
         /**Public Holidays Module **/
         Route::get('/public_holidays', 'PublicHolidayController@index')->name('admin.public_holidays.index');
@@ -210,8 +206,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::delete('/public_holidays/destroy/{id}', 'PublicHolidayController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.destroy');
         Route::post('/public_holidays/update/{id}', 'PublicHolidayController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.update');
         Route::get('/public_holidays/massremove', 'PublicHolidayController@massremove')->middleware('admin.reauth')->name('admin.public_holidays.massremove');
-        Route::get('/public_holidays/inactive/{id}', 'PublicHolidayController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.block');
-        Route::get('/public_holidays/active/{id}', 'PublicHolidayController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.active');
+        Route::post('/public_holidays/inactive/{id}', 'PublicHolidayController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.block');
+        Route::post('/public_holidays/active/{id}', 'PublicHolidayController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.public_holidays.active');
 
         //Permission module
 
@@ -222,8 +218,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/modules/edit/{id}', ['App\Http\Controllers\Admin\ModuleController','edit'])->name('admin.Modules.edit');
         Route::delete('/modules/destroy/{id}', ['App\Http\Controllers\Admin\ModuleController','destroy'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.destroy');
         Route::post('/modules/update/{id}', ['App\Http\Controllers\Admin\ModuleController','update'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.update');
-        Route::get('/modules/block/{id}', ['App\Http\Controllers\Admin\ModuleController','block'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.block');
-        Route::get('/modules/active/{id}', ['App\Http\Controllers\Admin\ModuleController','active'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.active');
+        Route::post('/modules/block/{id}', ['App\Http\Controllers\Admin\ModuleController','block'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.block');
+        Route::post('/modules/active/{id}', ['App\Http\Controllers\Admin\ModuleController','active'])->middleware('admin.reauth')->whereNumber('id')->name('admin.Modules.active');
         Route::get('/admins/modules/massremove', ['App\Http\Controllers\Admin\ModuleController','massremove'])->middleware('admin.reauth')->name( 'admin.Modules.massremove');
 
         Route::get('/module-pages/list', ['App\Http\Controllers\Admin\ModulesPagesController','index'])->name('admin.ModulePages.index');
@@ -232,8 +228,8 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/module-pages/edit/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','edit'])->name('admin.ModulePages.edit');
         Route::delete('/module-pages/destroy/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','destroy'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.destroy');
         Route::post('/module-pages/update/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','update'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.update');
-        Route::get('/module-pages/block/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','block'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.block');
-        Route::get('/module-pages/active/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','active'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.active');
+        Route::post('/module-pages/block/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','block'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.block');
+        Route::post('/module-pages/active/{id}', ['App\Http\Controllers\Admin\ModulesPagesController','active'])->middleware('admin.reauth')->whereNumber('id')->name('admin.ModulePages.active');
         Route::get('/admins/module-pages/massremove', ['App\Http\Controllers\Admin\ModulesPagesController','ModulesPagesmassremove'])->middleware('admin.reauth')->name( 'admin.ModulePages.massremove');
 
 
@@ -260,14 +256,13 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
       Route::delete('/support-categories/destroy/{id}', 'SupportCategoryController@destroy')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.destroy');
       Route::post('/support-categories/update/{id}', 'SupportCategoryController@update')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.update');
       Route::get('/support-categories/massremove', 'SupportCategoryController@massremove')->middleware('admin.reauth')->name('admin.support_categories.massremove');
-      Route::get('/support-categories/block/{id}','SupportCategoryController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.block');
-      Route::get('/support-categories/active/{id}', 'SupportCategoryController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.active');
+      Route::post('/support-categories/block/{id}','SupportCategoryController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.block');
+      Route::post('/support-categories/active/{id}', 'SupportCategoryController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.support_categories.active');
       
       //Support module
 
       Route::get('/supports', 'SupportController@index')->name('admin.supports.index');
       Route::get('/supports/list', 'SupportController@list')->name('admin.supports.list');
-      Route::get('/supports/edit/{id}', 'SupportController@edit')->name('admin.supports.edit');
       Route::get('/admin/supports/view/{id}', 'SupportController@view')->name('admin.supports.view');
       Route::post('/supports/update-ticket-status', 'SupportController@updateStatus')->name('admin.supports.updateStatus');
       Route::post('/supports/{id}/assign', 'SupportController@assignTicket')->name('admin.supports.assign');

@@ -120,7 +120,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
          Route::get('payroll/dashboard/estimate-breakdown', 'Payroll\DashboardController@estimateBreakdownJson')->name('payroll.dashboard.estimate-breakdown');
          Route::get('payroll/dashboard/estimate-activity', 'Payroll\DashboardController@estimateActivityJson')->name('payroll.dashboard.estimate-activity');
          //Performance Module
-         Route::get('performance/hr-dashboard', 'Performance\PerformanceDashboardController@HR_Dashobard')->name('Performance.HrdashboardAlt');   // own name: a duplicate name broke route:cache
+         // (performance/hr-dashboard removed: an unused second URL for Performance.Hrdashboard that skipped its page check)
          Route::get('performance/hod-dashboard', 'Performance\PerformanceDashboardController@Hod_dashboard')->name('Performance.HODdashboard');
          Route::get('performance/admin-dashboard', 'Performance\PerformanceDashboardController@Admin_dashboard')->name('Performance.admindashboard');
 
@@ -190,8 +190,6 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     });
 
     Route::get('/people/exit/clearance-staticstics', 'People\DashboardController@exitClearanceStaticstics')->name('people.exit-interview.staticstics');
-    Route::post('talent-acquisition/attandances', 'TalentAcquisitionDashboardController@getAttandanceData')->name('resort.recruitement.getAttandanceData');
-    Route::get('talent-acquisition/send/birthday-notification/{emp_id}', 'TalentAcquisitionDashboardController@sendBirthdayNotification')->name('resort.recruitement.send.birthday-notification');
     /** Filled position page */
     Route::get('/workforce-planning/filled-position', 'WorkforcePlanningDashboardController@filledpositions')->name('resort.workforceplan.filledpositions');
     // Listing all filled postions with DataTables
@@ -319,7 +317,6 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::get('/benifit-grid/edit/{id}', 'BenifitGridController@edit')->name('resort.benifitgrid.edit');
     Route::get('/benifit-grid/view/{id}', 'BenifitGridController@view')->name('resort.benifitgrid.view');
     Route::post('/benifit-grid/update/{id}', 'BenifitGridController@update')->name('resort.benifitgrid.update');
-    Route::delete('/benifit-grid/delete/{id}', 'BenifitGridController@destroy')->name('resort.benifitgrid.delete');
     Route::get('/benifit-grid/pdf/{id}', 'BenifitGridController@pdf')->name('resort.benefitgrid.pdf');
 
     /**Occupancy **/
@@ -525,7 +522,6 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
 
     Route::post('/talent-acquisition/get-applicant-wise-grid-wise', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','getApplicantWiseGridWise'])->name('resort.ta.getApplicantWiseGridWise');
     Route::get('/talent-acquisition/get-applicant-wise-notes/{id}', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','getApplicantWiseNotes'])->name('resort.ta.getApplicantWiseNotes');
-    Route::get('/talent-acquisition/sortlisted-applicants/{id}', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','SortlistedApplicants'])->name('resort.ta.SortlistedApplicants');
     Route::post('/talent-acquisition/interview-request', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','InterviewRequest'])->name('resort.ta.InterviewRequest');
     Route::post('/talent-acquisition/send-interview-email', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','SendInterviewEmail'])->name('resort.ta.SendInterviewEmail');
     Route::post('/talent-acquisition/reschedule-interview', ['App\Http\Controllers\Resorts\TalentAcquisition\ApplicantsController','RescheduleInterview'])->name('resort.ta.RescheduleInterview');
@@ -595,7 +591,6 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
 
     Route::get('/offline-interview', 'TalentAcquisition\OfflineInterviewController@index')->name('offline-interview.index');
 
-    Route::post('/create-job-ad', 'TalentAcquisitionDashboardController@createJobAd')->name('job-advertise.create');
     Route::post( '/top-hiring-sources', 'TalentAcquisitionDashboardController@topHiringSources')->name('resort.ta.topHiringSources');
     Route::get( '/talent-acquisition/get-offline-interview', ['App\Http\Controllers\Resorts\TalentAcquisition\OfflineInterviewController','create'])->name('offline-interview.create');
 
@@ -607,6 +602,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post('/offline-interview/save-step-4', 'TalentAcquisition\OfflineInterviewController@saveStep4')->name('offline-interview.saveStep4');
     Route::post('/offline-interview/finalize',    'TalentAcquisition\OfflineInterviewController@finalize')->name('offline-interview.finalize');
     Route::delete('/offline-interview/{id}',      'TalentAcquisition\OfflineInterviewController@destroy')->name('offline-interview.destroy')->where('id', '[0-9]+');
+    Route::get('/offline-interview/document/{id}', 'TalentAcquisition\OfflineInterviewController@downloadDocument')->name('offline-interview.document')->where('id', '[0-9]+');
 
     //End of Talent Acquisition
 
@@ -766,7 +762,6 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::get('accommodation/inventory/category/index', 'Accommodation\ConfigrationController@InvenotryCatIndex')->name('resort.accommodation.config.InvenotryCatIndex');
     Route::put('/accommodation/inventory/category/inline-update/{id?}', 'Accommodation\ConfigrationController@CategoryUpdate')->name('resort.accommodation.inlineCatUpdate');
     Route::delete('/accommodation/inventory/category/inline-destroy/{id}', 'Accommodation\ConfigrationController@Catdestory')->name('resort.accommodation.Catdestory');
-    Route::post('accommodation/check-room-exists', 'Accommodation\ConfigrationController@checkRoomIsExits')->name('resort.accommodation.config.checkRoomIsExits');
 
 
 
@@ -1201,7 +1196,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::put('grievance-and-disciplinary/grievance-category/inline-update/{id?}', 'GrievanceAndDisciplinery\ConfigurationController@GrievanceCatAndSubCategoryinlineUpdate')->name('GrievanceAndDisciplinery.config.GrievanceCatAndSubCategoryinlineUpdate');
     Route::delete('grievance-and-disciplinary/grievance-category/destroy/{id}', 'GrievanceAndDisciplinery\ConfigurationController@GrievanceCatAndSubCategoryDestory')->name('GrievanceAndDisciplinery.config.GrievanceCatAndSubCategoryDestory');
 
-   Route::post('grievance-and-disciplinary/grievance-delegation-rule-store',  'GrievanceAndDisciplinery\ConfigurationController@GrievanceDelegationRuleStore')->name('GrievanceAndDisciplinery.config.GrieDelegationRuleStore');
+   Route::post('grievance-and-disciplinary/grievance-delegation-rule-store',  'GrievanceAndDisciplinery\ConfigurationController@GrieDelegationRuleStore')->name('GrievanceAndDisciplinery.config.GrieDelegationRuleStore');
     Route::get('grievance-and-disciplinary/index-grievance-delegation-rule', 'GrievanceAndDisciplinery\ConfigurationController@IndexGrievanceDelegationRule')->name('GrievanceAndDisciplinery.config.IndexGrievanceDelegationRule');
     Route::put('grievance-and-disciplinary/grievance-delegation-rule-inline-update/{id?}','GrievanceAndDisciplinery\ConfigurationController@GrievanceDelegeationRuleinlineUpdate')->name('GrievanceAndDisciplinery.config.GrievanceDelegeationRuleinlineUpdate');
     Route::delete('grievance-and-disciplinary/grievance-delegation-rule-destroy/{id}', 'GrievanceAndDisciplinery\ConfigurationController@GrievanceDelegeationRuleDestory')->name('GrievanceAndDisciplinery.config.GrievanceDelegeationRuleDestory');
@@ -1224,7 +1219,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
 Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAndDisciplinery\ConfigurationController@GrievanceCommitteeStore')->name('GrievanceAndDisciplinery.config.GrievanceCommitteeStore');
     Route::get('grievance-and-disciplinary/grievance-committee-index', 'GrievanceAndDisciplinery\ConfigurationController@GrivanceCommitteeIndex')->name('GrievanceAndDisciplinery.config.GrivanceCommitteeIndex');
     Route::put('grievance-and-disciplinary/grievance-committee-inline-update/{id?}', 'GrievanceAndDisciplinery\ConfigurationController@GrivanceCommitteeinlineUpdate')->name('GrievanceAndDisciplinery.config.GrivanceCommitteeinlineUpdate');
-    Route::delete('grievance-and-disciplinary/grievance-committees-destroy/{id}', 'GrievanceAndDisciplinery\GrivanceController@GrivevanceCommitteesDestory')->name('GrievanceAndDisciplinery.config.GrivevanceCommitteesDestory');
+    Route::delete('grievance-and-disciplinary/grievance-committees-destroy/{id}', 'GrievanceAndDisciplinery\ConfigurationController@GrivevanceCommitteesDestory')->name('GrievanceAndDisciplinery.config.GrivevanceCommitteesDestory');
 
 
 
@@ -1446,12 +1441,12 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::post('file-manage/move-folder', 'FileManagment\FileManageController@MoveFolder')->name('FileManage.MoveFolder');
       Route::post('file-manage/advance-search', 'FileManagment\FileManageController@AdvanceSearch')->name('FileManage.AdvanceSearch');
       Route::get('file-manage/get-uncategorized-doc', 'FileManagment\DashboardController@GetUncategorizedDoc')->name('FileManage.GetUncategorizedDoc');
-      Route::post('file-manage/auditlog', 'FileManagment\FileManageController@Auditlog')->name('FileManage.Auditlog');
 
       Route::get('file-manage/audit-logs/dashboard-list', 'FileManagment\DashboardController@AuditLogsDashboardList')->name('FileManage.AuditLogsDashboardList');
       Route::get('file-manage/audit-logs/list', 'FileManagment\FileManageController@AuditLogsList')->name('FileManage.AuditLogsList');
 
       Route::post('file-manage/audit-log/store', 'FileManagment\FileManageController@AuditlogStore')->name('FileManage.AuditlogStore');
+
 
 
 
@@ -1843,7 +1838,6 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       Route::get('people/advance-salary-repayment-tracker/list','People\Employee\AdvanceSalaryRepaymentTrackerController@list')->name('people.advance-salary-repayment-tracker.list');
       Route::get('people/advance-salary-repayment-tracker/show/{id}','People\Employee\AdvanceSalaryRepaymentTrackerController@show')->name('people.advance-salary-repayment-tracker.show');
 
-      Route::post('people/advance-salary-repayment-tracker/update-status','People\Employee\AdvanceSalaryRepaymentTrackerController@updateStatus')->name('people.advance-salary-repayment-tracker.update-status');
       Route::post('people/advance-salary-repayment-tracker/update','People\Employee\AdvanceSalaryRepaymentTrackerController@update')->name('people.advance-salary-repayment-tracker.update');
       Route::post('people/advance-salary-repayment-tracker/addNote','People\Employee\AdvanceSalaryRepaymentTrackerController@addNote')->name('people.advance-salary-repayment-tracker.addNotes');
       Route::post('people/advance-salary-repayment-tracker/mark-as-complete/{id}','People\Employee\AdvanceSalaryRepaymentTrackerController@markAsComplete')->name('people.advance-salary-repayment-tracker.markAsComplete');
@@ -2047,7 +2041,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       Route::post('people/exit-clearance/department-response-store', 'People\ExitClearance\ExitClearanceController@departmentFormResponseStore')->name('people.exit-clearance.department-response-store');
       Route::post('people/exit-clearance/employee-response-store', 'People\ExitClearance\ExitClearanceController@employeeFormResponseStore')->name('people.exit-clearance.employee-response-store');
 
-      Route::get('people/exit-clearance/employee-certificate/{id}', 'People\ExitClearance\ExitClearanceController@employementCertificate')->name('people.exit-clearance.employement-certificate');
+      Route::post('people/exit-clearance/employee-certificate/{id}', 'People\ExitClearance\ExitClearanceController@employementCertificate')->name('people.exit-clearance.employement-certificate');
       Route::get('people/exit-clearance/send-reminder/{id}', 'People\ExitClearance\ExitClearanceController@sendReminder')->name('people.exit-clearance.sendReminder');
 
       Route::get('people/exit-clearance/get-status', 'People\ExitClearance\ExitClearanceController@getStatus')->name('people.exit-clearance.get-status');
@@ -2134,7 +2128,6 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
 
     Route::get('report/edit/{id}', 'ReportController@edit')->name('reports.edit');
 
-    Route::put('report/{report}', 'ReportController@update')->name('resort.report.update');
     Route::post('report/ai-inside', 'ReportController@AiInsideReport')->name('reports.AiInsideReport');
 
     // Predefined Workforce Planning reports (Option B — computed, dept-scoped).

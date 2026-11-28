@@ -253,9 +253,20 @@ class InAppNotificationController extends Controller
           // count for the current sendMobileNotification signature) — the
           // birthday-wish reply never reached the recipient by any
           // mechanism.
-          if ($user) {
-              Common::sendMobileNotification($user->resort_id, 2, null, null, 'Birthday Wish', $request->message, 'Birthday', [$user->id], null);
+          // run-5 W11: only on the recipient's birthday, short, signed with the sender's name, once per sender->recipient per day.
+          $message                                      =   trim(strip_tags((string) $request->message));
+          $dob                                          =   $user && $user->dob ? rescue(fn () => \Carbon\Carbon::parse($user->dob), null, false) : null;
+          if (!$user || !$dob || $dob->format('m-d') !== now()->format('m-d')) {
+            return response()->json(['success' => false, 'message' => 'Birthday wishes can only be sent on the employee\'s birthday.'], 422);
           }
+          if ($message === '' || mb_strlen($message) > 300) {
+            return response()->json(['success' => false, 'message' => 'Message must be 1-300 characters.'], 422);
+          }
+          if (!\Illuminate\Support\Facades\Cache::add('birthday-wish:' . $this->user->id . ':' . $user->id . ':' . now()->toDateString(), 1, now()->endOfDay())) {
+            return response()->json(['success' => false, 'message' => 'You have already sent a birthday wish today.'], 429);
+          }
+          $sender                                       =   trim(($this->user->first_name ?? '') . ' ' . ($this->user->last_name ?? ''));
+          Common::sendMobileNotification($user->resort_id, 2, null, null, 'Birthday Wish', $sender . ': ' . $message, 'Birthday', [$user->id], null);
 
           return response()->json([
             'success'                                   =>  true,

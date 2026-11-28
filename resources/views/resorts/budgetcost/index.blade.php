@@ -447,7 +447,7 @@ $(document).ready(function()
             </td>
             <td class="py-1">
                 <div class="form-group">
-                    <input type="text" name="particulars" class="form-control" value="${currentParticulars}" />
+                    <input type="text" name="particulars" class="form-control" value="${$('<i>').text(currentParticulars).html().replace(/"/g, '&quot;')}" />
                 </div>
             </td>
             <td class="py-1">
@@ -593,7 +593,7 @@ $(document).ready(function()
                     // Update the row with new values
                     var updatedRowHtml = `
                         <td class="text-nowrap">${updatedName}</td>
-                        <td class="text-nowrap">${updatedParticulars}</td>
+                        <td class="text-nowrap">${$('<i>').text(updatedParticulars).html()}</td>
                         <td class="text-nowrap">${updatedAmount}</td>
                         <td class="text-nowrap">${updatedAmountUnit}</td>
                         <td class="text-nowrap">${updatedType}</td>

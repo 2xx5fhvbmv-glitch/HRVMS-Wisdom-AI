@@ -65,7 +65,10 @@ class SitesettignsController extends Controller
             // 'DollertoMVR' => 'required|numeric|string|min:2|max:7', // Ensures DollertoMVR is numeric and has 2 to 7 characters
             'footer_img' => 'mimes:jpeg,png,jpg,gif,webp,heic,heif',
             'currency' => 'required',
+            // Audit run-5 W16: every salary/budget conversion uses this rate — refuse a typo like 1.542 or 154.2.
+            'DollertoMVR' => 'nullable|numeric|between:10,20',
         ], [
+            'DollertoMVR.between' => 'The Dollar to MVR rate must be between 10 and 20.',
             'profile_picture.mimes' => 'The profile picture must be a file of type: jpeg, png, jpg, gif, webp, heic, heif.',
             'MVRtoDoller.numeric' => 'The MVR to Dollar conversion must be a numeric value.',
             // 'MVRtoDoller.min' => 'The MVR to Dollar conversion must be at least :min characters.',
@@ -98,6 +101,10 @@ class SitesettignsController extends Controller
                             ? (float) $request->DollertoMVR
                             : 15.42;
                         $mvrToDollarDerived = 1.0 / $dollarToMvr;
+                        $oldRate = ResortSiteSettings::where('resort_id', $resort_id)->value('DollertoMVR');
+                        if ((float) $oldRate !== $dollarToMvr) {
+                            \Log::info('FX rate DollertoMVR changed', ['resort_id' => $resort_id, 'old' => $oldRate, 'new' => $dollarToMvr, 'resort_admin_id' => Auth::guard('resort-admin')->id()]);
+                        }
 
                         $collection=['currency' => $currency,
                                         "MVRtoDoller"=>$mvrToDollarDerived,

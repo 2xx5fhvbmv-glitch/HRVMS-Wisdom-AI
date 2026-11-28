@@ -362,6 +362,11 @@ class ResortDataSetupController extends Controller
 
     private function canResorts(string $permission): bool
     {
+        // Audit run-5 N15: there is no admin permission of its own for this importer (it writes a whole resort's
+        // employees, salaries and logins), so everything past the list is for super admins only.
+        if ($permission !== 'view' && (Auth::guard('admin')->user()->type ?? null) !== 'super') {
+            return false;
+        }
         return (bool) Common::hasPermission(config('settings.admin_modules.resorts'), config('settings.permissions.' . $permission));
     }
 }

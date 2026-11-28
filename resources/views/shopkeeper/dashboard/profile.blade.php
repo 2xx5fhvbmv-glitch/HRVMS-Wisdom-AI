@@ -70,6 +70,10 @@
                         </div>
                         <div class="row g-md-4 g-3">
                             <div class="col-md-4">
+                                <label for="current_password" class="form-label">Current Password</label>
+                                <input type="password" id="current_password" name="current_password" class="form-control" autocomplete="current-password" />
+                            </div>
+                            <div class="col-md-4">
                                 <label for="emp-grade-select" class="form-label">Password  </label>
                                 <div class="d-flex">
                                     <input type="password" id="password" name="password" class="form-control" value="{{ old('password')}}" />
@@ -134,6 +138,9 @@ $(document).ready(function(){
                     email: {
                         required: true,
                         email: true,
+                    },
+                    current_password: {
+                        required: function () { return $('#password').val() !== ''; },
                     },
                     password: {
                         minlength: 6,

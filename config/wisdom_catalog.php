@@ -831,10 +831,12 @@ return [
             ],
             'fields' => [
                 'case_id'      => ['col' => 'gs.Grivance_id', 'type' => 'string'],
-                'raised_by'    => ['expr' => "(CASE WHEN gs.Request_Identity_Disclosure = 'No' THEN NULL ELSE TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) END)", 'type' => 'string', 'join' => 'person', 'sensitivity' => 'personal', 'label' => 'Complainant (empty when confidential)'],
+                'raised_by'    => ['expr' => "(CASE WHEN gs.Grivance_Submission_Type IN ('Yes','No') THEN NULL ELSE TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) END)", 'type' => 'string', 'join' => 'person', 'sensitivity' => 'personal', 'label' => 'Complainant (empty when confidential)'],
                 // Audit run-4: like raised_by, withheld on a confidential grievance — a small department would name the complainant.
-                'department'   => ['expr' => "(CASE WHEN gs.Request_Identity_Disclosure = 'No' THEN NULL ELSE d.name END)", 'type' => 'string', 'join' => 'dept', 'label' => 'Complainant\'s department (empty when confidential)'],
-                'confidential' => ['expr' => "(CASE WHEN gs.Request_Identity_Disclosure = 'No' THEN 'yes' ELSE 'no' END)", 'type' => 'string', 'values' => ['yes', 'no']],
+                // Audit run-5 P23: confidential/anonymous is Grivance_Submission_Type ('Yes' = Confidential, 'No' = Anonymous, set
+                // by the submitter); Request_Identity_Disclosure is HR's later identity request and never marked these.
+                'department'   => ['expr' => "(CASE WHEN gs.Grivance_Submission_Type IN ('Yes','No') THEN NULL ELSE d.name END)", 'type' => 'string', 'join' => 'dept', 'label' => 'Complainant\'s department (empty when confidential)'],
+                'confidential' => ['expr' => "(CASE WHEN gs.Grivance_Submission_Type IN ('Yes','No') THEN 'yes' ELSE 'no' END)", 'type' => 'string', 'values' => ['yes', 'no']],
                 'category'     => ['col' => 'gc.Category_Name', 'type' => 'string', 'join' => 'category'],
                 'status'       => ['col' => 'gs.status', 'type' => 'string', 'values' => ['pending', 'in_review', 'resolved', 'closed']],
                 'priority'     => ['col' => 'gs.Priority', 'type' => 'string', 'values' => ['High', 'Medium', 'Low']],
@@ -848,7 +850,7 @@ return [
         // ── Survey ────────────────────────────────────────────────────────────────────────────────────────────
         'survey_participation' => [
             'module'      => 'Survey',
-            'description' => 'One row per employee invited to a survey, with whether they responded. Participation rate = responded yes ÷ invited, per survey and per department. Never shows answers; names only for Neutral (non-anonymous, non-confidential) surveys. The latest survey = the highest start_date.',
+            'description' => 'One row per employee invited to a survey, with whether they responded. Participation rate = responded yes ÷ invited, per survey and per department. Never shows answers; names only for Neutral (non-anonymous, non-confidential) surveys; department is empty for Anonymous surveys. The latest survey = the highest start_date.',
             'table'       => 'survey_employees', 'alias' => 'se',
             'resort'      => null,
             'required'    => ['survey'],
@@ -862,7 +864,9 @@ return [
                 'privacy'        => ['col' => 'ps.survey_privacy_type', 'type' => 'string', 'join' => 'survey', 'values' => ['Anonymous', 'Confidential', 'Neutral']],
                 'start_date'     => ['col' => 'ps.Start_date', 'type' => 'date', 'join' => 'survey'],
                 'end_date'       => ['col' => 'ps.End_date', 'type' => 'date', 'join' => 'survey'],
-                'department'     => ['col' => 'd.name', 'type' => 'string', 'join' => 'dept'],
+                // Audit run-5 P23: an anonymous survey's per-department response flag would identify who answered in a
+                // small team, so its department is withheld (the survey-level rate still works).
+                'department'     => ['expr' => "(CASE WHEN ps.survey_privacy_type = 'Anonymous' THEN NULL ELSE d.name END)", 'type' => 'string', 'join' => 'dept', 'label' => 'Department (empty for Anonymous surveys)'],
                 'responded'      => ['expr' => "(CASE WHEN se.emp_status = 'yes' OR se.Complete_time IS NOT NULL THEN 'yes' ELSE 'no' END)", 'type' => 'string', 'values' => ['yes', 'no']],
                 'name'           => ['expr' => "(CASE WHEN ps.survey_privacy_type = 'Neutral' THEN TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) ELSE NULL END)", 'type' => 'string', 'join' => 'person', 'sensitivity' => 'personal', 'label' => 'Only for Neutral surveys'],
             ],

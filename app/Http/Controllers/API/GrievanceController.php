@@ -64,7 +64,14 @@ class GrievanceController extends Controller
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->first();
             $data                                           =   [
-                'Employee'                                  =>  $Employee,
+                // run-5 U1: explicit fields only (no salary/passport/religion/grid/password hash).
+                'Employee'                                  =>  [
+                    'id' => $Employee->id, 'Emp_id' => $Employee->Emp_id, 'Admin_Parent_id' => $Employee->Admin_Parent_id,
+                    'Dept_id' => $Employee->Dept_id, 'Position_id' => $Employee->Position_id, 'reporting_to' => $Employee->reporting_to,
+                    'DepartmentName' => $Employee->DepartmentName, 'PositionName' => $Employee->PositionName,
+                    'resort_admin' => $Employee->resortAdmin ? ['id' => $Employee->resortAdmin->id, 'first_name' => $Employee->resortAdmin->first_name,
+                        'last_name' => $Employee->resortAdmin->last_name, 'profile_picture' => Common::getResortUserPicture($Employee->Admin_Parent_id)] : null,
+                ],
                 'Superviser'                                =>  $Superviser ? $Superviser->resortAdmin->first_name.' '. $Superviser->resortAdmin->last_name : null
             ];
 

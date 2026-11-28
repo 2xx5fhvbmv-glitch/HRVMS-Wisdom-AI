@@ -84,10 +84,11 @@ class LetterheadSetting extends Model
         if ($bytes === null || $bytes === '') {
             return null;
         }
+        // Audit run-5 W22: raster images only — an SVG (or anything else) can carry script / external fetches into the PDF renderer.
         $info = @getimagesizefromstring($bytes);
         $mime = is_array($info) ? ($info['mime'] ?? null) : null;
-        if (!$mime) {
-            $mime = (new \finfo(FILEINFO_MIME_TYPE))->buffer($bytes) ?: 'application/octet-stream';
+        if (!in_array($mime, ['image/png', 'image/jpeg', 'image/gif', 'image/webp'], true)) {
+            return null;
         }
         return 'data:' . $mime . ';base64,' . base64_encode($bytes);
     }

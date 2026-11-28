@@ -24,7 +24,8 @@ class MoveTaTemplateFiles extends Command
         $moved = $missing = $failed = 0;
 
         TaDocumentTemplate::whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc')
-            ->orderBy('id')->each(function (TaDocumentTemplate $row) use ($dry, $public, &$moved, &$missing, &$failed) {
+            ->orderBy('id')->get()->each(   // get(): moved rows leave the filter, chunked paging would skip some
+                function (TaDocumentTemplate $row) use ($dry, $public, &$moved, &$missing, &$failed) {
                 $old = $row->file_path;
                 if (!$public->exists($old)) {
                     $missing++;
@@ -36,6 +37,8 @@ class MoveTaTemplateFiles extends Command
                     $this->line("#{$row->id} resort {$row->resort_id} {$row->type}: {$old}");
                     return;
                 }
+                // storeFile throws unless the private copy was written and reads back byte-identical (run-5 U5),
+                // so file_path moves and the public copy is deleted only after that check.
                 try {
                     $new = TaDocumentTemplate::storeFile((int) $row->resort_id, $row->type, $public->get($old));
                     $row->file_path = $new;

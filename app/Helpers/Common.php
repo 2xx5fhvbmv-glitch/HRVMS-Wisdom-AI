@@ -9547,8 +9547,8 @@ class Common
                                     <a href="'.$notifUrl.'" class="d-flex profile-dropdown">
                                         '.$avatarHtml.'
                                         <div class="flex-grow-1">
-                                            <h5>'.$ak->type.' '.$stickyBadge.$sosTag.'</h5>
-                                            <p>' .$ak->message.' </p>
+                                            <h5>'.e($ak->type).' '.$stickyBadge.$sosTag.'</h5>
+                                            <p>' .\Mews\Purifier\Facades\Purifier::clean((string) $ak->message).' </p>
                                             <span>'.$timeAgo.'</span>
                                         </div>
                                     </a>

@@ -1409,6 +1409,10 @@ class AccommodationDashboardController extends Controller
 
     public function MainRequestForwordToEmp(Request $request)
     {
+        // Audit run-5 W8: assigning maintenance work is an HR-dashboard action (same rule as ReleaseDecisionController).
+        if (!Common::canManageEmployeeRecords()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
        
 
         DB::beginTransaction();  

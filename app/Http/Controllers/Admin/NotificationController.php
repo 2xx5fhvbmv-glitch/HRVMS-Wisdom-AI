@@ -171,8 +171,9 @@ class NotificationController extends Controller
 
             // Create a new notification
             $notification = new Notification();
-            $notification->name = $request->name;
-            $notification->content = $request->content;
+            // Audit run-5 N13: fanned out into every resort's bell, which renders it as HTML.
+            $notification->name = strip_tags((string) $request->name);
+            $notification->content = \Mews\Purifier\Facades\Purifier::clean((string) $request->content);
             $notification->start_date = $request->start_date;
             $notification->end_date = $request->end_date;
             $notification->notice_color = $request->notice_color;
@@ -258,6 +259,9 @@ class NotificationController extends Controller
 
             // Find the notification and update it
             $notification = Notification::findOrFail($id);
+            // Audit run-5 N13: same cleaning as store().
+            $validatedData['name'] = strip_tags($validatedData['name']);
+            $validatedData['content'] = \Mews\Purifier\Facades\Purifier::clean($validatedData['content']);
             $notification->update($validatedData);
             // Sync the resorts (many-to-many)
 

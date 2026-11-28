@@ -28,6 +28,8 @@ class SecurityProdCheck extends Command
         $this->readonlyUser();
         $this->oauthClients();
         $this->superAdmin();
+        $this->backfills();
+        $this->routePermissions();
         $this->line('');
         $this->line('MANUAL (needs a browser): log in, copy the session cookie, log out, replay the cookie → must be logged out. '
             . 'Change your password in one browser → the other browser must be signed out on its next request.');
@@ -86,7 +88,8 @@ class SecurityProdCheck extends Command
     /** 4. Public folders: nothing executable or HTML-like uploaded where the web server serves it. */
     private function publicFolders(): void
     {
-        foreach (['uploads' => public_path('uploads'), 'storage' => public_path('storage')] as $name => $dir) {
+        // public/public/uploads: an old upload path doubled the prefix, and the web root still serves it (audit run-5).
+        foreach (['uploads' => public_path('uploads'), 'storage' => public_path('storage'), 'public/uploads' => public_path('public/uploads')] as $name => $dir) {
             if (!is_dir($dir)) {
                 $this->result('PASS', "public/{$name}", 'does not exist');
                 continue;
@@ -151,5 +154,33 @@ class SecurityProdCheck extends Command
         }
         $leaked = DB::table('admin_audit_logs')->where(fn ($q) => $q->where('payload', 'like', '%old_pass%')->orWhere('payload', 'like', '%password_confirm%')->orWhere('payload', 'like', '%"password"%'))->count();
         $this->result($leaked ? 'FAIL' : 'PASS', 'admin_audit_logs rows containing password fields', $leaked ? "{$leaked} — purge them (and from backups)" : '0');
+    }
+
+    /** 9. The one-off backfills that move old uploads out of public/ ran (audit run-5): no row still points at a public path. */
+    private function backfills(): void
+    {
+        $checks = [
+            'Offer letters / contracts (php artisan ta:move-offer-files)' => fn () => DB::table('applicant_offer_contracts')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
+            'TA document templates (php artisan ta:move-templates)'      => fn () => DB::table('ta_document_templates')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
+            'Offline-interview documents (php artisan ta:move-offline-interview-files)' => fn () => DB::table('offline_interview_documents')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
+            'Letterheads (php artisan letterhead:move-to-private)'       => fn () => DB::table('letterhead_settings')->where(fn ($q) => $q->where('header_image', 'like', 'uploads/letterheads/%')
+                ->orWhere('footer_image', 'like', 'uploads/letterheads/%')->orWhere('signature_image', 'like', 'uploads/letterheads/%')),
+        ];
+        foreach ($checks as $label => $query) {
+            try {
+                $n = $query()->count();
+                $this->result($n ? 'FAIL' : 'PASS', "Backfill: {$label}", $n ? "{$n} row(s) still point at a public file — run the command" : 'done');
+            } catch (\Throwable $e) {
+                $this->result('WARN', "Backfill: {$label}", 'could not check: ' . $e->getMessage());
+            }
+        }
+    }
+
+    /** 10. Route permission map: report-only until enforce_unmapped is switched on. */
+    private function routePermissions(): void
+    {
+        $on = (bool) config('route_permissions.enforce_unmapped', false);
+        $this->result($on ? 'PASS' : 'WARN', 'route_permissions.enforce_unmapped', $on ? 'on — unmapped routes are denied'
+            : 'off (report-only) — unmapped resort routes are allowed; switch on after reviewing the report log');
     }
 }

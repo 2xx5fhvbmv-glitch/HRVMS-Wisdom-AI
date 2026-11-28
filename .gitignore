@@ -54,3 +54,5 @@ node_modules/
 /docs/
 /SECURITY_AUDIT_REMAINING.md
 /.cursor/
+
+.DS_Store

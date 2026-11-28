@@ -1496,6 +1496,8 @@ class EmployeeController extends Controller
         // employementCertificate() for precedent.
         $letterContent = str_replace('[As per employment records]', $duration, $template->content);
         $letterContent = strtr($letterContent, $placeholders);
+        // Audit run-5: the template and the employee fields go into DomPDF raw — strip scripts/remote tricks.
+        $letterContent = \Mews\Purifier\Facades\Purifier::clean($letterContent, 'richtext');
 
         $defaultEmailBody = '<p>Dear {{employee_name}},</p>'
             . '<p>Please find your ' . e($template->subject ?? 'Employment Verification Letter') . ' attached.</p>'
@@ -1963,6 +1965,7 @@ class EmployeeController extends Controller
             'email' => ['required', 'email:rfc', 'max:191', Rule::unique('resort_admins', 'email')->ignore($employee->Admin_Parent_id)],
             'personal_phone' => ['nullable', 'string', 'max:30'],
         ]);
+        if ($guard = $this->protectedEmailGuard($employee, $request->email)) return $guard;
 
         // Snapshot the audit-loggable fields BEFORE save so we can diff
         // them after. Previously this endpoint silently updated
@@ -1998,21 +2001,41 @@ class EmployeeController extends Controller
         ]);
 
         // Tell the previous address its login email changed, so a takeover can't happen silently.
-        $oldEmail = $oldSnapshot['email'];
-        if ($oldEmail && strcasecmp($oldEmail, (string) $request->email) !== 0) {
-            try {
-                \Illuminate\Support\Facades\Mail::raw(
-                    "The email address used to sign in to your Wisdom AI account was changed to {$request->email} by "
-                    . trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? '')) . ' on ' . now()->format('d M Y H:i')
-                    . ". If you did not expect this, contact your HR department straight away.",
-                    fn ($m) => $m->to($oldEmail)->subject('Your sign-in email was changed')
-                );
-            } catch (\Throwable $e) {
-                \Log::warning('Contact-email change notice failed: ' . $e->getMessage());
-            }
-        }
+        $this->mailOldSignInAddress($oldSnapshot['email'], $request->email);
 
         return response()->json(['success' => true ,'message' => "Contacts Details Updated!"]);
+    }
+
+    /**
+     * Audit run-5 W15: a master admin's or the GM's sign-in email can only be changed by a master admin
+     * (an HR user could otherwise point it at their own inbox and take the account over with a reset).
+     */
+    private function protectedEmailGuard(Employee $employee, $newEmail)
+    {
+        $current = optional($employee->resortAdmin)->email;
+        if ($current === null || strcasecmp($current, (string) $newEmail) === 0) return null;
+        $target = $employee->resortAdmin;
+        $isProtected = ($target->is_master_admin ?? 0) || ($target->type ?? null) === 'super' || (int) $employee->rank === 8;
+        $callerIsMaster = ($this->resort->is_master_admin ?? 0) || ($this->resort->type ?? null) === 'super';
+        if ($isProtected && !$callerIsMaster) {
+            return response()->json(['success' => false, 'message' => "Only the master admin can change this person's sign-in email."], 403);
+        }
+        return null;
+    }
+
+    private function mailOldSignInAddress($oldEmail, $newEmail): void
+    {
+        if (!$oldEmail || strcasecmp($oldEmail, (string) $newEmail) === 0) return;
+        try {
+            \Illuminate\Support\Facades\Mail::raw(
+                "The email address used to sign in to your Wisdom AI account was changed to {$newEmail} by "
+                . trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? '')) . ' on ' . now()->format('d M Y H:i')
+                . ". If you did not expect this, contact your HR department straight away.",
+                fn ($m) => $m->to($oldEmail)->subject('Your sign-in email was changed')
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Contact-email change notice failed: ' . $e->getMessage());
+        }
     }
 
     public function updateEmergencyContacts(Request $request)
@@ -2143,6 +2166,12 @@ class EmployeeController extends Controller
         $position = ResortPosition::where('resort_id', $this->resort->resort_id)->find($request->Position_id);
         $employee = Employee::where('resort_id', $this->resort->resort_id)->findOrFail($request->employee_id);
 
+        // Audit run-5 W15: same email rules as updateContacts() — valid, not someone else's login, protected accounts.
+        $request->validate([
+            'email' => ['required', 'email:rfc', 'max:191', Rule::unique('resort_admins', 'email')->ignore($employee->Admin_Parent_id)],
+        ]);
+        if ($guard = $this->protectedEmailGuard($employee, $request->email)) return $guard;
+
         if (!$position) {
             return response()->json([
                 'success' => false,
@@ -2257,6 +2286,7 @@ class EmployeeController extends Controller
         ];
 
         $this->writeEmploymentAuditLog($employee, $oldSnapshot, $newSnapshot);
+        $this->mailOldSignInAddress($oldSnapshot['email'], $request->email);
 
         return response()->json(['success' => true ,'message' => "Employment data Updated!"]);
     }
@@ -2776,9 +2806,12 @@ class EmployeeController extends Controller
 
 
     public function extractDetails(Request $request){
+        // Audit run-5 W10: creating employees is HR's; doc_type goes into the AI service URL — allow-list it.
+        if ($guard = $this->requireHrAccess()) return $guard;
 
         $request->validate([
             'document' => 'required|mimes:pdf,jpg,jpeg,png,gif,svg,webp,heic,heif|max:20480',
+            'doc_type' => 'required|in:cv,education,experience',
         ]);
 
         $file = $request->file('document');
@@ -2786,39 +2819,33 @@ class EmployeeController extends Controller
             return response()->json(['success' => false, 'message' => 'The document failed to upload.'], 400);
         }
         $flag = $request->doc_type;
-        $url = config('services.ai_extract.base_url').'extract_education_exp_details?doc_type='.$flag;
-        if($flag)
+        $url = config('services.ai_extract.base_url').'extract_education_exp_details?doc_type='.urlencode($flag);
+        $curl = curl_init();
+        $postFields = [
+            'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
+            'doc_type' => $flag,
+        ];
+        curl_setopt_array($curl, [
+            CURLOPT_URL => $url,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $postFields,
+            CURLOPT_HTTPHEADER => [
+                'Accept: application/json',
+                // The Wisdom AI service has no auth of its own beyond this
+                // shared-secret header (config/services.php 'wisdom_ai').
+                'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
+            ],
+        ]);
+        $response = curl_exec($curl);
+        $err = curl_error($curl);
+        curl_close($curl);
+        if($err)
         {
-            $curl = curl_init();
-            $postFields = [
-                'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
-                'doc_type' => $flag,
-            ];
-            curl_setopt_array($curl, [
-                CURLOPT_URL => $url,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_POST => true,
-                CURLOPT_POSTFIELDS => $postFields,
-                CURLOPT_HTTPHEADER => [
-                    'Accept: application/json',
-                    // The Wisdom AI service has no auth of its own beyond this
-                    // shared-secret header (config/services.php 'wisdom_ai').
-                    'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
-                ],
-            ]);
-            $response = curl_exec($curl);
-            $err = curl_error($curl);
-            curl_close($curl);
-            if($err)
-            {
-                return response()->json(['success' => false, 'message' =>  $err]);
-            }
-            $AI_Data = json_decode($response, true);
+            \Log::warning('extractDetails: AI service call failed', ['doc_type' => $flag, 'error' => $err]);
+            return response()->json(['success' => false, 'message' => 'Could not read the document right now. Please fill the details in by hand.']);
         }
-        else
-        {
-            $AI_Data = $response;
-        }
+        $AI_Data = json_decode($response, true);
         return response()->json(['success' => true, 'data' => $AI_Data ?? null]);
     }
 

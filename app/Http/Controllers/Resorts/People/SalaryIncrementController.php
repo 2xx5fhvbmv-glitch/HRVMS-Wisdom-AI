@@ -36,6 +36,27 @@ class SalaryIncrementController extends Controller
     }
 
     /**
+     * Audit run-5 U4: salary-increment reads/exports — HR, or a Finance/GM approver of
+     * increments (or their delegate on leave cover). Same identities updateStatus() accepts.
+     */
+    private function canSeeIncrements(): bool
+    {
+        if (Common::canManageEmployeeRecords()) return true;
+        $empId = $this->resort->GetEmployee->id ?? null;
+        if (!$empId) return false;
+        $rid = $this->resort->resort_id;
+        $positionIds = ResortPosition::where('resort_id', $rid)
+            ->whereIn('position_title', ['Director of Finance', 'Finance Manager'])->pluck('id');
+        $approverIds = Employee::where('resort_id', $rid)
+            ->where(fn ($q) => $q->whereIn('position_id', $positionIds)->orWhere('rank', 8))
+            ->pluck('id');
+        foreach ($approverIds as $id) {
+            if ($id == $empId || Common::hasDelegationAuthority($empId, $id, $rid)) return true;
+        }
+        return false;
+    }
+
+    /**
      * Build Finance + GM approver pools for this resort.
      *
      * Mirrors the pool logic in PromotionController@initiate so the same
@@ -254,6 +275,9 @@ class SalaryIncrementController extends Controller
    
 
     public function list(Request $request){
+        if (!$this->canSeeIncrements()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         if($request->ajax())
         {
             // Include Hold rows so HR can still see (and edit) increments
@@ -414,8 +438,8 @@ class SalaryIncrementController extends Controller
      */
     public function viewDetail($id)
     {
-        // Audit run-4 N7: salary / letter data is HR's (send-letter sibling is already gated).
-        if (!(\App\Helpers\Common::canManageEmployeeRecords())) {
+        // Audit run-4 N7 / run-5: HR, or the Finance/GM approvers who open this modal from the summary page.
+        if (!$this->canSeeIncrements()) {
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
         // Was ->find($id) with no resort filter — unscoped read leaked
@@ -589,6 +613,9 @@ class SalaryIncrementController extends Controller
 
     public function employeeGridView(Request $request)
     {
+        if (!$this->canSeeIncrements()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         $scopedDeptIds = \App\Helpers\Common::getScopedDepartmentIds();
         $query = Employee::where('resort_id', $this->resort->resort_id)
             ->where('status', 'active')->where('basic_salary', '>', 0)
@@ -1838,6 +1865,9 @@ class SalaryIncrementController extends Controller
 
     public function downloadByFormate(Request $request)
     {
+        if (!$this->canSeeIncrements()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         if($request->file == 'excel'){
             return Excel::download(new SalaryIncrementExport, 'salary_increment_summary.xlsx'); 
         

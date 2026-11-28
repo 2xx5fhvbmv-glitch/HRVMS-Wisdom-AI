@@ -62,9 +62,9 @@ class GrievanceAppealController extends Controller
 
     public function index()
     {
-        if (Common::checkRouteWisePermission('GrievanceAndDisciplinery.Appeals.Index', config('settings.resort_permissions.view')) == false) {
-            return abort(403, 'Unauthorized access');
-        }
+        // Audit run-5: the page gate named a module_pages row that doesn't exist (allowed everyone). HR sees all,
+        // anyone else only the appeals they filed (visibleAppealsQuery); someone with no employee record sees nothing.
+        abort_unless($this->isHrEquivalent() || ($this->resort->GetEmployee ?? null), 403, 'Unauthorized access');
         $page_title = 'Grievance Appeals';
         return view('resorts.GrievanceAndDisciplinery.appeals.index', compact('page_title'));
     }
@@ -72,9 +72,9 @@ class GrievanceAppealController extends Controller
     public function list(Request $request)
     {
         if (!$request->ajax()) return response()->json([]);
-        if (Common::checkRouteWisePermission('GrievanceAndDisciplinery.Appeals.Index', config('settings.resort_permissions.view')) == false) {
-            return abort(403, 'Unauthorized access');
-        }
+        // Audit run-5: the page gate named a module_pages row that doesn't exist (allowed everyone). HR sees all,
+        // anyone else only the appeals they filed (visibleAppealsQuery); someone with no employee record sees nothing.
+        abort_unless($this->isHrEquivalent() || ($this->resort->GetEmployee ?? null), 403, 'Unauthorized access');
 
         $rows = $this->visibleAppealsQuery()
             ->with(['grievance.category', 'submitter.resortAdmin', 'hearings'])
@@ -129,6 +129,12 @@ class GrievanceAppealController extends Controller
 
         $emp = $this->resort->GetEmployee ?? $this->resort->getEmployee ?? null;
 
+        // Audit run-5 W14: only the employee who raised the grievance (or HR-equivalent) may appeal it.
+        $isOwner = $emp && (int) $grievance->Employee_id === (int) $emp->id;
+        if (!$isOwner && !$this->isHrEquivalent()) {
+            return response()->json(['success' => false, 'message' => 'Only the employee who raised this grievance, or HR, can appeal it.'], 403);
+        }
+
         // Idempotency: a single grievance has at most one *active* appeal at
         // a time. If one exists in a non-terminal state, bounce.
         $existing = GrievanceAppeal::where('grievance_id', $grievance->id)
@@ -172,9 +178,9 @@ class GrievanceAppealController extends Controller
 
     public function show($id)
     {
-        if (Common::checkRouteWisePermission('GrievanceAndDisciplinery.Appeals.Index', config('settings.resort_permissions.view')) == false) {
-            return abort(403, 'Unauthorized access');
-        }
+        // Audit run-5: the page gate named a module_pages row that doesn't exist (allowed everyone). HR sees all,
+        // anyone else only the appeals they filed (visibleAppealsQuery); someone with no employee record sees nothing.
+        abort_unless($this->isHrEquivalent() || ($this->resort->GetEmployee ?? null), 403, 'Unauthorized access');
         $decoded = base64_decode($id, true);
         if ($decoded === false || !is_numeric($decoded)) abort(404);
 
@@ -331,10 +337,7 @@ class GrievanceAppealController extends Controller
      */
     private function loadAppealForWrite($id, bool $hrOnly = true): GrievanceAppeal
     {
-        if (Common::checkRouteWisePermission('GrievanceAndDisciplinery.Appeals.Index', config('settings.resort_permissions.edit')) == false) {
-            abort(403, 'Unauthorized to modify appeals.');
-        }
-        // Audit run-3 M2: the page check above names a module_pages row that doesn't exist, so it allowed everyone.
+        // Audit run-3 M2 / run-5: the old page check named a module_pages row that doesn't exist (allowed everyone) — removed.
         // Deciding an appeal or setting its hearing is HR's (or the GM's / master admin's) — isHrEquivalent().
         abort_unless(!$hrOnly || $this->isHrEquivalent(), 403, 'Only HR can decide appeals or set hearings.');
         $decoded = base64_decode($id, true);

@@ -165,6 +165,8 @@ class GrievanceReportController extends Controller
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when($f['employee'] ?? null, fn($q) => $q->where('g.Employee_id', $f['employee']))
+            // Audit run-5: filtering by person/department would point at a confidential complainant — leave those out.
+            ->when(($f['employee'] ?? null) || ($f['department'] ?? null), fn($q) => $q->where(fn($w) => $w->whereNull('g.Grivance_Submission_Type')->orWhereNotIn('g.Grivance_Submission_Type', ['Yes', 'No'])))
             ->when($f['status'] ?? null, fn($q) => $q->where('g.status', $f['status']));
     }
 
@@ -188,6 +190,12 @@ class GrievanceReportController extends Controller
     }
 
     private $nm = "TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as employee_name";
+    // Audit run-5: a confidential ('Yes') or anonymous ('No') grievance (Grivance_Submission_Type, set by the
+    // submitter) never shows the complainant or their department — same rule as the WAI catalog and the grievance list.
+    private $gconf = "g.Grivance_Submission_Type IN ('Yes','No')";
+    private function gName(): string { return "(CASE WHEN {$this->gconf} THEN 'Confidential' ELSE TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) END) as employee_name"; }
+    private function gDept(): string { return "(CASE WHEN {$this->gconf} THEN 'Confidential' ELSE d.name END) as dept"; }
+    private function gLevel($type): string { return $type === 'Yes' ? 'Confidential' : ($type === 'No' ? 'Anonymous' : 'Standard'); }
 
     /** Normalised combined case list. */
     private function allCases(array $f)
@@ -196,14 +204,14 @@ class GrievanceReportController extends Controller
         $cases = collect();
 
         if (($f['case_type'] ?? null) !== 'Disciplinary') {
-            $g = $this->grievanceQuery($f)->get(['g.id', 'g.Grivance_id', 'gc.Category_Name', 'g.status', 'g.created_at', 'g.Grivance_date_time', 'g.Request_Identity_Disclosure', 'gcm.Grivance_CommitteeName', 'd.name as dept', DB::raw($this->nm),
+            $g = $this->grievanceQuery($f)->get(['g.id', 'g.Grivance_id', 'gc.Category_Name', 'g.status', 'g.created_at', 'g.Grivance_date_time', 'g.Grivance_Submission_Type', 'gcm.Grivance_CommitteeName', DB::raw($this->gDept()), DB::raw($this->gName()),
                 DB::raw("(SELECT MAX(resolution_date) FROM grivance_investigation_models WHERE Grievance_s_id = g.id) as resolved")]);
             foreach ($g as $r) {
                 $created = $r->Grivance_date_time ?: $r->created_at;
                 $cases->push(['case_id' => $r->Grivance_id ?: ('GRV-' . $r->id), 'type' => 'Grievance', 'employee' => trim($r->employee_name) ?: 'N/A',
                     'dept' => $r->dept ?? 'N/A', 'category' => $r->Category_Name ?? 'N/A', 'offense' => 'N/A', 'created' => $created,
                     'status' => $r->status, 'resolved' => $r->resolved, 'committee' => $r->Grivance_CommitteeName ?? 'N/A',
-                    'confidential' => $r->Request_Identity_Disclosure, 'expiry' => null]);
+                    'confidential' => $this->gLevel($r->Grivance_Submission_Type), 'expiry' => null]);
             }
         }
         if (($f['case_type'] ?? null) !== 'Grievance') {
@@ -245,12 +253,12 @@ class GrievanceReportController extends Controller
     public function grievanceRegister(array $f): array
     {
         $rows = $this->grievanceQuery($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'g.created_at'))
-            ->orderByDesc('g.created_at')->get(['g.id', 'g.Grivance_id', 'gc.Category_Name', 'g.status', 'g.created_at', 'g.Grivance_date_time', 'g.Request_Identity_Disclosure', 'd.name as dept', DB::raw($this->nm)])
+            ->orderByDesc('g.created_at')->get(['g.id', 'g.Grivance_id', 'gc.Category_Name', 'g.status', 'g.created_at', 'g.Grivance_date_time', 'g.Grivance_Submission_Type', DB::raw($this->gDept()), DB::raw($this->gName())])
             ->map(fn($r) => [
                 'Grievance ID' => $r->Grivance_id ?: ('GRV-' . $r->id), 'Category' => $r->Category_Name ?? 'N/A',
                 'Employee Name' => trim($r->employee_name) ?: 'N/A', 'Department' => $r->dept ?? 'N/A',
                 'Created Date' => $this->dmy($r->Grivance_date_time ?: $r->created_at),
-                'Confidential Status' => $r->Request_Identity_Disclosure ? (string) $r->Request_Identity_Disclosure : 'Standard',
+                'Confidential Status' => $this->gLevel($r->Grivance_Submission_Type),
                 'Current Status' => $this->statusLabel($r->status),
             ])->all();
         return ['columns' => ['Grievance ID', 'Category', 'Employee Name', 'Department', 'Created Date', 'Confidential Status', 'Current Status'], 'rows' => $rows];
@@ -309,12 +317,12 @@ class GrievanceReportController extends Controller
 
     public function confidentialCases(array $f): array
     {
-        $rows = $this->grievanceQuery($f)->whereNotNull('g.Request_Identity_Disclosure')->where('g.Request_Identity_Disclosure', '<>', '')
+        $rows = $this->grievanceQuery($f)->whereIn('g.Grivance_Submission_Type', ['Yes', 'No'])
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'g.created_at'))
-            ->orderByDesc('g.created_at')->get(['g.id', 'g.Grivance_id', 'g.Request_Identity_Disclosure', 'g.status', DB::raw($this->nm)])
+            ->orderByDesc('g.created_at')->get(['g.id', 'g.Grivance_id', 'g.Grivance_Submission_Type', 'g.status', DB::raw($this->gName())])
             ->map(fn($r) => [
                 'Case ID' => $r->Grivance_id ?: ('GRV-' . $r->id), 'Employee Name' => trim($r->employee_name) ?: 'N/A',
-                'Confidential Level' => (string) $r->Request_Identity_Disclosure, 'Current Status' => $this->statusLabel($r->status),
+                'Confidential Level' => $this->gLevel($r->Grivance_Submission_Type), 'Current Status' => $this->statusLabel($r->status),
             ])->all();
         return ['columns' => ['Case ID', 'Employee Name', 'Confidential Level', 'Current Status'], 'rows' => $rows];
     }

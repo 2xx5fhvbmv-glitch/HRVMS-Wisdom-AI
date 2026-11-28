@@ -53,8 +53,14 @@ class Logincontroller extends Controller
                 ->values();
             $open = $candidates->reject(fn ($pair) => Common::isAccountLocked($pair[1]))->values();
 
+            // Audit run-5 W2: when the Emp_id is shared across resorts, a wrong password matched none of them,
+            // so it says nothing about any one account — count it per identifier + IP instead of locking every
+            // resort's account (which let anyone lock another resort's staff out).
+            $sharedKey = 'mobile_login_fail:' . sha1(strtolower((string) $request->emp_id) . '|' . $request->ip());
+            $sharedLocked = $open->count() > 1 && (int) \Illuminate\Support\Facades\Cache::get($sharedKey, 0) >= Common::LOGIN_LOCKOUT_THRESHOLD;
+
             // S8 — account lockout: same shared resort_admins state the web portal login checks.
-            if ($candidates->isNotEmpty() && $open->isEmpty()) {
+            if (($candidates->isNotEmpty() && $open->isEmpty()) || $sharedLocked) {
                 Common::logLoginAttempt('mobile', $request->emp_id, false, $request);
                 return response()->json([
                     'success'                       =>  false,
@@ -71,8 +77,11 @@ class Logincontroller extends Controller
             }
             if ($matches->count() !== 1) {
                 Common::logLoginAttempt('mobile', $request->emp_id, false, $request);
-                if ($matches->isEmpty()) {
-                    $open->each(fn ($pair) => Common::registerFailedLogin($pair[1]));
+                if ($matches->isEmpty() && $open->count() === 1) {
+                    Common::registerFailedLogin($open->first()[1]);
+                } elseif ($matches->isEmpty() && $open->count() > 1) {
+                    \Illuminate\Support\Facades\Cache::add($sharedKey, 0, now()->addMinutes(Common::LOGIN_LOCKOUT_MINUTES));
+                    \Illuminate\Support\Facades\Cache::increment($sharedKey);
                 }
                 return response()->json([
                     'success'                       =>  false,

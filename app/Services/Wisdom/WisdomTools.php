@@ -65,6 +65,9 @@ use Carbon\Carbon;
 class WisdomTools
 {
     /** Tools that expose salary / payroll / compensation data (HR / FULL tier only). */
+    /** Grivance_Submission_Type set by the submitter: 'Yes' = Confidential, 'No' = Anonymous (audit run-5 P23). */
+    const CONFIDENTIAL_GRIEVANCE = ['Yes', 'No'];
+
     const PAYROLL_TOOLS = ['get_payroll_summary', 'get_employee_salary', 'get_workforce_budget', 'get_employee_cost', 'get_payroll_by_department', 'get_payroll_trend',
         'get_salary_increments', 'get_employee_loans'];   // salary amounts and loan balances: compensation data too (founder, 2026-11-02)
 
@@ -2354,7 +2357,7 @@ class WisdomTools
                 'pending'             => $griev()->where('status', 'pending')->count(),
                 'under_review'        => $griev()->where('status', 'in_review')->count(),
                 'resolved'            => $griev()->where('status', 'resolved')->count(),
-                'confidential'        => $griev()->where('Request_Identity_Disclosure', 'No')->count(),
+                'confidential'        => $griev()->whereIn('Grivance_Submission_Type', self::CONFIDENTIAL_GRIEVANCE)->count(),
                 'pending_gm_approval' => $griev()->where('SentToGM', 'Yes')->where('Gm_Decision', 'Pending')->count(),
             ],
         ];
@@ -2453,12 +2456,12 @@ class WisdomTools
         if ($dept !== '') {
             $q->whereHas('GetEmployee.department', fn ($d) => $d->where('name', 'like', "%{$dept}%"))
                 // a confidential grievance is never matched by its complainant's department (audit run-4)
-                ->where(fn ($w) => $w->whereNull('Request_Identity_Disclosure')->orWhere('Request_Identity_Disclosure', '!=', 'No'));
+                ->where(fn ($w) => $w->whereNull('Grivance_Submission_Type')->orWhereNotIn('Grivance_Submission_Type', self::CONFIDENTIAL_GRIEVANCE));
         }
 
         $rows = $q->orderByDesc('id')->limit(100)->get();
         // Confidential grievance: neither the complainant's name nor department is returned (audit run-4).
-        $list = $rows->map(fn ($c) => $c->Request_Identity_Disclosure === 'No' ? [
+        $list = $rows->map(fn ($c) => in_array($c->Grivance_Submission_Type, self::CONFIDENTIAL_GRIEVANCE, true) ? [
             'employee'     => 'Confidential',
             'department'   => null,
             'category'     => optional($c->category)->Category_Name,
@@ -2472,7 +2475,7 @@ class WisdomTools
             'category'     => optional($c->category)->Category_Name,
             'priority'     => $c->Priority,
             'status'       => $c->status,
-            'confidential' => $c->Request_Identity_Disclosure === 'No',
+            'confidential' => false,
             'date'         => $c->getRawOriginal('Grivance_date_time') ? Carbon::parse($c->getRawOriginal('Grivance_date_time'))->format('Y-m-d') : null,
         ])->values();
 
@@ -2526,7 +2529,9 @@ class WisdomTools
         $disc = disciplinarySubmit::where('resort_id', $rid)->where('Employee_id', $emp->id)
             ->with(['category:id,DisciplinaryCategoryName', 'action:id,ActionName'])
             ->orderByDesc('id')->limit(50)->get();
+        // Audit run-5 P23: a confidential/anonymous grievance is never tied back to the person who raised it.
         $griev = GrivanceSubmissionModel::where('resort_id', $rid)->where('Employee_id', $emp->id)
+            ->where(fn ($w) => $w->whereNull('Grivance_Submission_Type')->orWhereNotIn('Grivance_Submission_Type', self::CONFIDENTIAL_GRIEVANCE))
             ->with('category:id,Category_Name')
             ->orderByDesc('id')->limit(50)->get();
 
@@ -3823,7 +3828,7 @@ class WisdomTools
     private static function getConfidentialCases(int $rid, array $args): array
     {
         $rows = GrivanceSubmissionModel::where('resort_id', $rid)
-            ->where('Request_Identity_Disclosure', 'No')
+            ->whereIn('Grivance_Submission_Type', self::CONFIDENTIAL_GRIEVANCE)
             ->with(['category:id,name'])
             ->orderByDesc('id')->limit(100)->get();
         $list = $rows->map(fn ($c) => [

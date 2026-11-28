@@ -415,9 +415,14 @@ class ClinicController extends Controller
             // and both the appointment's own and the treatment's attachments
             // — this used to be a stub that only returned the bare
             // appointment + patient info.
-            $treatment                              =   ClinicTreatment::where('resort_id', $this->resort_id)
+            // run-5 W18: treatment records/attachments only for the patient, rank-12 clinic staff, or a
+            // temporary doctor allowed to manage treatment (same rule as treatmentDetails()) — not a view-only doctor.
+            $maySeeTreatment                        =   (int) $appointment->employee_id === (int) $this->actorEmployeeId()
+                                                            || (int) ($this->user->GetEmployee->rank ?? 0) === 12
+                                                            || ($this->user instanceof \App\Models\TemporaryClinicDoctor && $this->user->can_manage_treatment);
+            $treatment                              =   $maySeeTreatment ? ClinicTreatment::where('resort_id', $this->resort_id)
                                                             ->where('appointment_id', $appointment->id)
-                                                            ->first();
+                                                            ->first() : null;
 
             if ($treatment) {
                 $treatment->attachments             =   $this->resolveClinicAttachments(

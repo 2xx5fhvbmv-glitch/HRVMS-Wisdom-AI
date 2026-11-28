@@ -20,6 +20,9 @@ use Carbon\Carbon;
 
 class ContractResponseController extends Controller
 {
+    /** Thrown inside accept()'s transaction when the applicant's email already belongs to a live login. */
+    private const EMAIL_IN_USE = 'contract_email_in_use';
+
     public function show($token)
     {
         $contract = ApplicantOfferContract::where('token', $token)
@@ -81,15 +84,22 @@ class ContractResponseController extends Controller
                 ->with('error', 'This contract has already been rejected.');
         }
 
+        if ($stale = $this->staleResponse($contract, $token)) {
+            return $stale;
+        }
+
         DB::beginTransaction();
         try {
-            $contract->update([
-                'status' => 'Accepted',
-                'responded_at' => Carbon::now(),
-            ]);
-
-            ApplicantWiseStatus::where('id', $contract->applicant_status_id)
-                ->update(['status' => 'Contract Accepted']);
+            // Run-5 P24: both updates only from the expected current status (no double accept,
+            // no reviving an applicant HR has since moved on).
+            $updated = ApplicantOfferContract::where('id', $contract->id)->where('status', $contract->status)
+                ->update(['status' => 'Accepted', 'responded_at' => Carbon::now()]);
+            $moved = $updated ? ApplicantWiseStatus::where('id', $contract->applicant_status_id)->where('status', 'Contract Sent')
+                ->update(['status' => 'Contract Accepted']) : 0;
+            if (!$moved) {
+                DB::rollBack();
+                return $this->noLongerValid($token);
+            }
 
             // Auto-create employee
             $employee = $this->createEmployeeFromApplicant($contract);
@@ -109,6 +119,17 @@ class ContractResponseController extends Controller
 
             return redirect()->route('resort.contract.show', $token)
                 ->with('success', 'Contract accepted successfully! Welcome aboard! You will receive your login credentials shortly.');
+        } catch (\DomainException $e) {
+            DB::rollBack();
+            if ($e->getMessage() !== self::EMAIL_IN_USE) {
+                \Log::emergency("Contract accept error: " . $e->getMessage() . " Line: " . $e->getLine());
+                return redirect()->route('resort.contract.show', $token)
+                    ->with('error', 'Something went wrong. Please try again or contact HR.');
+            }
+            // Run-5: never finish silently with no employee — tell the candidate and HR.
+            $this->notifyHrEmailInUse($contract);
+            return redirect()->route('resort.contract.show', $token)
+                ->with('error', 'We could not complete your acceptance: your email address is already linked to an existing account. HR has been notified and will contact you.');
         } catch (\Exception $e) {
             DB::rollBack();
             \Log::emergency("Contract accept error: " . $e->getMessage() . " Line: " . $e->getLine());
@@ -142,17 +163,24 @@ class ContractResponseController extends Controller
                 ->with('error', 'This contract has already been accepted.');
         }
 
+        if ($stale = $this->staleResponse($contract, $token)) {
+            return $stale;
+        }
+
         $request->validate([
             'rejection_reason' => 'nullable|string|max:1000',
         ]);
 
-        $contract->update([
+        $updated = ApplicantOfferContract::where('id', $contract->id)->where('status', $contract->status)->update([
             'status' => 'Rejected',
             'rejection_reason' => $request->rejection_reason ? preg_replace('/[\x00-\x1F\x7F]/u', '', $request->rejection_reason) : null,
             'responded_at' => Carbon::now(),
         ]);
+        if (!$updated) {
+            return $this->noLongerValid($token);
+        }
 
-        ApplicantWiseStatus::where('id', $contract->applicant_status_id)
+        ApplicantWiseStatus::where('id', $contract->applicant_status_id)->where('status', 'Contract Sent')
             ->update(['status' => 'Contract Rejected']);
 
         return redirect()->route('resort.contract.show', $token)
@@ -231,14 +259,14 @@ class ContractResponseController extends Controller
         if ($existingAdmin && (int) $existingAdmin->resort_id !== (int) $contract->resort_id) {
             // Another resort's account: never delete, restore or re-password it from this resort's contract link.
             \Log::warning('Contract accept: applicant email belongs to another resort', ['contract_id' => $contract->id, 'resort_admin_id' => $existingAdmin->id]);
-            return null;
+            throw new \DomainException(self::EMAIL_IN_USE);
         }
         if ($existingAdmin && !$existingAdmin->trashed()) {
             // A live login of this resort (HR, a manager, another staff member) already owns
             // this email: never re-password it or attach a new employee to it from a public
             // contract link (audit run-4). HR sorts it out by hand.
             \Log::warning('Contract accept: applicant email belongs to a live account of this resort', ['contract_id' => $contract->id, 'resort_admin_id' => $existingAdmin->id]);
-            return null;
+            throw new \DomainException(self::EMAIL_IN_USE);
         }
         if ($existingAdmin) {
             $existingEmployee = Employee::withTrashed()->where('Admin_Parent_id', $existingAdmin->id)->first();
@@ -458,6 +486,42 @@ class ContractResponseController extends Controller
         $this->sendWelcomeEmail($applicant, $resort, $plainPassword);
 
         return $employee;
+    }
+
+    /**
+     * Run-5 P24, same rule as OfferLetterResponseController::staleResponse: once a newer offer or
+     * contract was issued for this applicant, this link can no longer be accepted or rejected.
+     */
+    private function staleResponse($contract, $token)
+    {
+        $superseded = ApplicantOfferContract::where('applicant_id', $contract->applicant_id)
+            ->where('resort_id', $contract->resort_id)->where('id', '>', $contract->id)->exists();
+        return $superseded ? $this->noLongerValid($token) : null;
+    }
+
+    private function noLongerValid($token)
+    {
+        return redirect()->route('resort.contract.show', $token)
+            ->with('error', 'This contract link is no longer valid. Please use the most recent email from HR.');
+    }
+
+    /** The candidate accepted but their email is a live login (any resort): HR has to sort it out by hand. */
+    private function notifyHrEmailInUse($contract): void
+    {
+        try {
+            $applicant = Applicant_form_data::find($contract->applicant_id);
+            $name = trim(($applicant->first_name ?? '') . ' ' . ($applicant->last_name ?? '')) ?: 'A candidate';
+            Common::notifyEmployees(
+                $contract->resort_id,
+                Common::getResortHrEmployeeIds($contract->resort_id),
+                'Contract acceptance blocked',
+                $name . ' tried to accept their contract, but their email is already used by an existing account, so no employee was created. Update the applicant\'s email and resend the contract.',
+                'Talent Acquisition',
+                $contract->id
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Contract accept: HR email-in-use notice failed: ' . $e->getMessage());
+        }
     }
 
     /** N18: the candidate's copy, keyed by the link token (the file itself is private). */

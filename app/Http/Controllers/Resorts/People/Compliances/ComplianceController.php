@@ -548,6 +548,7 @@ class ComplianceController extends Controller
     }
 
      public function index(Request $request){
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access'); // audit run-5 W6
           $page_title = 'Compliance';
         $resort = $this->resort;
         $resortId = $resort->resort_id;
@@ -573,8 +574,16 @@ class ComplianceController extends Controller
      /** KPI counts as JSON, for refreshing the header after dismiss/run. */
      public function counts()
      {
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access'); // audit run-5 W6
           [$summary, $chips] = $this->complianceCounts($this->resort->resort_id);
           return response()->json(['success' => true, 'open_count' => $chips['all'], 'summary' => $summary, 'chips' => $chips]);
+     }
+
+     /** Audit run-5 W6: compliance breaches name employees, documents and pay issues — HR, or a position granted the page. */
+     private function canViewCompliance(): bool
+     {
+          return Common::canManageEmployeeRecords()
+               || Common::checkRouteWisePermission('people.compliance.index', config('settings.resort_permissions.view'));
      }
 
      private function complianceCounts($resortId): array
@@ -619,6 +628,7 @@ class ComplianceController extends Controller
 
      // List Page
      public function list(Request $request){
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access'); // audit run-5 W6
           $resort = $this->resort;
           $resortId = $resort->resort_id;
           $positions = ResortPosition::where('resort_id', $resortId)->where('status', 'active')->get();
@@ -2279,6 +2289,7 @@ class ComplianceController extends Controller
      }
      public function download(Request $request)
      {
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access'); // audit run-5 W6
           $resort   = $this->resort;
           $resortId = $resort->resort_id;
 
@@ -2357,6 +2368,7 @@ class ComplianceController extends Controller
 
      public function Calendar()
      {
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access'); // audit run-5 W6
           $resort = $this->resort;
          
           $compliances = Compliance::where('resort_id', $resort->resort_id)

@@ -202,9 +202,13 @@ class MonthlyCheckingController extends Controller
     }
     public function create()
     {
-        if(Common::checkRouteWisePermission('Performance.CreateMonltyCheckIn',config('settings.resort_permissions.create')) == false){
-            return abort(403, 'Unauthorized access');
-        }
+        // Audit run-5: the old gate named a page with no module_pages row (allowed everyone). HR, GM, EXCOM/HOD/MGR,
+        // or anyone with direct reports; MonltyCheckInStore() still scopes the chosen employee.
+        $me = $this->resort->GetEmployee;
+        $canCreate = Common::canManageEmployeeRecords()
+            || ($me && (in_array((int) $me->rank, [1, 2, 4, 8], true)
+                || Employee::where('resort_id', $this->resort->resort_id)->where('reporting_to', $me->id)->exists()));
+        abort_unless($canCreate, 403, 'Unauthorized access');
 
         $scopedIds = Common::getPerformanceScopedEmpIds('performance');
         $Employee  = Employee::join("resort_admins as t1","t1.id","=","employees.Admin_Parent_id")

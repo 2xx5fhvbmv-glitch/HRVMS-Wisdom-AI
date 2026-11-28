@@ -1199,7 +1199,7 @@ class VacancyController extends Controller
     public function GetViewVacancies()
     {
 
-        if(Common::checkRouteWisePermission('resort.vacancies.index',config('settings.resort_permissions.view')) == false){
+        if(Common::checkRouteWisePermission('resort.vacancies.FreshApplicant',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
         $page_title = 'View All Vacancies';
@@ -1215,7 +1215,7 @@ class VacancyController extends Controller
      */
     public function CasualInternVacancies()
     {
-        if(Common::checkRouteWisePermission('resort.vacancies.index',config('settings.resort_permissions.view')) == false){
+        if(Common::checkRouteWisePermission('resort.vacancies.FreshApplicant',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
         $page_title = 'Casual & Intern Vacancies';
@@ -2986,7 +2986,22 @@ class VacancyController extends Controller
                 DB::rollBack();
                 return response()->json(['error' => 'Interview record not found'], 404);
             }
-            $ApplicantInterViewDetails->update(['MeetingLink' => $request->MeetingLink]);
+            // Audit run-5 N3/W7: the interview's applicant and status row must match, and only HR,
+            // the assigned interviewer or the holder of that round may change its link.
+            $linkApplicant = \App\Models\Applicant_form_data::where('id', $ApplicantInterViewDetails->Applicant_id)->where('resort_id', $resort_id)->first();
+            $linkStatus = $linkApplicant ? \App\Models\ApplicantWiseStatus::where('id', $ApplicantInterViewDetails->ApplicantStatus_id)
+                ->where('Applicant_id', $linkApplicant->id)->first() : null;
+            if (!$linkStatus) {
+                DB::rollBack();
+                return response()->json(['error' => 'Interview record not found'], 404);
+            }
+            if (!Common::canManageEmployeeRecords() && (int) $ApplicantInterViewDetails->interviewer_id !== (int) $this->resort->id
+                && !ApplicantsController::holdsRound($this->resort, $linkStatus->As_ApprovedBy, $linkApplicant)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'You are not authorized to change this interview.'], 403);
+            }
+            // Only https:// links (T-07): rendered later as a raw <a href>.
+            $ApplicantInterViewDetails->update(['MeetingLink' => str_starts_with((string) $request->MeetingLink, 'https://') ? $request->MeetingLink : '']);
             DB::commit();
 
             $resort_details = Resort::find($resort_id); // Use find() instead of where()->get() for a single result.

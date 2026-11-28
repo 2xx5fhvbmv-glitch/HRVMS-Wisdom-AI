@@ -46,8 +46,63 @@ return [
     // generator could not place — they stay unmapped (UNMAPPED_ROUTE) until given an owner page.
     'map' => array_merge(require __DIR__ . '/route_permissions_generated.php', [
 
+        // Audit run-5 ROOT: the routes the generator couldn't place, given their owner page by hand so the map is complete.
+        // Manning (org structure) screen — under Settings, like Resort Permissions.
+        'resort.manning.index'           => ['resort.sitesettings', 'view'],
+        'manning.dropdown.data'          => ['resort.sitesettings', 'view'],
+        'manning.rank-grade-mapping'     => ['resort.sitesettings', 'view'],
+        'manning.departments.data'   => ['resort.sitesettings', 'view'],
+        'manning.departments.store'  => ['resort.sitesettings', 'create'],
+        'manning.departments.inlineUpdate' => ['resort.sitesettings', 'edit'],
+        'manning.divisions.data'     => ['resort.sitesettings', 'view'],
+        'manning.divisions.store'    => ['resort.sitesettings', 'create'],
+        'manning.divisions.inlineUpdate' => ['resort.sitesettings', 'edit'],
+        'manning.sections.data'      => ['resort.sitesettings', 'view'],
+        'manning.sections.store'     => ['resort.sitesettings', 'create'],
+        'manning.sections.inlineUpdate' => ['resort.sitesettings', 'edit'],
+        'manning.positions.data'     => ['resort.sitesettings', 'view'],
+        'manning.positions.store'    => ['resort.sitesettings', 'create'],
+        'manning.positions.inlineUpdate' => ['resort.sitesettings', 'edit'],
+        'manning.departments.destroy' => ['resort.sitesettings', 'delete'],
+        'manning.divisons.destroy' => ['resort.sitesettings', 'delete'],
+        'manning.positions.destroy' => ['resort.sitesettings', 'delete'],
+        'manning.sections.destroy' => ['resort.sitesettings', 'delete'],
+        'resort.testPushNotification'    => ['resort.sitesettings', 'edit'],
+        // Manning requests (HOD workforce dashboard) — the Workforce Planning "Manning" page.
+        'manning.responses.categoriesWithData'     => ['resort.budget.manning', 'view'],
+        'manning.responses.getDraft'               => ['resort.budget.manning', 'view'],
+        'manning.responses.getPositionsByCategory' => ['resort.budget.manning', 'view'],
+        'manning.responses.closeNotification'      => ['resort.budget.manning', 'view'],
+        'manning.responses.saveDraft'              => ['resort.budget.manning', 'create'],
+        'manning.responses.store'                  => ['resort.budget.manning', 'create'],
+        'manning.fetch.employees'                  => ['resort.budget.manning', 'view'],
+        'manning.fetch.currentYearData'            => ['resort.budget.manning', 'view'],
+        // Workforce dashboard data and occupancy (forecast input lives with the budget configuration).
+        'resort.department.wise.budget.data' => ['resort.workforceplan.dashboard', 'view'],
+        'employee.nationality.data'          => ['resort.workforceplan.dashboard', 'view'],
+        'occupancy.getData'                  => ['resort.workforceplan.dashboard', 'view'],
+        'resort.occupancy.store'             => ['resort.budget.config', 'edit'],
+        'resort.occupancy.ImportDatas'       => ['resort.budget.config', 'edit'],
+        'resort.bulk-occupancy.store'        => ['resort.budget.config', 'edit'],
+        // Salary increment (gated in-method too — canSeeIncrements, run-5 U4).
+        'employee.salaryincrement.get'       => ['people.salary-increment.index', 'view'],
+        'employee.salaryincrement.save'      => ['people.salary-increment.index', 'edit'],
+        'employee.bulksalaryincrement.save'  => ['people.salary-increment.index', 'edit'],
+        // Employee add / import / export — Master Import.
+        'resort.Add.Employee'                        => ['resort.masterimport.index', 'create'],
+        'resort.Depat_Position_Emp_Import'           => ['resort.masterimport.index', 'create'],
+        'resort.export.Employee'                     => ['resort.masterimport.index', 'view'],
+        'resort.import.status'                       => ['resort.masterimport.index', 'view'],
+        'resort.employee.importCasualIntern'         => ['resort.masterimport.index', 'create'],
+        'resort.employee.downloadCasualInternTemplate' => ['resort.masterimport.index', 'view'],
+        'resort.employee.uploadCasualIntern'         => ['resort.masterimport.index', 'create'],
+        // Lookups every portal user needs; each is resort-scoped in the controller (employee list also department-scoped).
+        'resort.employeelist'        => ['*', 'any_authenticated'],
+        'resort.get.ResortDivision'  => ['*', 'any_authenticated'],
+        'resort.get.position'        => ['*', 'any_authenticated'],
+        'resort.airports.search'     => ['*', 'any_authenticated'],
+
         // Second routes renamed so route:cache works (each follows the page its old shared name did).
-        'Performance.HrdashboardAlt'                          => ['Performance.Hrdashboard', 'view'],
         'GrievanceAndDisciplinery.grivance.DestroyGrivance'   => ['GrievanceAndDisciplinery.grivance.GrivanceIndex', 'delete'],
 
         // Resort Permissions screen — follows the Settings page (UpdateInternalPermissions already requires its edit tick).

@@ -39,7 +39,8 @@
           <p class="text-center small text-muted">Can't scan? Enter this key manually:<br><code style="word-break: break-all;">{{ trim(chunk_split($secret, 4, ' ')) }}</code></p>
           <form method="post" action="{{ route('admin.2fa.confirm') }}">
             @csrf
-            <input type="text" name="code" class="form-control mb-3" inputmode="numeric" autocomplete="one-time-code" autofocus required placeholder="123456">
+            <input type="password" name="current_password" class="form-control mb-3" autocomplete="current-password" required placeholder="Current password">
+            <input type="text" name="code" class="form-control mb-3" inputmode="numeric" autocomplete="one-time-code" required placeholder="123456">
             <button type="submit" class="btn btn-primary btn-block">Turn on two-factor</button>
           </form>
           <p class="mt-3 mb-0"><a href="{{ route('admin.logout') }}">Sign out</a></p>

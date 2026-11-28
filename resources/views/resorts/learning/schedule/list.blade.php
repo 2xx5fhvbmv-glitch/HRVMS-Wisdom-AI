@@ -388,7 +388,11 @@
     function tsStack(s) {
         var n = s.names.length;
         var show = Math.min(n, 3), h = '';
-        for (var i = 0; i < show; i++) h += tsAvatarNode(s.names[i] || '', s.avatars[i]).replace('<span class="wav"', '<span title="' + wavEsc(s.names[i] || '') + '" class="wav"');
+        for (var i = 0; i < show; i++) {
+            // Function replacement: a name containing $& / $' would otherwise be expanded by String.replace (audit run-5).
+            var tip = '<span title="' + wavEsc(s.names[i] || '') + '" class="wav"';
+            h += tsAvatarNode(s.names[i] || '', s.avatars[i]).replace('<span class="wav"', function () { return tip; });
+        }
         if (n > 3) h += '<span class="more">+' + (n - 3) + '</span>';
         var people = s.names.map(function (nm, i) { return { n: nm, a: s.avatars[i] || '' }; });
         return '<span class="att' + (n <= 1 ? ' solo' : '') + '" data-people="' + encodeURIComponent(JSON.stringify(people)) + '"><span class="avstack">' + h + '</span></span>';
@@ -530,7 +534,7 @@
             countEl.textContent = people.length + ' attendee' + (people.length > 1 ? 's' : '');
             listEl.innerHTML = people.map(function (p) {
                 var av = tsAvatarNode(p.n, p.a);
-                return '<div class="a-row">' + av + p.n + '</div>';
+                return '<div class="a-row">' + av + wavEsc(p.n) + '</div>';
             }).join('');
         }
         function place(el) {

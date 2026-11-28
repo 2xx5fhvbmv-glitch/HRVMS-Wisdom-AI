@@ -290,7 +290,7 @@
 
                     // Dynamic allowance columns (earnings)
                     dynamicCols.forEach(function(col) {
-                        tableColumns.push({ data: col, name: col, title: col, render: fmtCol, className: 'grp-earnings' });
+                        tableColumns.push({ data: col, name: col, title: $('<i>').text(col).html(), render: fmtCol, className: 'grp-earnings' }); // allowance names are HR-typed: escape (audit run-5 W20)
                     });
 
                     // KPI Bonus (from Performance > Bonus Configuration — matched by rank + payroll month/year)

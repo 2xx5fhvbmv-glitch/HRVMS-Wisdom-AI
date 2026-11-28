@@ -543,7 +543,7 @@ class BudgetController extends Controller
 
     public function CompareBudget($deptID, $budgetId, ?Request $request = null)
     {
-        if (Common::checkRouteWisePermission('resort.budget.comparebudget,{id}', config('settings.resort_permissions.view')) == false) {
+        if (Common::checkRouteWisePermission('resort.budget.comparebudget', config('settings.resort_permissions.view')) == false) {
             return abort(403, 'Unauthorized access');
         }
 
@@ -642,7 +642,8 @@ class BudgetController extends Controller
 
             // Try to use the cached AI recommendation. If none — or the user
             // clicked Regenerate via ?regenerate=1 — call the FastAPI service.
-            $regenerate = $request && $request->query('regenerate') === '1';
+            $regenerate = $request && $request->query('regenerate') === '1'
+                && Common::checkRouteWisePermission('resort.budget.comparebudget', config('settings.resort_permissions.edit')); // audit run-5 W19
             if ($manningResponse && (empty($manningResponse->ai_suggestions) || $regenerate)) {
                 $cached = $this->fetchAiBudgetRecommendations($manningResponse, $positions, $department);
                 $aiSuggestions = $cached['recommendations'] ?? [];
@@ -728,6 +729,8 @@ class BudgetController extends Controller
      */
     public function CompareBudgetRegenerateAi($deptID, $budgetId, Request $request)
     {
+        // Audit run-5 W19: a paid AI call that overwrites the stored suggestions — edit right on the Compare Budget page.
+        abort_unless(Common::checkRouteWisePermission('resort.budget.comparebudget', config('settings.resort_permissions.edit')), 403, 'Unauthorized access');
         // Same auth/permission posture as CompareBudget.
         $manningResponse = ManningResponse::find($budgetId);
         if (!$manningResponse || (int) $manningResponse->resort_id !== (int) $this->resort->resort_id) {

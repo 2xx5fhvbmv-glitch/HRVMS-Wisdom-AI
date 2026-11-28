@@ -775,6 +775,16 @@ class LearningController extends Controller
         }
     }
 
+    private function isAssignedTrainingForm($scheduleId, $formId, string $formColumn): bool
+    {
+        $me = $this->user->GetEmployee;
+        return $me && TrainingSchedule::where('resort_id', $this->resort_id)->where('id', (int) $scheduleId)->exists()
+            && TrainingParticipant::where('training_schedule_id', (int) $scheduleId)
+                ->where('employee_id', $me->id)
+                ->where($formColumn, (int) $formId)
+                ->exists();
+    }
+
     public function feedbackStore(Request $request)
     {
         if (!$this->user) {
@@ -792,6 +802,11 @@ class LearningController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
       
+        // run-5 W13: a schedule of this resort, and the caller is a participant assigned this exact form.
+        if (!$this->isAssignedTrainingForm($request->training_schedule_id, $request->feedback_form_id, 'train_feedback_form_id')) {
+            return response()->json(['success' => false, 'message' => 'This feedback form is not assigned to you for this training.'], 403);
+        }
+
         DB::beginTransaction();
         try {
                
@@ -973,6 +988,11 @@ class LearningController extends Controller
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        }
+
+        // run-5 W13: a schedule of this resort, and the caller is a participant assigned this exact form.
+        if (!$this->isAssignedTrainingForm($request->training_schedule_id, $request->evaluation_form_id, 'train_evaluation_form_id')) {
+            return response()->json(['success' => false, 'message' => 'This evaluation form is not assigned to you for this training.'], 403);
         }
 
         DB::beginTransaction();

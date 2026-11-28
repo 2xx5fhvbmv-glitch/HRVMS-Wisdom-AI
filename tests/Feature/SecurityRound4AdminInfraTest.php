@@ -188,6 +188,6 @@ class SecurityRound4AdminInfraTest extends TestCase
     public function test_catalog_withholds_confidential_complainant_department()
     {
         $field = config('wisdom_catalog.datasets.grievance_cases.fields.department');
-        $this->assertStringContainsString("Request_Identity_Disclosure = 'No' THEN NULL", $field['expr']);
+        $this->assertStringContainsString("Grivance_Submission_Type IN ('Yes','No') THEN NULL", $field['expr']);
     }
 }

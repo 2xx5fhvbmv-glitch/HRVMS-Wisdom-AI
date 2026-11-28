@@ -167,6 +167,18 @@ class DashboardController extends Controller
             if ($check->fails()) {
                 return response()->json(['success' => false, 'msg' => $check->errors()->first('password'), 'errors' => $check->errors()], 422);
             }
+            // Audit run-5 P10: a hijacked session must not be able to take the account over. Common's lockout
+            // helpers don't take the Shopkeeper model, so a cache counter: 5 wrong tries, then 15 minutes' wait.
+            $failKey = 'shopkeeper_pw_change_fail:' . $this->shopkeeper->id;
+            if ((int) \Cache::get($failKey, 0) >= 5) {
+                return response()->json(['success' => false, 'msg' => 'Too many wrong passwords. Try again in 15 minutes.', 'errors' => ['current_password' => ['Too many wrong passwords. Try again in 15 minutes.']]], 429);
+            }
+            if (!Hash::check((string) $request->input('current_password'), (string) Shopkeeper::whereKey($this->shopkeeper->id)->value('password'))) {
+                \Cache::add($failKey, 0, now()->addMinutes(15));
+                \Cache::increment($failKey);
+                return response()->json(['success' => false, 'msg' => 'Your current password is incorrect.', 'errors' => ['current_password' => ['Your current password is incorrect.']]], 422);
+            }
+            \Cache::forget($failKey);
         }
         $path_profile_image = config('settings.ShopkeeperProfile_folder');
         DB::beginTransaction();

@@ -47,6 +47,12 @@ class AccommodationController extends Controller
         }
     }
 
+    /** run-5 P1: department ids a non-HR/GM HOD/EXCOM may see on these HR-group screens; null = whole resort. */
+    private function scopedDeptIds(): ?array
+    {
+        return Common::getScopedDepartmentIds($this->user->GetEmployee);
+    }
+
     public function HR_Dashobard()
     {
         if (!$this->user) {
@@ -63,6 +69,7 @@ class AccommodationController extends Controller
             $accomodationData                               =   [];
             $EmployeesCount                                 =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
                                                                     ->where("t1.resort_id", $this->resort_id)
+                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('employees.Dept_id', $d))
                                                                     ->count();
 
             $OccupiedBed                                    =   AssingAccommodation::where("resort_id", $this->resort_id)
@@ -133,6 +140,7 @@ class AccommodationController extends Controller
                                                                     ->join('resort_admins as t3', 't3.id', '=', 't2.Admin_Parent_id')
                                                                     ->where('available_accommodation_models.resort_id', $this->resort_id)
                                                                     ->where("BuildingName", $building->id)
+                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t2.Dept_id', $d))
                                                                     ->with('availableAccommodationInvItem.inventoryModule', 'accommodationType')
                                                                     ->get(['t1.emp_id', 't3.id as Parentid', 't3.first_name', 't3.last_name', 'available_accommodation_models.*'])
                                                                     ->map(function ($accommodation) use ($freeBedsByRoom) {
@@ -185,6 +193,8 @@ class AccommodationController extends Controller
             $MaintanaceRequest                              =   MaintanaceRequest::join("employees as t3", "t3.id", "maintanace_requests.Raised_By")
                                                                     ->join("resort_admins as t1", "t1.id", "t3.Admin_Parent_id")
                                                                     ->join("resort_departments as t4", "t4.id", "t3.Dept_id")
+                                                                    ->where('maintanace_requests.resort_id', $this->resort_id) // run-5: was every resort's latest requests
+                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t3.Dept_id', $d))
                                                                     ->orderBy('maintanace_requests.created_at', 'desc') // Order by latest
                                                                     ->take(2) // Get only the last 2 records
                                                                     ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold']);
@@ -401,6 +411,7 @@ class AccommodationController extends Controller
                                                                     ->where('available_accommodation_models.RoomNo', $room)
                                                                     ->where('available_accommodation_models.Floor', $floor)
                                                                     ->where('available_accommodation_models.BuildingName', $building_id)
+                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t2.Dept_id', $d))
                                                                     ->get([
                                                                         't1.emp_id',
                                                                         't3.id as Parentid',
@@ -414,6 +425,7 @@ class AccommodationController extends Controller
             $assignedAccommodations                             =   AssingAccommodation::join('employees as t2', 't2.id', '=', 'assing_accommodations.emp_id')
                                                                         ->join('resort_admins as t3', 't3.id', '=', 't2.Admin_Parent_id')
                                                                         ->whereIn("assing_accommodations.available_a_id", $accommodations->pluck('id')) // Get all IDs in one query
+                                                                        ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t2.Dept_id', $d))
                                                                         ->get(['assing_accommodations.available_a_id', 't3.first_name', 't3.last_name', 't3.id as Parentid'])
                                                                         ->groupBy('available_a_id');
             // Group accommodations
@@ -562,7 +574,8 @@ class AccommodationController extends Controller
             $baseQuery                                      =   MaintanaceRequest::join("employees as t3", "t3.id", "=", "maintanace_requests.Raised_By")
                                                                     ->join("resort_admins as t1", "t1.id", "=", "t3.Admin_Parent_id")
                                                                     ->join("resort_departments as t4", "t4.id", "=", "t3.Dept_id")
-                                                                    ->where('maintanace_requests.resort_id', $this->resort_id);
+                                                                    ->where('maintanace_requests.resort_id', $this->resort_id)
+                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t3.Dept_id', $d));
 
             $MaintanaceReqOpenCount                         =   (clone $baseQuery)->where('maintanace_requests.Status', 'Open')->count();
             $MaintanaceReqHighCount                         =   (clone $baseQuery)->where('maintanace_requests.priority', 'High')->count();
@@ -827,7 +840,7 @@ class AccommodationController extends Controller
         }
 
         try {
-            $employeeRank                                   =   Employee::where('resort_id', $this->resort_id)->find($empId);
+            $employeeRank                                   =   Employee::where('resort_id', $this->resort_id)->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('Dept_id', $d))->find($empId);
             if (!$employeeRank) {
                 return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
             }
@@ -1304,13 +1317,20 @@ class AccommodationController extends Controller
 
         try {
             $accomodationData                               =   [];
-            $EmployeesCount                                 =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")->where("t1.resort_id", $this->resort_id)->count();
+            $deptIds                                        =   $this->scopedDeptIds();
+            $EmployeesCount                                 =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")->where("t1.resort_id", $this->resort_id)->when($deptIds !== null, fn ($q) => $q->whereIn('employees.Dept_id', $deptIds))->count();
             $OccupiedBed                                    =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', '!=', 0)->count();
             $AvailableAccomodation                          =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
 
 
             $data                                           =   AvailableAccommodationModel::leftJoin('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
-                                                                    ->leftJoin('employees as e', 'e.id', '=', 't1.emp_id')
+                                                                    // run-5 P1: rooms stay visible, but an occupant outside the viewer's departments shows no name/photo.
+                                                                    ->leftJoin('employees as e', function ($join) use ($deptIds) {
+                                                                        $join->on('e.id', '=', 't1.emp_id');
+                                                                        if ($deptIds !== null) {
+                                                                            $join->whereIn('e.Dept_id', $deptIds ?: [0]);
+                                                                        }
+                                                                    })
                                                                     ->leftJoin('resort_admins as rd', "rd.id", "=", "e.Admin_Parent_id")
                                                                     ->leftJoin('resort_positions as rp', "rp.id", "=", "e.Position_id")
                                                                     ->leftJoin('building_models as bm', 'bm.id', '=', 'available_accommodation_models.BuildingName')
@@ -1400,6 +1420,7 @@ class AccommodationController extends Controller
             }
 
             $AvailableAccommodationModel                        =   AvailableAccommodationModel::where("id", $available_a_id)
+                ->where('resort_id', $this->resort_id)
                 ->pluck('blockFor')
                 ->map(function ($value) {
                     return strtolower($value);
@@ -1418,6 +1439,7 @@ class AccommodationController extends Controller
                 ->join('resort_admins as t1', 't1.id', '=', 'employees.Admin_Parent_id')
                 ->join('resort_positions as t2', 't2.id', '=', 'employees.Position_id')
                 ->where('employees.resort_id', $this->resort_id)
+                ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('employees.Dept_id', $d))
                 ->select(
                     't1.id as Parentid',
                     't1.first_name',
@@ -1434,7 +1456,7 @@ class AccommodationController extends Controller
                 ->whereNull('t3.available_a_id')
                 ->get();
 
-            $AssingAccommodation                                =  AssingAccommodation::where("emp_id", 0)->where("available_a_id", $available_a_id)->get();
+            $AssingAccommodation                                =  AssingAccommodation::where('resort_id', $this->resort_id)->where("emp_id", 0)->where("available_a_id", $available_a_id)->get();
 
             $accomodationData['employee_data']                  =   $Employees;
             $accomodationData['bed_data']                       =   $AssingAccommodation;

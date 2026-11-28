@@ -64,6 +64,9 @@ class HousekeepingRequestController extends Controller
             if (!$employee) {
                 return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
             }
+            if (!$this->canActFor($employee)) {
+                return response()->json(['success' => false, 'message' => 'You can only raise requests for your own department.'], 403);
+            }
 
             $gradeLevelId = Common::resolveEmpGrade($resortId, $employee->rank, $employee->benefit_grid_level, $employee->Position_id);
             if (empty($gradeLevelId)) {
@@ -135,6 +138,11 @@ class HousekeepingRequestController extends Controller
             }
         }
 
+        // Audit run-5: a building/room request (no employee) is the Housekeeping HOD/XCOM's or HR/GM's.
+        if (!$request->filled('emp_id') && !$this->canActFor(null)) {
+            return response()->json(['success' => false, 'message' => 'Only Housekeeping heads or HR can raise a room request.'], 403);
+        }
+
         $employee = null;
         $buildingId = $request->building_id;
         $floor = $request->FloorNo;
@@ -145,6 +153,9 @@ class HousekeepingRequestController extends Controller
             $employee = Employee::where('id', $request->emp_id)->where('resort_id', $resortId)->first();
             if (!$employee) {
                 return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+            }
+            if (!$this->canActFor($employee)) {
+                return response()->json(['success' => false, 'message' => 'You can only raise requests for your own department.'], 403);
             }
 
             // Room is always server-resolved from the employee's actual
@@ -324,6 +335,21 @@ class HousekeepingRequestController extends Controller
             ->values();
 
         return response()->json(['success' => true, 'data' => $lineWorkers]);
+    }
+
+    /**
+     * Audit run-5: same rule as the mobile API's canActFor() — Housekeeping HOD/XCOM and HR/GM for anyone, another
+     * HOD/EXCOM for their own department(s), anyone else only for themselves. $target null = a building/room request.
+     */
+    private function canActFor(?Employee $target): bool
+    {
+        $me = $this->resort->GetEmployee;
+        if (Common::hasFullDataAccess() || ($me && Common::isHousekeepingHodXcom($me))) return true;
+        if (!$me || !$target) return false;
+        if ((int) $me->id === (int) $target->id) return true;
+        $scoped = Common::getScopedDepartmentIds();
+        return in_array((int) $me->rank, [1, 2], true)
+            && is_array($scoped) && in_array((int) $target->Dept_id, array_map('intval', $scoped), true);
     }
 
     public function list(Request $request)

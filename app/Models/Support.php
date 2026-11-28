@@ -82,8 +82,10 @@ class Support extends Model {
     public function scopeVisibleTo($query, $user)
     {
         $query->where('resort_id', $user->resort_id);
-        $rank = config('settings.Position_Rank')[optional($user->GetEmployee)->rank ?? ''] ?? '';
-        if ($rank !== 'HR') {
+        // Audit run-5: HR heads (HR-department EXCOM/HOD, not only rank 3) are notified of every ticket, so they see them all.
+        $isHr = ($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)
+            || ($user->GetEmployee && \App\Helpers\Common::isHR($user->GetEmployee));
+        if (!$isHr) {
             $query->where('created_by', $user->id);
         }
         return $query;

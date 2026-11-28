@@ -63,7 +63,9 @@ class AdminSecurity
 
         // These GETs carry no CSRF token, so only accept them from this site's own pages (Fetch Metadata, else Referer).
         // HEAD too: Laravel runs a GET route's action for a HEAD request (audit run-3 §4).
-        $stateGet = in_array($request->method(), ['GET', 'HEAD'], true) && preg_match(self::STATE_CHANGING_GET_URI, (string) $request->route()?->uri());
+        // Audit run-5 P15: the named ones (logout, end impersonation) too — a cross-site <img src> must not sign the admin out.
+        $stateGet = in_array($request->method(), ['GET', 'HEAD'], true)
+            && (preg_match(self::STATE_CHANGING_GET_URI, (string) $request->route()?->uri()) || in_array($routeName, self::STATE_CHANGING_GETS, true));
         if ($stateGet) {
             $site = $request->header('Sec-Fetch-Site');
             $sameSite = $site ? in_array($site, ['same-origin', 'none'], true)

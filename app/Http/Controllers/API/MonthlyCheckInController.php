@@ -34,6 +34,24 @@ class MonthlyCheckInController extends Controller
         }
     }
     
+    /**
+     * Employee ids whose check-ins the caller may see, or null for the whole resort:
+     * HR/GM all; HOD/EXCOM their department; everyone also themselves and their reporting chain.
+     */
+    private function visibleEmpIds(): ?array
+    {
+        $me = $this->user->GetEmployee;
+        if (Common::hasFullDataAccess($me)) {
+            return null;
+        }
+        $ids = array_merge([optional($me)->id ?? 0], $me ? (array) Common::getSubordinates($me->id) : []);
+        $rank = strtoupper((string) (config('settings.Position_Rank')[optional($me)->rank ?? ''] ?? ''));
+        if (in_array($rank, ['HOD', 'EXCOM'], true) && optional($me)->Dept_id) {
+            $ids = array_merge($ids, Employee::where('resort_id', $this->resort_id)->where('Dept_id', $me->Dept_id)->pluck('id')->all());
+        }
+        return array_values(array_unique(array_map('intval', $ids)));
+    }
+
     public function managerDashboard()
     {
         if (!$this->user) {
@@ -41,8 +59,10 @@ class MonthlyCheckInController extends Controller
         }
 
         try {
-            // Base query with common joins
-            $baseQuery                                      =   MonthlyCheckingModel::where('resort_id', $this->resort_id);
+            // run-5: scoped like monthlyCheckInHistory (was every check-in in the resort for any caller).
+            $visibleIds                                     =   $this->visibleEmpIds();
+            $scope                                          =   fn ($q, $col = 'emp_id') => $q->when($visibleIds !== null, fn ($q) => $q->whereIn($col, $visibleIds ?: [0]));
+            $baseQuery                                      =   $scope(MonthlyCheckingModel::where('resort_id', $this->resort_id));
 
             // Completed Count
             $completedCount                                 =   (clone $baseQuery)
@@ -65,7 +85,7 @@ class MonthlyCheckInController extends Controller
                                                                     ->count();
 
            // Query to get counts for each status in a single query
-            $static                                         =   MonthlyCheckingModel::where('resort_id', $this->resort_id)
+            $static                                         =   $scope(MonthlyCheckingModel::where('resort_id', $this->resort_id))
                                                                     ->selectRaw('
                                                                         COUNT(CASE WHEN status = "Conducted" THEN 1 END) as completed_count,
                                                                         COUNT(CASE WHEN status = "Confirm" THEN 1 END) as schedule_count,
@@ -86,7 +106,7 @@ class MonthlyCheckInController extends Controller
             $schedulePercentage                             =   ($totalCount > 0) ? ($scheduleCount / $totalCount) * 100 : 0;
             $pendingPercentage                              =   ($totalCount > 0) ? ($pendingCount / $totalCount) * 100 : 0;
 
-            $upComingMeeting                                =   MonthlyCheckingModel::join('employees as t1', 't1.id', '=', 'monthly_checking_models.emp_id')
+            $upComingMeeting                                =   $scope(MonthlyCheckingModel::join('employees as t1', 't1.id', '=', 'monthly_checking_models.emp_id'), 'monthly_checking_models.emp_id')
                                                                     ->join('resort_admins as t2', 't2.id', '=', 't1.Admin_Parent_id')
                                                                     ->where('monthly_checking_models.resort_id', $this->resort_id)
                                                                     ->where('date_discussion', '>', Carbon::now()->toDateString())
@@ -592,6 +612,11 @@ class MonthlyCheckInController extends Controller
                                                                     ->where("monthly_checking_models.id", $id)
                                                                     ->orderBy("id","desc")
                                                                     ->first(['monthly_checking_models.id as Parent_m_id','t4.name as traniningname','t2.first_name','t2.last_name','t2.id as ParentId','t1.Emp_id as OrignalEmp_id','t3.position_title as PositionName','monthly_checking_models.*','t5.created_by as manager_id']);
+            // run-5: the employee themselves, their reporting chain, their department's HOD/EXCOM, or HR/GM.
+            $visibleIds                                     =   $this->visibleEmpIds();
+            if (!$monthly || ($visibleIds !== null && !in_array((int) $monthly->emp_id, $visibleIds, true))) {
+                return response()->json(['success' => false, 'message' => 'Monthly check-in not found.'], 404);
+            }
             $monthly->profileImg                            =   Common::getResortUserPicture($monthly->ParentId);
 
             
@@ -836,14 +861,7 @@ class MonthlyCheckInController extends Controller
         try {
             // Was every resort's check-ins (no resort filter). Now: this resort; HR/GM all of it, HOD/EXCOM their
             // department, everyone else themselves and their reports.
-            $me = $this->user->GetEmployee;
-            $visibleIds = null;
-            if (!Common::hasFullDataAccess($me)) {
-                $rank = strtoupper((string) (config('settings.Position_Rank')[optional($me)->rank ?? ''] ?? ''));
-                $visibleIds = in_array($rank, ['HOD', 'EXCOM'], true) && optional($me)->Dept_id
-                    ? Employee::where('resort_id', $this->resort_id)->where('Dept_id', $me->Dept_id)->pluck('id')->all()
-                    : array_merge([optional($me)->id ?? 0], $me ? (array) Common::getSubordinates($me->id) : []);
-            }
+            $visibleIds = $this->visibleEmpIds();
             $employeeMonthlyCheckings                       =   MonthlyCheckingModel::select('id','emp_id','Checkin_id','date_discussion','start_time','end_time','Meeting_Place','Area_of_Discussion','Area_of_Improvement','Time_Line','comment','employee_comment','status')
                                                                 ->where('resort_id', $this->resort_id)
                                                                 ->when($visibleIds !== null, fn ($q) => $q->whereIn('emp_id', $visibleIds ?: [0]))

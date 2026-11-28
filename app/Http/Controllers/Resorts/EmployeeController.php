@@ -156,17 +156,20 @@ class EmployeeController extends Controller
      */
     public function ImportCasualInternEmployee()
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // audit run-5 W3
         $page_title = 'Import Casual & Intern Employees';
         return view('resorts.employees.ImportCasualInternEmp', compact('page_title'));
     }
 
     public function downloadCasualInternTemplate()
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // audit run-5 W3
         return Excel::download(new CasualInternEmployeeTemplateExport, 'CasualInternEmployeeTemplate.xlsx');
     }
 
     public function ImportCasualInternEmployeeUpload(Request $request)
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // audit run-5 W3
         $validator = Validator::make($request->all(), [
             'Employeefile' => 'required|file|mimes:xls,xlsx',
         ], [

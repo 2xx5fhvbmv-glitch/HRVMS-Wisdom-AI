@@ -23,11 +23,19 @@ class SalaryIncrementController extends Controller
             // Employee must belong to the caller's own resort — otherwise
             // any resort-admin could read another resort's salary history
             // by guessing/looping employee ids.
-            if (!Employee::where('resort_id', $resortId)->where('id', $employee_id)->exists()) {
+            $employee = Employee::where('resort_id', $resortId)->where('id', $employee_id)->first(['id', 'Dept_id']);
+            if (!$employee) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Employee not found'
                 ], 404);
+            }
+
+            // Audit run-5 U4: salary history is budget data — HR/Finance/GM, or a HOD/EXCOM for their own department.
+            $level = Common::budgetAccessLevel();
+            $ownDept = optional(Auth::guard('resort-admin')->user()->GetEmployee)->Dept_id;
+            if ($level === 'none' || ($level === 'own_department' && (int) $employee->Dept_id !== (int) $ownDept)) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
             }
 
             $lastIncrement = SalaryIncrement::where('employee_id', $employee_id)

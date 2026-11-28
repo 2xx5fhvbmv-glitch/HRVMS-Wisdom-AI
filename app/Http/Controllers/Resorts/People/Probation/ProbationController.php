@@ -1076,6 +1076,14 @@ class ProbationController extends Controller
         if (!$employee) {
             abort(404, 'Employee not found.');
         }
+        // Audit run-5: was ungated — HR, or someone with the Probation page for their own department(s).
+        $scoped = Common::getScopedDepartmentIds();
+        abort_unless(
+            Common::canManageEmployeeRecords()
+            || (Common::checkRouteWisePermission('people.probation', config('settings.resort_permissions.view'))
+                && ($scoped === null || in_array((int) $employee->Dept_id, $scoped, true))),
+            403, 'Unauthorized access'
+        );
 
         $pdf = Pdf::loadView('resorts.people.probation.probation_pdf', compact('employee'));
         return $pdf->download('Probation_Details_' . $employee->Emp_id . '.pdf');

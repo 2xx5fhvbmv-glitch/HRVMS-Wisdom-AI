@@ -276,7 +276,7 @@
                                 <label class="form-label small text-muted">Already uploaded:</label>
                                 <ul class="mb-0">
                                     @foreach($oi->documents->where('category','documents') as $doc)
-                                        <li><a href="{{ \Storage::url($doc->file_path) }}" target="_blank">{{ $doc->original_name }}</a></li>
+                                        <li><a href="{{ route('offline-interview.document', $doc->id) }}" target="_blank">{{ $doc->original_name }}</a></li>
                                     @endforeach
                                 </ul>
                             </div>
@@ -339,7 +339,7 @@
                                         <ul class="mt-2 mb-0 small">
                                             @foreach($roundDocs as $doc)
                                                 <li><span class="badge badge-themeGrayLight">{{ ucfirst(str_replace('_',' ',$doc->category)) }}</span>
-                                                    <a href="{{ \Storage::url($doc->file_path) }}" target="_blank">{{ $doc->original_name }}</a></li>
+                                                    <a href="{{ route('offline-interview.document', $doc->id) }}" target="_blank">{{ $doc->original_name }}</a></li>
                                             @endforeach
                                         </ul>
                                     @endif
@@ -376,7 +376,7 @@
                                     @if($offerDocs->count())
                                         <ul class="mt-2 mb-0 small">
                                             @foreach($offerDocs as $doc)
-                                                <li><a href="{{ \Storage::url($doc->file_path) }}" target="_blank">{{ $doc->original_name }}</a></li>
+                                                <li><a href="{{ route('offline-interview.document', $doc->id) }}" target="_blank">{{ $doc->original_name }}</a></li>
                                             @endforeach
                                         </ul>
                                     @endif

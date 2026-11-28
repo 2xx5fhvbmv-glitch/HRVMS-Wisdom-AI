@@ -18,6 +18,10 @@ use App\Models\ResortDepartment;
 use App\Models\ResortPosition;
 use App\Models\ResortSection;
 use App\Models\Country;
+use App\Models\ApplicantOfferContract;
+use App\Models\Resort;
+use Illuminate\Support\Str;
+use Symfony\Component\Mime\MimeTypes;
 use Auth;
 use Carbon\Carbon;
 
@@ -29,6 +33,24 @@ class OfflineInterviewController extends Controller
     {
         $this->resort = Auth::guard('resort-admin')->user();
         if (!$this->resort) return;
+    }
+
+    /** Dropdown lookups shared with other screens (People transfer etc.) — resort-scoped reads, not the wizard. */
+    private const OPEN_ACTIONS = ['getDepartmentsByDivision', 'getSectionsByDept', 'getPositionByDept', 'getReportingEmployess'];
+
+    /**
+     * Audit run-5 U3: the wizard creates applicants, files documents and (finalize) a login
+     * with a chosen email — HR/GM only (Common::hasFullDataAccess, as ApplicantsController).
+     */
+    public function callAction($method, $parameters)
+    {
+        if (!in_array($method, self::OPEN_ACTIONS, true) && !Common::hasFullDataAccess()) {
+            if (request()->expectsJson() || request()->ajax()) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+            }
+            abort(403);
+        }
+        return parent::callAction($method, $parameters);
     }
 
     /* ============================================================
@@ -467,8 +489,8 @@ class OfflineInterviewController extends Controller
                 }
             }
 
-            // File uploads → per-applicant folder under the public disk.
-            $storePath = $this->applicantStorageRoot($resort_id);
+            // File uploads → StorageHelper, same helper/path scheme as the public application form,
+            // so the TA applicant screens read them through Common::GetApplicantAWSFile.
             foreach ([
                 'curriculum_file' => 'curriculum_vitae',
                 'passport_file'   => 'passport_file',
@@ -476,7 +498,11 @@ class OfflineInterviewController extends Controller
                 'full_length_photo' => 'full_length_photo',
             ] as $field => $column) {
                 if ($request->hasFile($field)) {
-                    $applicant->{$column} = $this->storeUploadedFile($request->file($field), $storePath);
+                    $aws = Common::ApplicantWiseStorefileaws($resort_id, 'offline-' . $oi->id, $request->file($field));
+                    if (empty($aws['status'])) {
+                        throw new \RuntimeException('Could not store ' . $field . '.');
+                    }
+                    $applicant->{$column} = $aws['path'];
                 }
             }
             $applicant->save();
@@ -515,10 +541,9 @@ class OfflineInterviewController extends Controller
 
         $oi = OfflineInterview::where('resort_id', $resort_id)->findOrFail($request->input('offline_interview_id'));
 
-        $storePath = $this->applicantStorageRoot($resort_id) . '/oi-' . $oi->id;
         if ($request->hasFile('documents')) {
             foreach ($request->file('documents') as $file) {
-                $stored = $this->storeUploadedFile($file, $storePath);
+                $stored = $this->storeUploadedFile($file, $oi);
                 OfflineInterviewDocument::create([
                     'offline_interview_id' => $oi->id,
                     'category' => 'documents',
@@ -569,9 +594,8 @@ class OfflineInterviewController extends Controller
 
         if ($request->hasFile('round_documents')) {
             $category = $request->input('round_category', 'hr_round');
-            $storePath = $this->applicantStorageRoot($resort_id) . '/oi-' . $oi->id;
             foreach ($request->file('round_documents') as $file) {
-                $stored = $this->storeUploadedFile($file, $storePath);
+                $stored = $this->storeUploadedFile($file, $oi);
                 OfflineInterviewDocument::create([
                     'offline_interview_id' => $oi->id,
                     'category' => $category,
@@ -609,7 +633,8 @@ class OfflineInterviewController extends Controller
             // Now accepts multiple files (offer letter + contract + …).
             'offer_letter'         => 'nullable|array',
             'offer_letter.*'       => 'file|mimes:pdf,jpg,jpeg,png|max:10240',
-            'override_email'       => 'nullable|email|max:191',
+            // The new login's email: valid and not already some account's (run-5 U3).
+            'override_email'       => 'nullable|email:rfc|max:191|unique:resort_admins,email',
         ]);
 
         $oi = OfflineInterview::with('applicant')
@@ -624,10 +649,9 @@ class OfflineInterviewController extends Controller
             DB::beginTransaction();
 
             if ($request->hasFile('offer_letter')) {
-                $storePath = $this->applicantStorageRoot($resort_id) . '/oi-' . $oi->id;
                 foreach ($request->file('offer_letter') as $file) {
                     if (!$file) continue;
-                    $stored = $this->storeUploadedFile($file, $storePath);
+                    $stored = $this->storeUploadedFile($file, $oi);
                     // Remember the LAST one on the OI for the "Current" link.
                     $oi->offer_letter_path = $stored;
                     OfflineInterviewDocument::create([
@@ -639,9 +663,9 @@ class OfflineInterviewController extends Controller
                         'size_bytes' => $file->getSize(),
                         'uploaded_by' => optional($this->resort)->id,
                     ]);
-                    // Resolve a local disk path for the mail attachment.
-                    $absolute = \Storage::disk('public')->path($stored);
-                    if (file_exists($absolute)) {
+                    // Attach the plain upload (still on local temp for this request); the stored copy is encrypted.
+                    $absolute = $file->getRealPath();
+                    if ($absolute && file_exists($absolute)) {
                         $newlyUploaded[] = [
                             'path' => $absolute,
                             'name' => $file->getClientOriginalName(),
@@ -774,20 +798,42 @@ class OfflineInterviewController extends Controller
      * Helpers
      * ============================================================ */
 
-    private function applicantStorageRoot(int $resortId): string
+    /**
+     * N18 (run-5): wizard documents are private — encrypted under the resort's folder through
+     * StorageHelper (ApplicantOfferContract::putPrivate, verified read-back), extension from the
+     * file's content, not the client name. Served only by downloadDocument().
+     */
+    private function storeUploadedFile($file, OfflineInterview $oi): string
     {
-        return $resortId . '/public/talent_acquisition/offline';
+        $folder = Resort::where('id', $oi->resort_id)->value('resort_id') ?: $oi->resort_id;
+        $path = $folder . '/private/talent_acquisition/offline/oi-' . $oi->id . '/oi_' . time() . '_' . Str::random(12)
+            . '.' . ($file->extension() ?: 'bin') . '.enc';
+        ApplicantOfferContract::putPrivate($path, file_get_contents($file->getRealPath()));
+        return $path;
     }
 
-    /**
-     * Store an uploaded file under a unique name. Returns the relative path
-     * within the 'public' disk so it can be re-served via Storage::url().
-     */
-    private function storeUploadedFile($file, string $directory): string
+    /** HR download of a wizard document (this resort's offline interviews only). */
+    public function downloadDocument($id)
     {
-        $name = 'oi_' . time() . '_' . substr(md5(uniqid('', true)), 0, 8)
-              . '.' . $file->getClientOriginalExtension();
-        return $file->storeAs($directory, $name, 'public');
+        $doc = OfflineInterviewDocument::where('id', $id)
+            ->whereIn('offline_interview_id', OfflineInterview::where('resort_id', $this->resort->resort_id)->select('id'))
+            ->firstOrFail();
+        try {
+            $bytes = ApplicantOfferContract::readFile($doc->file_path);   // *.enc private, older rows public disk
+        } catch (\Throwable $e) {
+            \Log::error('Offline interview document read failed for #' . $doc->id . ': ' . $e->getMessage());
+            $bytes = null;
+        }
+        abort_if($bytes === null, 404);
+
+        $ext = ApplicantOfferContract::fileExtension($doc->file_path);
+        $name = preg_replace('/[^A-Za-z0-9 _-]+/', '', pathinfo((string) $doc->original_name, PATHINFO_FILENAME)) ?: 'document';
+        return response($bytes, 200, [
+            'Content-Type' => MimeTypes::getDefault()->getMimeTypes($ext)[0] ?? 'application/octet-stream',
+            'Content-Disposition' => 'attachment; filename="' . $name . '.' . $ext . '"',
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, no-store',
+        ]);
     }
 
     /**

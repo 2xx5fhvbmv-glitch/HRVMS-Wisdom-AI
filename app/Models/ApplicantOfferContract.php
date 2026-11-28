@@ -67,8 +67,25 @@ class ApplicantOfferContract extends Model
         $dir = $type === 'contract' ? 'contracts' : 'offer_letters';
         $path = $folder . '/private/talent_acquisition/' . $dir . '/'
             . $type . '_' . time() . '_' . $applicantId . '_' . Str::random(12) . '.' . $ext . '.enc';
-        StorageHelper::put($path, Common::encryptFileBytes($bytes));
+        self::putPrivate($path, $bytes);
         return $path;
+    }
+
+    /**
+     * Encrypts and writes $bytes to $path through StorageHelper, then reads the object back and
+     * checks it decrypts to the same bytes. Throws on any failure, so a caller never records
+     * (or deletes the source of) a file that did not land (audit run-5 U5).
+     */
+    public static function putPrivate(string $path, string $bytes): void
+    {
+        if (!StorageHelper::put($path, Common::encryptFileBytes($bytes))) {
+            throw new \RuntimeException('Storage write failed: ' . $path);
+        }
+        $back = StorageHelper::get($path);
+        $plain = is_string($back) ? Common::decryptFileBytes($back) : null;
+        if (!is_string($plain) || strlen($plain) !== strlen($bytes) || !hash_equals(hash('sha256', $bytes), hash('sha256', $plain))) {
+            throw new \RuntimeException('Storage read-back check failed: ' . $path);
+        }
     }
 
     /**

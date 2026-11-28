@@ -81,7 +81,8 @@ class ResortAdmin extends Authenticatable
 
     protected $appends  = ['full_name', 'emp_photo'];
 
-    protected $hidden   = ['remember_token'];
+    // U1 (audit run-5): the hash and 2FA secrets must never reach an API/JSON response, whatever query loaded the row.
+    protected $hidden   = ['password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes'];
 
     protected $dates = ['created_at','updated_at','deleted_at'];
 

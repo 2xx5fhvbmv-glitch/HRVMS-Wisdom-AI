@@ -154,7 +154,6 @@ class SupportController extends Controller
                 // Ticket URLs
                 $assign_url = route('admin.supports.assign', base64_encode($support->id));
                 $chat_url = route('admin.support.chat', base64_encode($support->id));
-                $edit_url = route('admin.supports.edit', base64_encode($support->id));
                 $view_url = route('admin.supports.view', base64_encode($support->id));
             
                 // Ticket assignment status

@@ -7,7 +7,6 @@ return [
     'FileManage.AdvanceSearch' => ['Employees.Documents', 'view'], // controller
     'FileManage.AuditLogsDashboardList' => ['FileManagment.hr.dashboard', 'view'], // controller
     'FileManage.AuditLogsList' => ['Employees.Documents', 'view'], // controller
-    'FileManage.Auditlog' => ['Employees.Documents', 'edit'], // controller
     'FileManage.AuditlogStore' => ['Employees.Documents', 'create'], // controller
     'FileManage.CreateEmployeeFolder' => ['Employees.Documents', 'create'], // controller
     'FileManage.CreateFolder' => ['Employees.Documents', 'create'], // controller
@@ -105,7 +104,7 @@ return [
     'GrievanceAndDisciplinery.config.GrivanceCommitteeinlineUpdate' => ['GrievanceAndDisciplinery.config.index', 'edit'], // controller
     'GrievanceAndDisciplinery.config.GrivanceEscaltionStore' => ['GrievanceAndDisciplinery.config.index', 'create'], // controller
     'GrievanceAndDisciplinery.config.GrivanceResoultionTimeLineStore' => ['GrievanceAndDisciplinery.config.index', 'create'], // controller
-    'GrievanceAndDisciplinery.config.GrivevanceCommitteesDestory' => ['GrievanceAndDisciplinery.grivance.GrivanceIndex', 'delete'], // controller
+    'GrievanceAndDisciplinery.config.GrivevanceCommitteesDestory' => ['GrievanceAndDisciplinery.config.index', 'delete'], // controller
     'GrievanceAndDisciplinery.config.IndexAction' => ['GrievanceAndDisciplinery.config.index', 'view'], // controller
     'GrievanceAndDisciplinery.config.IndexCodeOfCounduct' => ['GrievanceAndDisciplinery.config.index', 'view'], // controller
     'GrievanceAndDisciplinery.config.IndexDisciplinaryCommittees' => ['GrievanceAndDisciplinery.config.index', 'view'], // controller
@@ -413,7 +412,6 @@ return [
     'interview-assessment.show' => ['interview-assessment.index', 'view'], // controller
     'interview-assessment.store' => ['interview-assessment.index', 'create'], // controller
     'interview-assessment.viewResponse' => ['interview-assessment.index', 'view'], // controller
-    'job-advertise.create' => ['resort.recruitement.hrdashboard', 'create'], // controller
     'job.description.by.position' => ['resort.ta.jobdescription.index', 'view'], // controller
     'learning.absentees.getall' => ['learning.hr.dashboard', 'view'], // controller
     'learning.absentees.getdata' => ['learning.hr.dashboard', 'view'], // controller
@@ -484,6 +482,7 @@ return [
     'mandatory.learning.save' => ['learning.configration', 'edit'], // controller
     'offline-interview.create' => ['offline-interview.index', 'view'], // controller
     'offline-interview.destroy' => ['offline-interview.index', 'delete'], // controller
+    'offline-interview.document' => ['offline-interview.index', 'view'], // controller
     'offline-interview.finalize' => ['offline-interview.index', 'edit'], // controller
     'offline-interview.saveStep1' => ['offline-interview.index', 'edit'], // controller
     'offline-interview.saveStep2' => ['offline-interview.index', 'edit'], // controller
@@ -561,7 +560,6 @@ return [
     'people.advance-salary-repayment-tracker.markAsComplete' => ['people.advance-salary-repayment-tracker.index', 'edit'], // controller
     'people.advance-salary-repayment-tracker.show' => ['people.advance-salary-repayment-tracker.index', 'view'], // controller
     'people.advance-salary-repayment-tracker.update' => ['people.advance-salary-repayment-tracker.index', 'edit'], // controller
-    'people.advance-salary-repayment-tracker.update-status' => ['people.advance-salary-repayment-tracker.index', 'edit'], // controller
     'people.advance-salary.downloadApprovalPdf' => ['people.advance-salary.index', 'view'], // controller
     'people.advance-salary.list' => ['people.advance-salary.index', 'view'], // controller
     'people.advance-salary.payment-interest-calculate' => ['people.advance-salary.index', 'edit'], // controller
@@ -628,7 +626,7 @@ return [
     'people.exit-clearance.employeeDepartureArrangement' => ['people.exit-clearance', 'edit'], // name-prefix
     'people.exit-clearance.employeeFormAssignment' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.employeeFormAssignmentShow' => ['people.exit-clearance', 'view'], // name-prefix
-    'people.exit-clearance.employement-certificate' => ['people.exit-clearance', 'view'], // name-prefix
+    'people.exit-clearance.employement-certificate' => ['people.exit-clearance', 'edit'], // name-prefix
     'people.exit-clearance.get-status' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.index' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.list' => ['people.exit-clearance', 'view'], // name-prefix
@@ -827,7 +825,6 @@ return [
     'resort.accommodation.config.GetFloorWiseRooms' => ['resort.accommodation.config.index', 'view'], // controller
     'resort.accommodation.config.InvenotryCatIndex' => ['resort.accommodation.config.index', 'view'], // controller
     'resort.accommodation.config.QuickAssignmentTemplete' => ['resort.accommodation.config.index', 'view'], // controller
-    'resort.accommodation.config.checkRoomIsExits' => ['resort.accommodation.config.index', 'view'], // controller
     'resort.accommodation.config.getFloor' => ['resort.accommodation.config.index', 'view'], // controller
     'resort.accommodation.event.sidelist' => ['resort.accommodation.event', 'view'], // name-prefix
     'resort.accommodation.excomdashboard' => ['resort.accommodation.dashboard', 'view'], // controller
@@ -850,7 +847,6 @@ return [
     'resort.benefitgradelevel.updateRanks' => ['resort.benefitgradelevel.index', 'edit'], // controller
     'resort.benefitgrid.pdf' => ['resort.benifitgrid.index', 'view'], // controller
     'resort.benifitgrid.create' => ['resort.benifitgrid.index', 'view'], // controller
-    'resort.benifitgrid.delete' => ['resort.benifitgrid.index', 'delete'], // controller
     'resort.benifitgrid.edit' => ['resort.benifitgrid.index', 'view'], // controller
     'resort.benifitgrid.list' => ['resort.benifitgrid.index', 'view'], // controller
     'resort.benifitgrid.store' => ['resort.benifitgrid.index', 'create'], // controller
@@ -943,9 +939,7 @@ return [
     'resort.promotion.getFilteredEmployees' => ['people.promotion.list', 'view'], // controller
     'resort.recruitement.admindashboard' => ['resort.recruitement.hrdashboard', 'view'], // controller
     'resort.recruitement.excomdashboard' => ['resort.recruitement.hrdashboard', 'view'], // controller
-    'resort.recruitement.getAttandanceData' => ['resort.recruitement.hrdashboard', 'view'], // controller
     'resort.recruitement.hoddashboard' => ['resort.recruitement.hrdashboard', 'view'], // controller
-    'resort.recruitement.send.birthday-notification' => ['resort.recruitement.hrdashboard', 'view'], // controller
     'resort.reminder.manning.notification' => ['resort.workforceplan.dashboard', 'edit'], // url-prefix
     'resort.report.accommodation.export' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.accommodation.index' => ['resort.report.index', 'view'], // shared-name-prefix
@@ -1018,7 +1012,6 @@ return [
     'resort.report.transfer.index' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.transfer.insights' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.transfer.run' => ['resort.report.index', 'view'], // shared-name-prefix
-    'resort.report.update' => ['resort.report.index', 'edit'], // controller
     'resort.report.visa.export' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.visa.index' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.visa.insights' => ['resort.report.index', 'view'], // shared-name-prefix
@@ -1064,7 +1057,6 @@ return [
     'resort.ta.ReviewReminders' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.RoundWiseForm' => ['resort.ta.TalentPool', 'edit'], // controller
     'resort.ta.SendInterviewEmail' => ['resort.ta.TalentPool', 'edit'], // controller
-    'resort.ta.SortlistedApplicants' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.StoreEmailTemplate' => ['resort.ta.emailtemplates', 'create'], // controller
     'resort.ta.TaUserApplicantsSideBar' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.UpcomingApplicants' => ['resort.ta.shortlistedapplicants', 'view'], // controller

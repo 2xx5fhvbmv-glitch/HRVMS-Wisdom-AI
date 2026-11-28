@@ -989,6 +989,11 @@ class LeaveController extends Controller
             $excomRank                                   =   array_search('EXCOM', config('settings.Position_Rank'));
 
             $applicantRank                                =   (int) $employee->rank;
+            // Explicit columns only (run-5 U1): a delegate picker needs no salary/passport/religion/grid.
+            $delegateCols                                 =   ['employees.id', 'employees.Emp_id', 'employees.Admin_Parent_id', 'employees.Dept_id', 'employees.Position_id',
+                                                                'employees.rank', 'employees.status', 'employees.resort_id',
+                                                                'resort_admins.first_name as first_name', 'resort_admins.last_name as last_name',
+                                                                'resort_admins.email as admin_email', 'resort_admins.profile_picture'];
 
             if ($user->is_master_admin == 0) {
 
@@ -998,12 +1003,7 @@ class LeaveController extends Controller
                                                                 ->join('resort_admins', 'employees.Admin_Parent_id', '=', 'resort_admins.id')
                                                                 ->where('employees.resort_id', $resort_id)
                                                                 ->whereIn('employees.rank', [$hodRank, $excomRank])
-                                                                ->select(
-                                                                    'employees.*',
-                                                                    'resort_admins.first_name as first_name',
-                                                                    'resort_admins.last_name as last_name',
-                                                                    'resort_admins.email as admin_email'
-                                                                )
+                                                                ->select($delegateCols)
                                                                 ->get();
                 } else {
                     // Line Worker / Supervisor / Manager / HOD (and anyone else):
@@ -1023,12 +1023,7 @@ class LeaveController extends Controller
                                                                 ->where('employees.status', 'Active')
                                                                 ->whereNull('employees.deleted_at')
                                                                 ->where('employees.id', '!=', $emp_id)
-                                                                ->select(
-                                                                    'employees.*',
-                                                                    'resort_admins.first_name as first_name',
-                                                                    'resort_admins.last_name as last_name',
-                                                                    'resort_admins.email as admin_email'
-                                                                )
+                                                                ->select($delegateCols)
                                                                 ->get();
                 }
             } else {
@@ -1042,12 +1037,7 @@ class LeaveController extends Controller
                                                                 ->where('employees.resort_id', $resort_id)
                                                                 ->where('employees.status', 'Active')
                                                                 ->whereNull('employees.deleted_at')
-                                                                ->select(
-                                                                    'employees.*',
-                                                                    'resort_admins.first_name as first_name',
-                                                                    'resort_admins.last_name as last_name',
-                                                                    'resort_admins.email as admin_email'
-                                                                )->get();
+                                                                ->select($delegateCols)->get();
             }
 
             // Optional server-side search so the app dropdown can filter as
@@ -2991,7 +2981,8 @@ class LeaveController extends Controller
                 ->where('el.resort_id', $resort_id)
                 ->where('el.status', 'Approved')
                 ->whereDate('el.from_date', '<=', $date)
-                ->whereDate('el.to_date', '>=', $date);
+                ->whereDate('el.to_date', '>=', $date)
+                ->when(($deptIds = Common::getScopedDepartmentIds($employee)) !== null, fn ($q) => $q->whereIn('e.Dept_id', $deptIds)); // run-5 P1: non-HR/GM HOD/EXCOM see own department
 
             $data = $query->select(
                 'el.id as leave_id',
@@ -3096,6 +3087,7 @@ class LeaveController extends Controller
         try {
             $user           = Auth::guard('api')->user();
             $resort_id      =   $user->resort_id;
+            $employee       =   $user->GetEmployee;
             $rank               = config('settings.Position_Rank');
 
             if ($request->filter        === 'weekly' || !$request->has('filter')) {
@@ -3120,7 +3112,8 @@ class LeaveController extends Controller
                 ->where('el.resort_id', $resort_id)
                 ->where('el.status', 'Approved')
                 ->whereDate('el.from_date', '<=', $endDate)
-                ->whereDate('el.to_date', '>=', max($startDate, Carbon::today()->format('Y-m-d')));   // upcoming = not yet finished (mobile QA #8)
+                ->whereDate('el.to_date', '>=', max($startDate, Carbon::today()->format('Y-m-d')))   // upcoming = not yet finished (mobile QA #8)
+                ->when(($deptIds = Common::getScopedDepartmentIds($employee)) !== null, fn ($q) => $q->whereIn('e.Dept_id', $deptIds)); // run-5 P1: non-HR/GM HOD/EXCOM see own department
 
             $data =  $query->select(
                 'ra.id as emp_id',
@@ -3545,6 +3538,7 @@ class LeaveController extends Controller
                     $alreadyEmpLeaveQuery = DB::table('employees_leaves as el')
                         ->join('employees as e', 'e.id', '=', 'el.emp_id') // Main employee
                         ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id') // Main employee admin details
+                        ->where('e.resort_id', $resortId) // run-5 U2: was every resort's overlapping leave
                         ->where(function ($query) use ($from_date, $end_date) {
                             // Check if the leave period overlaps with the given date range
                             $query->whereBetween('el.from_date', [$from_date, $end_date])  // 'from_date' is within the range
@@ -3557,7 +3551,9 @@ class LeaveController extends Controller
                         })
                         ->where('el.id', '!=', $leaveDetail->id)
                         ->select(
-                            'e.*',
+                            'e.id',
+                            'e.Dept_id',
+                            'e.Position_id',
                             'e.Emp_id as employee_id',
                             'e.rank',
                             'el.id as emp_leave_id',
@@ -3766,7 +3762,7 @@ class LeaveController extends Controller
             $today    = Carbon::today();
             $tomorrow = Carbon::tomorrow();
 
-            $upcomingBirthdays = Employee::with(['resortAdmin', 'position'])
+            $upcomingBirthdays = Employee::with(['resortAdmin', 'position', 'department'])
                 ->where('resort_id', $resortId)
                 ->whereNotNull('dob')
                 ->where('dob', '!=', '')
@@ -3792,6 +3788,15 @@ class LeaveController extends Controller
                     return Carbon::parse($employee->next_birthday)->lte(Carbon::today()->addMonths(12));
                 })
                 ->sortBy('next_birthday')
+                // run-5 U1: explicit fields only — the full employee/admin rows carried salary, passport, religion, grid.
+                ->map(fn ($e) => (object) [
+                    'id' => $e->id, 'Emp_id' => $e->Emp_id, 'Admin_Parent_id' => $e->Admin_Parent_id, 'Dept_id' => $e->Dept_id,
+                    'Position_id' => $e->Position_id, 'profile_picture' => $e->profile_picture,
+                    'next_birthday' => $e->next_birthday, 'formatted_dob' => $e->formatted_dob,
+                    'department' => $e->department?->name,
+                    'resort_admin' => $e->resortAdmin ? ['id' => $e->resortAdmin->id, 'first_name' => $e->resortAdmin->first_name, 'last_name' => $e->resortAdmin->last_name] : null,
+                    'position' => $e->position ? ['id' => $e->position->id, 'position_title' => $e->position->position_title] : null,
+                ])
                 ->values();
 
             // Separate today's and tomorrow's birthdays
@@ -3983,6 +3988,7 @@ class LeaveController extends Controller
                     'etps.status as stage_status',
                 )
                 ->where('etp.resort_id', $resort_id) // was missing: HR saw every resort's passes
+                ->when(($deptIds = Common::getScopedDepartmentIds($employee)) !== null, fn ($q) => $q->whereIn('e.Dept_id', $deptIds)) // run-5 P1: non-HR/GM HOD/EXCOM see own department
                 ->orderBy('etp.id', 'desc') // Order by ID descending
                 ->get();
 

@@ -255,7 +255,7 @@
       var url = $(this).data('url');
 
       $.ajax({
-        type: "GET",
+        type: "POST",
         url: url,
         dataType: "json",
         beforeSend: function(msg) {

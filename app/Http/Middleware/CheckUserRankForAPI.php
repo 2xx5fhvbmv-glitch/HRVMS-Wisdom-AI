@@ -52,9 +52,10 @@ class CheckUserRankForAPI
             return $next($request);
         }
 
-        // Fallback: when this route group allows HR,GM,HOD,EXCOM, also allow if user is in HR department (for HR EXCOM / HR HOD access)
+        // Fallback: when this route allows HR, also allow HR-department staff (for HR EXCOM / HR HOD access).
         // Only HR-department staff of manager rank or above (1 EXCOM, 2 HOD, 3 HR, 4 MGR); HR supervisors and line workers don't pass (W1-28).
-        $allowsHRGroup = count(array_intersect($allowedRanks, ['HR', 'GM', 'HOD', 'EXCOM'])) >= 1;
+        // Routes that don't list HR (e.g. check.rank:EXCOM / check.rank:HOD) get no fallback, so HR-dept rank 3/4 can't pass them (run-5 P2).
+        $allowsHRGroup = in_array('HR', $allowedRanks, true);
         if ($allowsHRGroup && in_array((int) ($employee->rank ?: $employee->main_rank), [1, 2, 3, 4], true)) {
             $hrDeptId = ResortDepartment::where('resort_id', $user->resort_id)
                 ->where(function ($q) {

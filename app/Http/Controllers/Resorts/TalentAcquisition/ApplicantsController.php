@@ -67,6 +67,25 @@ class ApplicantsController extends Controller
         return null;
     }
 
+    /**
+     * Audit run-5: who holds an interview round. Rounds are keyed by rank (config
+     * settings.InterViewRound / PositionInterviewRounds: 3 HR, 2 HOD, 8 GM). The GM round
+     * belongs to the resort's GM (rank 8); any other round to the employee of that rank in
+     * the vacancy's department — the same person InterviewRequest assigns as interviewer.
+     */
+    public static function holdsRound($user, $roundRank, $applicant): bool
+    {
+        $emp = optional($user)->GetEmployee;
+        if (!$emp || !$roundRank || (int) $emp->rank !== (int) $roundRank || (int) $emp->resort_id !== (int) $applicant->resort_id) {
+            return false;
+        }
+        if ((int) $roundRank === 8) {
+            return true;
+        }
+        $dept = Vacancies::where('id', $applicant->Parent_v_id)->where('Resort_id', $applicant->resort_id)->value('department');
+        return $dept && (int) $emp->Dept_id === (int) $dept;
+    }
+
     public function VacnacyWiseApplicants(Request $request, $id)
     {
         $page_title="Applicants";
@@ -1354,8 +1373,27 @@ class ApplicantsController extends Controller
             // id and this method would create an interview row (resort_id=A)
             // pointing at resort B's applicant, and email them. Gate once here
             // instead of scoping each of the 3 lookups separately.
-            if (!Applicant_form_data::where('id', $ApplicantID)->where('resort_id', $Resort_id)->exists()) {
+            $verifiedApplicant = Applicant_form_data::where('id', $ApplicantID)->where('resort_id', $Resort_id)->first();
+            if (!$verifiedApplicant) {
                 return response()->json(['error' => 'Applicant not found'], 404);
+            }
+            // Audit run-5 N3/W7: the status row must be this applicant's, and only HR or the
+            // holder of the round being scheduled may create/overwrite its interview row.
+            $roundStatus = ApplicantWiseStatus::where('id', $ApplicantStatus_id)->where('Applicant_id', $verifiedApplicant->id)->first();
+            if (!$roundStatus) {
+                return response()->json(['success' => false, 'message' => 'Applicant status not found.'], 404);
+            }
+            $roundRank = (int) $roundStatus->As_ApprovedBy;
+            if ($roundStatus->status == 'Complete') {   // scheduling the next round (created below)
+                $vacancyForGate = Vacancies::where('id', $verifiedApplicant->Parent_v_id)->where('Resort_id', $Resort_id)->first();
+                $gateKeys = array_map('intval', array_keys(Common::getInterviewRoundsForPosition($vacancyForGate->rank ?? null)));
+                $gateIdx = array_search($roundRank, $gateKeys, true);
+                if ($gateIdx !== false && isset($gateKeys[$gateIdx + 1])) {
+                    $roundRank = $gateKeys[$gateIdx + 1];
+                }
+            }
+            if (!Common::canManageEmployeeRecords() && !self::holdsRound($this->resort, $roundRank, $verifiedApplicant)) {
+                return response()->json(['success' => false, 'message' => 'You are not authorized to schedule this interview round.'], 403);
             }
 
             $interviewerId = $this->resort->id;
@@ -1863,7 +1901,10 @@ class ApplicantsController extends Controller
             ->where('Applicant_id', $applicant->id)
             ->where('interviewer_id', $this->resort->id)
             ->exists();
-        if (!Common::canManageEmployeeRecords() && !$isAssignedInterviewer) {
+        // Run-5: or the holder of this round's rank (the GM in the GM round) — they are often not
+        // the interviewer_id on file (the GM is outside the vacancy's department).
+        if (!Common::canManageEmployeeRecords() && !$isAssignedInterviewer
+            && !self::holdsRound($this->resort, $ApplicantWiseStatus->As_ApprovedBy, $applicant)) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to change this applicant\'s status.'], 403);
         }
         // The status email template must be one of this resort's templates.

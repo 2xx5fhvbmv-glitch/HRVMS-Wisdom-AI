@@ -76,7 +76,7 @@ class BudgetCostController extends Controller
                 })
                 ->editColumn('status', function ($row) {
                     $statusClass = $row->status === "active" ? 'text-success' : 'text-danger';
-                    $statusLabel = ucfirst($row->status);
+                    $statusLabel = e(ucfirst((string) $row->status));
                     return '<span class="' . $statusClass . '">' . $statusLabel . '</span>';
                 })
                 ->editColumn('is_payroll_allowance', function ($row) {
@@ -84,7 +84,8 @@ class BudgetCostController extends Controller
                     $isPayrollAllowanceLabel = ucfirst($row->is_payroll_allowance === 1 ? 'yes' : 'no');
                     return '<span class="' . $isPayrollAllowanceClass . '">' . $isPayrollAllowanceLabel . '</span>';
                 })
-                ->escapeColumns([])
+                // Audit run-5: was escapeColumns([]) — every HR-typed column (cost_title, particulars, details…) went out raw.
+                ->rawColumns(['action', 'status', 'is_payroll_allowance'])
                 ->make(true);
         }
     }

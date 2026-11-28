@@ -174,7 +174,11 @@ class LoginController extends Controller
       $resort_id = $request->resort_id;
       try {
         // Find active resort admin
+        // Audit run-5 P16: the resort's own active master admin, never an arbitrary first row (could be any employee login).
         $resortAdmin = ResortAdmin::where('resort_id', $resort_id)
+            ->where('is_master_admin', 1)
+            ->whereIn('status', ['active', 'Active'])
+            ->orderBy('id')
             ->whereHas('resort', function ($query) {
                 $query->where('status', 'Active')
                       ->whereNull('deleted_at');

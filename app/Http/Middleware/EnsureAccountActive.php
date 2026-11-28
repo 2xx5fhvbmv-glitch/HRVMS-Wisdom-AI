@@ -65,7 +65,9 @@ class EnsureAccountActive
         $last = $session->get('impersonation_last_activity', now()->getTimestamp());
         // Audit run-4: absolute lifetime too, however active the session stays.
         $started = $session->get('impersonation_started_at', $last);
-        if (!$admin || (int) $admin->id !== (int) $session->get('impersonated_by') || $admin->status !== 'active'
+        // Audit run-5 P14: an MFA reset (admin:2fa-reset) or re-enrolment since sign-in ends the impersonation too.
+        $mfaChanged = $admin && $session->has('admin_mfa_stamp') && $session->get('admin_mfa_stamp') !== \App\Http\Middleware\AdminSecurity::mfaStamp($admin);
+        if (!$admin || (int) $admin->id !== (int) $session->get('impersonated_by') || $admin->status !== 'active' || $mfaChanged
             || now()->getTimestamp() - $last > \App\Http\Middleware\AdminSecurity::IDLE_SECONDS
             || now()->getTimestamp() - $started > self::IMPERSONATION_MAX_SECONDS) {
             Auth::guard('resort-admin')->logout();
@@ -75,17 +77,16 @@ class EnsureAccountActive
                 : redirect()->route('admin.loginindex');
         }
         $session->put('impersonation_last_activity', now()->getTimestamp());
-        if (!$request->isMethod('GET')) {
-            try {
-                \DB::table('admin_audit_logs')->insert([
-                    'admin_id' => $admin->id, 'admin_email' => $admin->email, 'method' => $request->method(),
-                    'route_name' => 'impersonating:' . ($request->route()?->getName() ?? ''), 'url' => substr($request->fullUrl(), 0, 2048),
-                    'payload' => '{}', 'status_code' => null, 'ip_address' => $request->ip(),
-                    'user_agent' => substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
-                ]);
-            } catch (\Throwable $e) {
-                \Log::warning('impersonation audit log failed: ' . $e->getMessage());
-            }
+        // Audit run-5 P16: every impersonated request is logged, reads included (who looked at what).
+        try {
+            \DB::table('admin_audit_logs')->insert([
+                'admin_id' => $admin->id, 'admin_email' => $admin->email, 'method' => $request->method(),
+                'route_name' => 'impersonating:' . ($request->route()?->getName() ?? ''), 'url' => substr($request->fullUrl(), 0, 2048),
+                'payload' => '{}', 'status_code' => null, 'ip_address' => $request->ip(),
+                'user_agent' => substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            \Log::warning('impersonation audit log failed: ' . $e->getMessage());
         }
         return null;
     }

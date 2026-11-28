@@ -8,8 +8,8 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Data cleanup from the mobile QA report (25 Nov 2026). Every rule is narrow, and every row it changes or removes is
- * written to the log with its old value (search the log for "mobile-qa-cleanup") so anything can be put back.
+ * Data cleanup from the mobile QA report (25 Nov 2026). Every rule is narrow. The log records only the ids it changed
+ * (search "mobile-qa-cleanup") — no personal values (phones, names, notes), so the log holds no personal data.
  *
  *  1. Congratulations: one per person per announcement (duplicates from repeated taps), then a unique index so it
  *     can't happen again (the endpoint now uses firstOrCreate).
@@ -44,7 +44,7 @@ return new class extends Migration
         foreach ($dupes as $d) {
             $rows = DB::table('announcement_notification')->where('announcement_id', $d->announcement_id)
                 ->where('employee_id', $d->employee_id)->where('id', '!=', $d->keep_id)->get();
-            $this->log('duplicate congratulation removed', ['rows' => $rows->toArray()]);
+            $this->log('duplicate congratulation removed', ['ids' => $rows->pluck('id')->all(), 'kept' => $d->keep_id]);
             DB::table('announcement_notification')->whereIn('id', $rows->pluck('id'))->delete();
         }
         $indexes = collect(DB::select('SHOW INDEX FROM announcement_notification'))->pluck('Key_name');
@@ -80,7 +80,7 @@ return new class extends Migration
             $rows = DB::table('employees')->whereNotNull($col)->where($col, '!=', '')
                 ->whereRaw("{$col} NOT REGEXP '[[:alpha:]]'")->get(['id', $col]);
             foreach ($rows as $r) {
-                $this->log('emergency-contact name without letters cleared', ['employee_id' => $r->id, 'column' => $col, 'old' => $r->$col]);
+                $this->log('emergency-contact name without letters cleared', ['employee_id' => $r->id, 'column' => $col]);
                 DB::table('employees')->where('id', $r->id)->update([$col => null]);
             }
         }
@@ -96,7 +96,7 @@ return new class extends Migration
                 $candidate = (!str_starts_with(trim($old), '+') && str_starts_with($digits, '960') && strlen($digits) === 10) ? '+' . $digits : $old;
                 $new = Common::normalizePhone($candidate);
                 if ($new !== null && $new !== $old) {
-                    $this->log('phone normalised', ['table' => $table, 'id' => $r->id, 'column' => $col, 'old' => $old, 'new' => $new]);
+                    $this->log('phone normalised', ['table' => $table, 'id' => $r->id, 'column' => $col]);
                     DB::table($table)->where('id', $r->id)->update([$col => $new]);
                 }
             }
@@ -111,14 +111,14 @@ return new class extends Migration
               ->orWhere(fn ($x) => $x->where('Area_of_Discussion', 'test')->where('Area_of_Improvement', 'test'));
         })->get();
         if ($rows->isNotEmpty()) {
-            $this->log('placeholder monthly check-ins removed', ['rows' => $rows->toArray()]);
+            $this->log('placeholder monthly check-ins removed', ['ids' => $rows->pluck('id')->all()]);
             DB::table('monthly_checking_models')->whereIn('id', $rows->pluck('id'))->delete();
         }
     }
 
     public function down(): void
     {
-        // Data changes are logged ("mobile-qa-cleanup") rather than reversed automatically; only the index is dropped.
+        // Data changes are not reversed automatically (take a DB backup before running); only the index is dropped.
         $indexes = collect(DB::select('SHOW INDEX FROM announcement_notification'))->pluck('Key_name');
         if ($indexes->contains('announcement_notification_once')) {
             Schema::table('announcement_notification', fn (Blueprint $t) => $t->dropUnique('announcement_notification_once'));

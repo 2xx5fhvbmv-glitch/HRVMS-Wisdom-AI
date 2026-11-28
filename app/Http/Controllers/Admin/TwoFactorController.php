@@ -88,6 +88,12 @@ class TwoFactorController extends Controller
         if ($admin->two_factor_confirmed_at || !$secret) {
             return redirect()->route('admin.2fa.setup');
         }
+        // Audit run-5 P14: a hijacked session alone must not be able to bind its own authenticator.
+        if (Common::isAccountLocked($admin) || !Hash::check((string) $request->input('current_password'), $admin->password)) {
+            Common::logLoginAttempt('admin-2fa-enrol', $admin->email, false, $request);
+            Common::registerFailedLogin($admin);
+            return $this->setup($request, 'Your current password is incorrect.');
+        }
         if (!Totp::verify($secret, (string) $request->input('code'))) {
             return $this->setup($request, 'That code didn\'t match. Check the time on your phone and try again.');
         }

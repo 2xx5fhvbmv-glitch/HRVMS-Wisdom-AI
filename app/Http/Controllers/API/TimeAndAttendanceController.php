@@ -1149,13 +1149,8 @@ class TimeAndAttendanceController extends Controller
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $rankLabel                                          =   strtoupper((string) ($rankConfig[$employee->rank ?? ''] ?? $rankConfig[$employee->main_rank ?? ''] ?? ''));
         $allowedRanks                                       =   ['HR', 'GM', 'HOD', 'EXCOM'];
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
-        $isInHRDept                                         =   $hrDeptId !== null && (int) $employee->Dept_id === (int) $hrDeptId;
-        if (!in_array($rankLabel, $allowedRanks, true) && !$isInHRDept) {
+        // run-5: was any-rank HR-department membership (HR line workers passed); now real HR / GM only.
+        if (!in_array($rankLabel, $allowedRanks, true) && !Common::hasFullDataAccess($employee)) {
             return response()->json(['error' => 'Forbidden: Insufficient rank'], 403);
         }
 
@@ -2414,6 +2409,7 @@ class TimeAndAttendanceController extends Controller
                                                                             ->groupBy('e.Dept_id', 'e.id');
                                                                     }, 'employee_data', 'employee_data.Dept_id', '=', 'rd.id')  // Left join the employee data subquery
                                                                     ->where('rd.resort_id', $resort_id) // Filter by resort_id
+                                                                    ->when(($deptIds = Common::getScopedDepartmentIds($employee)) !== null, fn ($q) => $q->whereIn('rd.id', $deptIds)) // run-5 P1
                                                                     ->select(
                                                                         'employee_data.emp_id',
                                                                         'rd.resort_id',
@@ -3204,7 +3200,8 @@ class TimeAndAttendanceController extends Controller
                 $parentAttendance                           =   ParentAttendace::where('resort_id', $resort_id)->where('id', $value)->whereIn('Status', ['', null])
                     ->whereIn('Emp_id', $scopedEmpQuery(Employee::query())->select('id'))
                     ->first();
-                if ($parentAttendance) {
+                // run-5 N2: same rule as every other manual-attendance write (HR any, HOD/EXCOM own dept, never self).
+                if ($parentAttendance && Common::canManageAttendanceFor($parentAttendance->Emp_id, $actor)) {
                     $shiftData                              =   ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();
                     if ($shiftData) {
                         $parentAttendance->CheckingTime     =   $shiftData->StartTime;
@@ -3253,6 +3250,15 @@ class TimeAndAttendanceController extends Controller
                         'emp_id'                            =>  $empId,
                         'marked'                            =>  false,
                         'message'                           =>  'Employee not found in this resort.',
+                    ];
+                    continue;
+                }
+                // run-5 N2: never self (OT is auto-approved below), HR any, HOD/EXCOM own department only.
+                if (!Common::canManageAttendanceFor($empId, $actor)) {
+                    $markResultByEmpId[$empId]              =   [
+                        'emp_id'                            =>  $empId,
+                        'marked'                            =>  false,
+                        'message'                           =>  'You are not allowed to mark attendance for this employee.',
                     ];
                     continue;
                 }

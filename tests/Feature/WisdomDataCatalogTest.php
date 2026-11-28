@@ -269,7 +269,7 @@ class WisdomDataCatalogTest extends TestCase
     {
         $emp = DB::table('employees')->where('resort_id', $this->resortId)->where('status', 'Active')->whereNull('deleted_at')->first();
         $gid = DB::table('grivance_submission_models')->insertGetId(['resort_id' => $this->resortId, 'Employee_id' => $emp->id, 'Grivance_id' => 'GR-T1',
-            'status' => 'pending', 'Priority' => 'High', 'Request_Identity_Disclosure' => 'No', 'created_at' => now()->subDays(30), 'updated_at' => now()]);
+            'status' => 'pending', 'Priority' => 'High', 'Grivance_Submission_Type' => 'Yes', 'created_at' => now()->subDays(30), 'updated_at' => now()]);
         DB::table('grivance_resoultion_time_line_models')->insert(['resort_id' => $this->resortId, 'HighPriority' => 2, 'MediumPriority' => 4, 'LowPriority' => 6, 'created_at' => now(), 'updated_at' => now()]);
         $row = collect(DataCatalog::query(['dataset' => 'grievance_cases', 'limit' => 200], $this->full())['rows'])->firstWhere('case_id', 'GR-T1');
         $this->assertNull($row['raised_by'], 'a confidential grievance never shows who raised it');

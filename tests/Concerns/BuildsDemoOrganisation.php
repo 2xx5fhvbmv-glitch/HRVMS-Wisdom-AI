@@ -51,6 +51,7 @@ trait BuildsDemoOrganisation
     protected function as(string $login): static
     {
         $this->app['auth']->forgetGuards();
+        $this->flushSession();   // AuthenticateSession keeps the previous user's password hash; actingAs fires no Login event to drop it
         foreach ($this->app['router']->getRoutes()->getRoutes() as $route) {
             $route->flushController();
         }

@@ -60,10 +60,18 @@ Broadcast::channel('resort-online.{resort_id}', function ($user, $resort_id) {
         : false;
 });
 
-// SOS dashboard real-time alert — any resort-admin/employee of this resort
-// can listen, matching resort-online.{resort_id}'s same resort_id check.
+// SOS dashboard real-time alert. The payload names the person in distress, with their photo and location, and only
+// the SOS dashboard listens — so the same people who can open that dashboard (Common::canAccessSOS: Security Manager,
+// HR/GM, master admin) may subscribe, not every user in the resort (audit run-5 W17).
 Broadcast::channel('resort.{resort_id}.sos', function ($user, $resort_id) {
-    return (int) $user->resort_id === (int) $resort_id;
+    if ((int) $user->resort_id !== (int) $resort_id) {
+        return false;
+    }
+    if (($user->type ?? null) === 'super' || (int) ($user->is_master_admin ?? 0) === 1) {
+        return true;
+    }
+    $employee = $user->GetEmployee ?? null;
+    return $employee !== null && \App\Helpers\Common::canAccessSOS($employee);
 });
 
 Broadcast::channel('App.Models.User.{id}', function ($user, $id) {

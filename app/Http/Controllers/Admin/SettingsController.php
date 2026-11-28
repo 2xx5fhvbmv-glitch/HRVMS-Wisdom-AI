@@ -48,89 +48,34 @@ class SettingsController extends Controller
         ]);
       }
 
-      $input = $request->except(['_token','external_path', 'stripe_secret']);
-
-      // dd($input);
-
-      if( isset( $request->stripe_secret ) && $request->stripe_secret != '' ) {
-        $input['stripe_secret'] = $request->stripe_secret;
+      // Audit run-5 N17: real images only, named by their content (not the client's extension), and only the
+      // form's own text fields are saved — the logo columns can't be set to an arbitrary path by a plain input.
+      $images = ['site_logo' => 'logo', 'footer_logo' => 'footer_logo', 'admin_logo' => 'admin_logo', 'header_logo' => 'header_logo', 'site_favicon' => 'favicon'];
+      $validator = \Validator::make($request->all(), array_fill_keys(array_keys($images), 'nullable|file|mimes:png,jpg,jpeg,webp,ico|max:5120'));
+      if ($validator->fails()) {
+        return response()->json(['success' => false, 'msg' => $validator->errors()->first()]);
       }
-
-      $path_logo = config('settings.site_logo_folder');
-      $path_favicon = config('settings.site_favicon_folder');
-      $path_watermark = config('settings.watermark_folder');
-
-      if( isset( $request->site_logo ) ) {
-        if( $settings->site_logo != '' ) {
-          $imgPath = $path_logo."/".$settings->site_logo;
-
-          if( \File::exists( $imgPath ) ) {
-            unlink($imgPath);
-          }
+      foreach (array_keys($images) as $field) {   // the bytes must decode as an image, whatever the name/MIME claims
+        if ($request->hasFile($field) && @getimagesize($request->file($field)->getRealPath()) === false) {
+          return response()->json(['success' => false, 'msg' => 'The ' . str_replace('_', ' ', $field) . ' must be an image.']);
         }
-
-        $fileName = "logo.".$request->site_logo->getClientOriginalExtension();
-        Common::uploadFile($request->site_logo, $fileName, $path_logo);
-        $input['site_logo'] = $fileName;
       }
 
-      if( isset( $request->footer_logo ) ) {
-        if( $settings->footer_logo != '' ) {
-          $imgPath = $path_logo."/".$settings->footer_logo;
+      $input = $request->only(['site_title', 'email_address', 'contact_number', 'admin_email', 'date_format', 'time_format',
+        'currency_symbol', 'address_1', 'address_2', 'website', 'support_email', 'contents']);
 
-          if( \File::exists( $imgPath ) ) {
-            unlink($imgPath);
-          }
+      foreach ($images as $field => $baseName) {
+        if (!$request->hasFile($field)) {
+          continue;
         }
-
-        $fileName = "footer_logo.".$request->footer_logo->getClientOriginalExtension();
-        Common::uploadFile($request->footer_logo, $fileName, $path_logo);
-        $input['footer_logo'] = $fileName;
-      }
-
-      if( isset( $request->admin_logo ) ) {
-        if( $settings->admin_logo != '' ) {
-          $imgPath = $path_logo."/".$settings->admin_logo;
-
-          if( \File::exists( $imgPath ) ) {
-            unlink($imgPath);
-          }
+        $folder = $field === 'site_favicon' ? config('settings.site_favicon_folder') : config('settings.site_logo_folder');
+        if ($settings->$field != '' && \File::exists($folder . '/' . basename($settings->$field))) {
+          unlink($folder . '/' . basename($settings->$field));
         }
-
-        $fileName = "admin_logo.".$request->admin_logo->getClientOriginalExtension();
-        Common::uploadFile($request->admin_logo, $fileName, $path_logo);
-        $input['admin_logo'] = $fileName;
+        $fileName = $baseName . '.' . $request->file($field)->guessExtension();
+        Common::uploadFile($request->file($field), $fileName, $folder);
+        $input[$field] = $fileName;
       }
-
-      if( isset( $request->header_logo ) ) {
-        if( $settings->header_logo != '' ) {
-          $imgPath = $path_logo."/".$settings->header_logo;
-
-          if( \File::exists( $imgPath ) ) {
-            unlink($imgPath);
-          }
-        }
-
-        $fileName = "header_logo.".$request->header_logo->getClientOriginalExtension();
-        Common::uploadFile($request->header_logo, $fileName, $path_logo);
-        $input['header_logo'] = $fileName;
-      }
-
-      if( isset( $request->site_favicon)) {
-        if( $settings->site_favicon != '' ) {
-          $imgPath = $path_favicon."/".$settings->site_favicon;
-
-          if( \File::exists( $imgPath ) ) {
-            unlink($imgPath);
-          }
-        }
-        $fileName = "favicon.".$request->site_favicon->getClientOriginalExtension();
-        Common::uploadFile($request->site_favicon, $fileName, $path_favicon);
-        $input['site_favicon'] = $fileName;
-      }
-
-      $input['site_title'] = $request->site_title;
-      // dd($input);
 
       $settings->update($input);
 
