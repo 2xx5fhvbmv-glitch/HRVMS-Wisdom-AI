@@ -88,7 +88,9 @@ class DemoTimeAndAttendanceTest extends TestCase
         $hr = $this->signInHr();
         $day = DB::table('parent_attendaces as pa')->join('shift_settings as s', 's.id', '=', 'pa.Shift_id')
             ->where('pa.resort_id', $this->resortId)->where('s.ShiftName', 'Morning Shift')->where('pa.Status', 'Present')
-            ->where('pa.date', '<', now()->subDays(20)->toDateString())->whereNotNull('pa.CheckingOutTime')->first(['pa.*']);
+            ->where('pa.date', '<', now()->subDays(20)->toDateString())->whereNotNull('pa.CheckingOutTime')
+            // an on-time punch (shift starts 04:00; breaks ≤ 60 min) so a 13:30 checkout is always > 8h — a late one leaves no overtime
+            ->where('pa.CheckingTime', '<=', '04:08:59')->first(['pa.*']);
         $this->assertMatchesRegularExpression('/^\d{2}:\d{2}:\d{2}$/', $day->CheckingTime, 'mobile punches are H:i:s');
         DB::table('employee_overtimes')->where('parent_attendance_id', $day->id)->delete();
         DB::table('parent_attendaces')->where('id', $day->id)

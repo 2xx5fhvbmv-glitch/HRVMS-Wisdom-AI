@@ -901,8 +901,9 @@ class PayrollController extends Controller
             } catch (\Exception $notifyErr) {
                 Log::warning('Pension compliance notification broadcast failed: ' . $notifyErr->getMessage());
             }
-            Compliance::create(['resort_id' => $this->resort->resort_id, 'employee_id' => $employee->id, 'module_name' => 'Payroll',
+            $c = Compliance::create(['resort_id' => $this->resort->resort_id, 'employee_id' => $employee->id, 'module_name' => 'Payroll',
                 'compliance_breached_name' => 'Payroll Pension Compliance', 'description' => $text, 'reported_on' => Carbon::now(), 'status' => 'Breached']);
+            Compliance::logReminder($c->id, $c->resort_id, [$notify->id ?? 0], $this->resort->id ?? null);
         }
     }
 
@@ -3299,6 +3300,7 @@ class PayrollController extends Controller
                             'reported_on' => Carbon::now(),
                             'status' => 'Breached'
                     ]);
+                    Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                 }
                 else
                 {
@@ -3345,6 +3347,7 @@ class PayrollController extends Controller
                                         'reported_on' => Carbon::now(),
                                         'status' => 'Breached'
                                 ]);                        
+                                Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                         }
 
                 }

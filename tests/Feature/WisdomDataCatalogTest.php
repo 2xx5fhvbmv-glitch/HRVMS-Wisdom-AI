@@ -295,4 +295,58 @@ class WisdomDataCatalogTest extends TestCase
         $this->assertArrayNotHasKey('error', $all);
         $this->assertArrayHasKey('is_overdue', $all['rows'][0]);
     }
+
+    public function test_employee_risk_signals_count_absence_lateness_and_sick_patterns_but_never_grievances()
+    {
+        $emp = DB::table('employees')->where('resort_id', $this->resortId)->where('status', 'Active')->whereNull('deleted_at')->whereNotNull('Emp_id')->first();
+        $rid = $this->resortId;
+        $day = fn (int $n) => today()->subDays($n)->toDateString();
+        $shift = DB::table('shift_settings')->insertGetId(['resort_id' => $rid, 'ShiftName' => 'T Risk', 'StartTime' => '08:00:00', 'EndTime' => '17:00:00', 'TotalHours' => '9:00', 'created_at' => now(), 'updated_at' => now()]);
+        $roster = fn (int $n, string $status) => ['roster_id' => 0, 'resort_id' => $rid, 'Shift_id' => $shift, 'Emp_id' => $emp->id, 'date' => $day($n), 'Status' => $status, 'created_at' => now(), 'updated_at' => now()];
+        // rostered workdays 10..5 days ago, days off 4 and 20 days ago
+        DB::table('duty_roster_entries')->insert(array_merge(array_map(fn ($n) => $roster($n, 'Present'), range(10, 5)), [$roster(4, 'DayOff'), $roster(20, 'DayOff')]));
+        DB::table('parent_attendaces')->insert([
+            $roster(10, 'Present') + ['CheckingTime' => '08:05'],   // inside the 10-minute grace
+            $roster(9, 'Present') + ['CheckingTime' => '08:30'],    // late
+        ]);
+        $cat = fn (string $type) => DB::table('leave_categories')->insertGetId(['resort_id' => $rid, 'leave_type' => $type, 'number_of_days' => 30, 'eligibility' => 'All',
+            'frequency' => 'Yearly', 'number_of_times' => '1', 'color' => '#000', 'leave_category' => $type, 'created_at' => now(), 'updated_at' => now()]);
+        [$annual, $sick] = [$cat('T Annual'), $cat('T Sick Leave')];
+        $leave = fn (int $catId, int $from, int $to, string $status = 'Approved') => ['resort_id' => $rid, 'emp_id' => $emp->id, 'leave_category_id' => $catId,
+            'from_date' => $day($from), 'to_date' => $day($to), 'total_days' => $from - $to + 1, 'duration' => 'Full Day', 'reason' => 't', 'status' => $status, 'created_at' => now(), 'updated_at' => now()];
+        DB::table('employees_leaves')->insert([
+            $leave($annual, 8, 8),          // excuses the missed roster day 8 days ago
+            $leave($sick, 30, 30),
+            $leave($sick, 21, 21),          // ends the day before the day off 20 days ago
+            $leave($sick, 3, 3),            // starts the day after the day off 4 days ago
+            $leave($sick, 50, 50, 'Pending'),
+        ]);
+
+        $q = fn () => DataCatalog::query(['dataset' => 'employee_risk_signals', 'filters' => [['field' => 'employee_id', 'op' => '=', 'value' => $emp->Emp_id]]], $this->full())['rows'][0];
+        $row = $q();
+        $this->assertSame(3, $row['absent_days'], 'roster days 7, 6, 5: no punch, no leave');
+        $this->assertSame(1, $row['late_arrivals']);
+        $this->assertSame(3, $row['sick_leave_count']);
+        $this->assertSame(3.0, $row['sick_leave_days']);
+        $this->assertSame(9, $row['min_days_between_sick_leaves']);
+        $this->assertSame(2, $row['sick_days_next_to_day_off']);
+        $this->assertStringContainsString('3 unexplained absences', $row['signals']);
+        $this->assertStringNotContainsString('late', $row['signals'], '1 late arrival is under the threshold');
+
+        // a grievance the employee raised is informational: shown (unless confidential), never a risk signal
+        $g = ['resort_id' => $rid, 'Committee_id' => 0, 'Grivance_Cat_id' => 0, 'Grivance_Sub_cat' => 0, 'Employee_id' => $emp->id, 'grievance_informally' => 'No',
+            'Gm_Resoan' => '', 'status' => 'pending', 'created_at' => now(), 'updated_at' => now()];
+        DB::table('grivance_submission_models')->insert([$g + ['Grivance_id' => 'GR-RISK1', 'Grivance_Submission_Type' => 'NotApplicable'], $g + ['Grivance_id' => 'GR-RISK2', 'Grivance_Submission_Type' => 'Yes']]);
+        $after = $q();
+        $this->assertSame($row['open_grievance_raised'] + 1, $after['open_grievance_raised'], 'the confidential one is not counted');
+        $this->assertSame($row['risk_signal_count'], $after['risk_signal_count']);
+
+        // HR (full tier) only; health fields are not shown to any other tier
+        foreach (['gm', 'finance'] as $tier) {
+            $this->assertArrayHasKey('error', DataCatalog::query(['dataset' => 'employee_risk_signals', 'fields' => ['employee_id']], ['tier' => $tier, 'resort_id' => $rid]));
+        }
+        $this->assertArrayHasKey('error', DataCatalog::query(['dataset' => 'employee_risk_signals', 'fields' => ['employee_id']], ['tier' => 'leader', 'resort_id' => $rid, 'dept_ids' => [(int) $emp->Dept_id]]));
+        $desc = collect(WisdomTools::definitions($this->full()))->firstWhere('function.name', 'query_data')['function']['description'];
+        $this->assertStringContainsString('employee_risk_signals', $desc);
+    }
 }

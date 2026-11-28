@@ -26,8 +26,8 @@ class SecurityRound2PeopleTest extends TestCase
 
     public function test_h1_only_hr_changes_a_login_email_and_it_must_be_unique()
     {
-        $target = $this->emp('gm');
-        $post = fn (array $data) => $this->postJson(route('employee.update.contacts'), ['employee_id' => $target->id, 'personal_phone' => '7771234'] + $data);
+        $target = $this->emp('employee');
+        $post = fn (array $data, $who = null) => $this->postJson(route('employee.update.contacts'), ['employee_id' => ($who ?? $target)->id, 'personal_phone' => '7771234'] + $data);
 
         $this->as('manager');
         $post(['email' => 'attacker@example.com'])->assertForbidden();
@@ -36,9 +36,13 @@ class SecurityRound2PeopleTest extends TestCase
         $this->as('hr');
         $post(['email' => 'not-an-email'])->assertStatus(422);
         $post(['email' => $this->emp('hr')->resortAdmin->email])->assertStatus(422);   // someone else's login
+        // Audit run-5 W15: the GM's (and a master admin's) sign-in email is master-admin only.
+        $gm = $this->emp('gm');
+        $post(['email' => 'gm.new@demo.thewisdom.ai'], $gm)->assertForbidden();
+        $this->assertNotSame('gm.new@demo.thewisdom.ai', $gm->resortAdmin->fresh()->email);
         $old = $target->resortAdmin->email;
-        $post(['email' => 'gm.new@demo.thewisdom.ai'])->assertOk()->assertJson(['success' => true]);
-        $this->assertSame('gm.new@demo.thewisdom.ai', $target->resortAdmin->fresh()->email);
+        $post(['email' => 'employee.new@demo.thewisdom.ai'])->assertOk()->assertJson(['success' => true]);
+        $this->assertSame('employee.new@demo.thewisdom.ai', $target->resortAdmin->fresh()->email);
         Mail::assertSentCount(0);   // Mail::raw isn't a Mailable; check the message went to the old address instead
     }
 

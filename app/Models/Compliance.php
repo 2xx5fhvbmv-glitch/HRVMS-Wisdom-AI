@@ -42,6 +42,83 @@ class Compliance extends Model
         'ai_generated_at',
     ];
 
+    /**
+     * Fixed severity per rule (compliance_breached_name), so rule-based rows
+     * show a severity without an AI call. AI enrichment may overwrite it later.
+     * Unknown rules fall back to Medium.
+     */
+    public const DEFAULT_SEVERITY = [
+        // Stops someone working legally / legal or payroll breach
+        'Expired Visa Documents'       => 'Critical',
+        'Minimum Wage'                 => 'Critical',
+        'Minimum Wage Compliance'      => 'Critical',
+        'Payroll Pension Compliance'   => 'Critical',
+        'Pension Deduction Below 7%'   => 'Critical',
+        'Service Charge Compliance'    => 'Critical',
+        'Payroll EWT Compliance'       => 'Critical',
+        'Ministry is not Notified yet' => 'Critical',
+        // Working-time limits, legal quotas, mandatory contract documents
+        '48 hours per week'            => 'High',
+        'Weekly Working Hours Limit'   => 'High',
+        'Without Mandatory Break'      => 'High',
+        'Over Time Not Eligible'       => 'High',
+        'Overtime Agreement Lacked'    => 'High',
+        'Extended Probation Period'    => 'High',
+        'Expat-Local Ratio'            => 'High',
+        'Reserved Position'            => 'High',
+        'Senior HR Non-Maldivian'      => 'High',
+        'Management Non-Maldivian'     => 'High',
+        'Job Description Not Received' => 'High',
+        'Job Description Not Signed'   => 'High',
+        'Job Description Declined'     => 'High',
+        // Non-blocking documents, process issues
+        'TIN Requirement'              => 'Medium',
+        'Salary Compliance'            => 'Medium',
+        'Leave taken on notice period' => 'Medium',
+        // Informational
+        'Leave taken on holiday'       => 'Low',
+    ];
+
+    public static function defaultSeverity(?string $breach): string
+    {
+        return self::DEFAULT_SEVERITY[trim((string) $breach)] ?? 'Medium';
+    }
+
+    /** For bulk Compliance::insert() calls, which skip model events. */
+    public static function withDefaultSeverity(array $rows): array
+    {
+        return array_map(fn ($r) => $r + ['severity_ai' => self::defaultSeverity($r['compliance_breached_name'] ?? null)], $rows);
+    }
+
+    /**
+     * Record that HR was notified about this issue (People › Compliance issue panel "Reminders sent").
+     * $sentToEmployeeIds are employees.id; $sentBy is resort_admins.id, null = automatic check.
+     * Never throws: a missing table or DB hiccup must not break the caller's compliance run.
+     */
+    public static function logReminder(?int $complianceId, ?int $resortId, array $sentToEmployeeIds, ?int $sentBy = null): void
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $sentToEmployeeIds))));
+        if (!$complianceId || !$resortId || !$ids) {
+            return;
+        }
+        try {
+            \Illuminate\Support\Facades\DB::table('compliance_reminders')->insert(array_map(fn ($to) => [
+                'compliance_id' => $complianceId, 'resort_id' => $resortId, 'sent_to' => $to, 'sent_by' => $sentBy, 'sent_at' => now(),
+            ], $ids));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('compliance reminder log failed: ' . $e->getMessage());
+        }
+    }
+
+    protected static function booted(): void
+    {
+        static::creating(function (self $c) {
+            if (trim((string) $c->severity_ai) === '') {
+                $c->severity_ai = self::defaultSeverity($c->compliance_breached_name);
+            }
+        });
+    }
+
     public function getCreatedAtAttribute($value): ?string {
       if($value == '') {
         return '';

@@ -49,6 +49,9 @@ class ComplianceController extends Controller
     // pages. This copy exists because DataTables cells here are built as
     // raw PHP strings, not Blade views, so the same fixed SVG literal is
     // duplicated once here rather than re-rendering a view per row.
+    /** Monthly basic-salary floor the Minimum Wage rule checks against (also shown in the issue panel). */
+    public const MIN_WAGE = ['MVR' => 8021, 'USD' => 520];
+
     const AI_SPARK_SVG = '<svg class="ai-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 2c.4 3.4 1.6 4.6 5 5-3.4.4-4.6 1.6-5 5-.4-3.4-1.6-4.6-5-5 3.4-.4 4.6-1.6 5-5z"/><path d="M19 13c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5z"/></svg>';
 
     public function __construct()
@@ -579,6 +582,42 @@ class ComplianceController extends Controller
           return response()->json(['success' => true, 'open_count' => $chips['all'], 'summary' => $summary, 'chips' => $chips]);
      }
 
+     /** Past reminders (HR bell notifications sent by the compliance check) for one issue of this resort, newest first. */
+     public function reminders($id)
+     {
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access');
+          $resortId = $this->resort->resort_id;
+          $compliance = Compliance::where('resort_id', $resortId)->findOrFail((int) $id);
+          if (!\Illuminate\Support\Facades\Schema::hasTable('compliance_reminders')) {
+               return response()->json(['success' => true, 'data' => []]);
+          }
+          $rows = DB::table('compliance_reminders as r')
+               ->leftJoin('employees as e', function ($j) use ($resortId) {
+                    $j->on('e.id', '=', 'r.sent_to')->where('e.resort_id', $resortId);
+               })
+               ->leftJoin('resort_admins as ta', 'ta.id', '=', 'e.Admin_Parent_id')
+               ->leftJoin('resort_admins as ba', function ($j) use ($resortId) {
+                    $j->on('ba.id', '=', 'r.sent_by')->where('ba.resort_id', $resortId);
+               })
+               ->where('r.resort_id', $resortId)
+               ->where('r.compliance_id', $compliance->id)
+               ->orderByDesc('r.sent_at')->limit(50)
+               ->get(['r.sent_at', 'ta.first_name as to_first', 'ta.last_name as to_last', 'ba.first_name as by_first', 'ba.last_name as by_last']);
+          return response()->json(['success' => true, 'data' => $rows->map(fn ($r) => [
+               'sent_at' => Carbon::parse($r->sent_at)->format('d M Y, H:i'),
+               'sent_to' => trim($r->to_first . ' ' . $r->to_last) ?: 'HR',
+               'sent_by' => trim($r->by_first . ' ' . $r->by_last) ?: 'Automatic check',
+          ])]);
+     }
+
+     /** Record that the compliance check notified HR about this issue (shown as the issue's reminder history). */
+     private function logReminder($compliance, $notifyPerson): void
+     {
+          if ($compliance && $notifyPerson) {
+               Compliance::logReminder($compliance->id, $compliance->resort_id, [$notifyPerson->id], $this->resort->id ?? null);
+          }
+     }
+
      /** Audit run-5 W6: compliance breaches name employees, documents and pay issues — HR, or a position granted the page. */
      private function canViewCompliance(): bool
      {
@@ -804,6 +843,11 @@ class ComplianceController extends Controller
                          $html .= '</div>';
                          return $html;
                     })
+                    // Issue panel: the rule's own text (figures for before/after) and, for Minimum Wage, the pay it was judged on.
+                    ->addColumn('rule_text', fn ($compliance) => (string) $compliance->description)
+                    ->addColumn('pay', fn ($compliance) => trim((string) $compliance->compliance_breached_name) === 'Minimum Wage' && $compliance->employee
+                         ? ['amt' => (float) $compliance->employee->basic_salary, 'cur' => (string) $compliance->employee->basic_salary_currency]
+                         : null)
                     ->addColumn('status', function ($compliance) {
                          if($compliance->status =="")
                          {
@@ -877,7 +921,7 @@ class ComplianceController extends Controller
                     // hash, email, phone, ...) into every row.
                     ->only([
                          'DT_RowIndex', 'id', 'compliance_breached_name', 'rule_name', 'severity_ai', 'module_name',
-                         'description', 'remediation_ai', 'reported_on', 'status', 'action', 'created_at',
+                         'description', 'remediation_ai', 'reported_on', 'status', 'action', 'created_at', 'rule_text', 'pay.amt', 'pay.cur',
                          'employee_id', 'employee_name', 'employee_db_id', 'employee_full_name', 'position_title',
                          'gender', 'photo',
                          // Minimal nested shape kept for the redesigned page, which reads these paths.
@@ -910,8 +954,8 @@ class ComplianceController extends Controller
 
           $today = Carbon::today()->format('Y-m-d');
 
-          $minWageMVR = 8021; // Minimum wage in MVR
-          $minWageUSD = 520; // Minimum wage in MVR
+          $minWageMVR = self::MIN_WAGE['MVR'];
+          $minWageUSD = self::MIN_WAGE['USD'];
           $notify_person = Employee::where('resort_id', $resort->resort_id)->where('rank','3')->first();
           if (!$notify_person)
           {
@@ -980,6 +1024,7 @@ class ComplianceController extends Controller
                                         $notify_person->id,
                                         'Service Charge Compliance'
                                    )));
+                                   $this->logReminder($row, $notify_person);
                                    }
                          }
                     }
@@ -1046,6 +1091,7 @@ class ComplianceController extends Controller
                                    $notify_person->id,
                                    'Probation'
                               )));
+                              $this->logReminder($row, $notify_person);
                               }
 
                          }
@@ -1100,6 +1146,7 @@ class ComplianceController extends Controller
                                    $notify_person->id,
                                    'Overtime Agreement Lacked'
                               )));
+                              $this->logReminder($row, $notify_person);
                               }
                          }
 
@@ -1146,6 +1193,7 @@ class ComplianceController extends Controller
                                    $notify_person->id,
                                    'Senior HR and Management'
                               )));
+                              $this->logReminder($row, $notify_person);
                               }
                          }
 
@@ -1198,6 +1246,7 @@ class ComplianceController extends Controller
                                    $notify_person->id,
                                    'Senior HR and Management'
                               )));
+                              $this->logReminder($row, $notify_person);
                               }
                          }
 
@@ -1230,6 +1279,7 @@ class ComplianceController extends Controller
                                    $notify_person->id,
                                    'Senior HR and Management'
                               )));
+                              $this->logReminder($row, $notify_person);
                               }
                          }
                     }
@@ -1301,6 +1351,7 @@ class ComplianceController extends Controller
                                                        $notify_person->id,
                                                        'Pension Deduction Below 7%'
                                                   )));
+                                                  $this->logReminder($row, $notify_person);
                                                   }
                                              }
                                         }
@@ -1363,12 +1414,13 @@ class ComplianceController extends Controller
                                           'status' => 'Breached',
                                      ]
                                );
+                               $this->logReminder($compliance, $notify_person);
                          }
                   }
                // Expat-Local Ratio compliance End
                // Minumum wage compliance check
-               $minWageMVR = 8021; // Minimum wage in MVR
-               $minWageUSD = 520; // Minimum wage in MVR
+               $minWageMVR = self::MIN_WAGE['MVR'];
+               $minWageUSD = self::MIN_WAGE['USD'];
 
                $employeesBelowMinWageInMVR = Employee::where('resort_id', $resort->resort_id)
                     ->where('basic_salary', '<', $minWageMVR)
@@ -1902,7 +1954,7 @@ class ComplianceController extends Controller
                               'module_name' => 'People Management',
                               'compliance_breached_name' => 'TIN Requirement',
                          ]);
-                         Compliance::firstOrCreate(
+                         $tinRow = Compliance::firstOrCreate(
                               [
                                    'resort_id' => $this->resort->resort_id,
                                    'employee_id' => $employee->id,
@@ -1915,6 +1967,7 @@ class ComplianceController extends Controller
                                    'status' => 'Breached',
                               ]
                          );
+                         $this->logReminder($tinRow, $notify_person);
                     }
                     return $employee;
                });
@@ -2241,7 +2294,7 @@ class ComplianceController extends Controller
           }
 
           if (!empty($fresh)) {
-               Compliance::insert($fresh);
+               Compliance::insert(Compliance::withDefaultSeverity($fresh));
           }
      }
 

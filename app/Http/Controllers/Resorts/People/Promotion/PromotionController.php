@@ -203,7 +203,7 @@ class PromotionController extends Controller
 
             if (!empty($EmployeePromotion)) 
             {                                                                           
-                Compliance::insert($EmployeePromotion);
+                Compliance::insert(Compliance::withDefaultSeverity($EmployeePromotion));
             }
         }
        

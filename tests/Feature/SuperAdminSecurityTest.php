@@ -52,9 +52,12 @@ class SuperAdminSecurityTest extends TestCase
         // 2. enrol
         $this->get('/admin/two-factor/setup')->assertStatus(200)->assertSee('Turn on two-factor');
         $secret = session('admin_2fa_setup_secret');
-        $this->post('/admin/two-factor/setup', ['code' => '000000'])->assertStatus(422)->assertSee('match');
+        // audit run-5 P14: enrolment needs the current password too
+        $this->post('/admin/two-factor/setup', ['current_password' => 'wrong', 'code' => Totp::code($secret, intdiv(time(), 30))])->assertStatus(422);
         $this->assertNull($this->admin()->two_factor_confirmed_at);
-        $res = $this->post('/admin/two-factor/setup', ['code' => Totp::code($secret, intdiv(time(), 30))]);
+        $this->post('/admin/two-factor/setup', ['current_password' => 'Secret#123', 'code' => '000000'])->assertStatus(422)->assertSee('match');
+        $this->assertNull($this->admin()->two_factor_confirmed_at);
+        $res = $this->post('/admin/two-factor/setup', ['current_password' => 'Secret#123', 'code' => Totp::code($secret, intdiv(time(), 30))]);
         $res->assertStatus(200)->assertSee('recovery codes');
         $codes = $res->viewData('codes');
         $this->assertCount(8, $codes);
@@ -65,7 +68,7 @@ class SuperAdminSecurityTest extends TestCase
         $this->get('/admin/dashboard')->assertStatus(200)->assertSee('Last sign-in');
 
         // 3. logout, password alone no longer signs in
-        $this->get('/admin/logout');
+        $this->get('/admin/logout', ['Sec-Fetch-Site' => 'same-origin']);   // same-origin only since audit run-5 P15
         $this->assertGuest('admin');
         $this->login()->assertJson(['success' => true, 'redirect_url' => route('admin.2fa.challenge')]);
         $this->assertGuest('admin');
@@ -78,7 +81,7 @@ class SuperAdminSecurityTest extends TestCase
         $this->assertAuthenticated('admin');
 
         // 4. replay of the same TOTP is refused
-        $this->get('/admin/logout');
+        $this->get('/admin/logout', ['Sec-Fetch-Site' => 'same-origin']);   // same-origin only since audit run-5 P15
         $this->login();
         $this->post('/admin/two-factor', ['code' => $code])->assertStatus(422);
         $this->assertGuest('admin');
@@ -86,7 +89,7 @@ class SuperAdminSecurityTest extends TestCase
         // 5. recovery code works exactly once
         $this->post('/admin/two-factor', ['code' => strtolower($codes[0])])->assertRedirect(route('admin.dashboard'));
         $this->assertCount(7, $this->admin()->two_factor_recovery_codes);
-        $this->get('/admin/logout');
+        $this->get('/admin/logout', ['Sec-Fetch-Site' => 'same-origin']);   // same-origin only since audit run-5 P15
         $this->login();
         $this->post('/admin/two-factor', ['code' => $codes[0]])->assertStatus(422);
         $this->post('/admin/two-factor', ['code' => $codes[1]])->assertRedirect(route('admin.dashboard'));

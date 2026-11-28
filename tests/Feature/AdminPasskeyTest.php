@@ -104,7 +104,7 @@ class AdminPasskeyTest extends TestCase
         $this->get('/admin/two-factor/setup')->assertSee('Test key');
 
         // sign in with password + passkey
-        $this->get('/admin/logout');
+        $this->get('/admin/logout', ['Sec-Fetch-Site' => 'same-origin']);   // same-origin only since audit run-5 P15
         $this->passwordStep()->assertJson(['redirect_url' => route('admin.2fa.challenge')]);
         $this->get('/admin/two-factor')->assertSee('Use passkey');
         $opts = $this->postJson('/admin/two-factor/passkey/options')->assertStatus(200)->json();
@@ -115,7 +115,7 @@ class AdminPasskeyTest extends TestCase
         $this->assertSame(1, (int) DB::table('admin_passkeys')->where('id', $row->id)->value('sign_count'));
 
         // replay (stale challenge) and counter rollback are both refused
-        $this->get('/admin/logout');
+        $this->get('/admin/logout', ['Sec-Fetch-Site' => 'same-origin']);   // same-origin only since audit run-5 P15
         $this->passwordStep();
         $this->postJson('/admin/two-factor/passkey', $good)->assertStatus(422);
         $opts = $this->postJson('/admin/two-factor/passkey/options')->json();

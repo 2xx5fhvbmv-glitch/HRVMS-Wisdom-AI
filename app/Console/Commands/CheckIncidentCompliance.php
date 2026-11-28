@@ -86,17 +86,19 @@ class CheckIncidentCompliance extends Command
             if ($exists) {
                 continue;
             }
-            Compliance::create($row);
+            $c = Compliance::create($row);
             $created++;
 
             try {
+                $hrIds = Common::getResortHrEmployeeIds($row['resort_id']);
                 Common::notifyEmployees(
                     $row['resort_id'],
-                    Common::getResortHrEmployeeIds($row['resort_id']),
+                    $hrIds,
                     'Incident Compliance Breached',
                     $row['description'],
                     'Incident'
                 );
+                Compliance::logReminder($c->id, $c->resort_id, (array) $hrIds);
             } catch (\Throwable $e) {
                 \Log::warning('Incident compliance notification failed: ' . $e->getMessage());
             }

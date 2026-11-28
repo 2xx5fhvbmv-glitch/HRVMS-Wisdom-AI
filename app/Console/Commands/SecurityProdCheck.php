@@ -156,20 +156,40 @@ class SecurityProdCheck extends Command
         $this->result($leaked ? 'FAIL' : 'PASS', 'admin_audit_logs rows containing password fields', $leaked ? "{$leaked} — purge them (and from backups)" : '0');
     }
 
-    /** 9. The one-off backfills that move old uploads out of public/ ran (audit run-5): no row still points at a public path. */
+    /**
+     * 9. The one-off backfills that move old uploads out of public/ ran (audit run-5). A row whose public file is still on
+     * disk is a FAIL (it can be fetched by URL); a row whose file no longer exists exposes nothing — WARN, for HR to
+     * re-upload or clear.
+     */
     private function backfills(): void
     {
+        $public = \Illuminate\Support\Facades\Storage::disk('public');
+        $onPublicDisk = fn ($p) => $public->exists($p);
+        $inWebRoot = fn ($p) => is_file(public_path($p));
         $checks = [
-            'Offer letters / contracts (php artisan ta:move-offer-files)' => fn () => DB::table('applicant_offer_contracts')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
-            'TA document templates (php artisan ta:move-templates)'      => fn () => DB::table('ta_document_templates')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
-            'Offline-interview documents (php artisan ta:move-offline-interview-files)' => fn () => DB::table('offline_interview_documents')->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc'),
-            'Letterheads (php artisan letterhead:move-to-private)'       => fn () => DB::table('letterhead_settings')->where(fn ($q) => $q->where('header_image', 'like', 'uploads/letterheads/%')
-                ->orWhere('footer_image', 'like', 'uploads/letterheads/%')->orWhere('signature_image', 'like', 'uploads/letterheads/%')),
+            'Offer letters / contracts (php artisan ta:move-offer-files)' => [$onPublicDisk, fn () => DB::table('applicant_offer_contracts')
+                ->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc')->pluck('file_path')],
+            'TA document templates (php artisan ta:move-templates)' => [$onPublicDisk, fn () => DB::table('ta_document_templates')
+                ->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc')->pluck('file_path')],
+            'Offline-interview documents (php artisan ta:move-offline-interview-files)' => [$onPublicDisk, fn () => DB::table('offline_interview_documents')
+                ->whereNotNull('file_path')->where('file_path', '!=', '')->where('file_path', 'not like', '%.enc')->pluck('file_path')],
+            'Letterheads (php artisan letterhead:move-to-private)' => [$inWebRoot, fn () => DB::table('letterhead_settings')
+                ->get(['header_image', 'footer_image', 'signature_image'])
+                ->flatMap(fn ($r) => [$r->header_image, $r->footer_image, $r->signature_image])
+                ->filter(fn ($p) => is_string($p) && str_starts_with($p, 'uploads/letterheads/'))->values()],
         ];
-        foreach ($checks as $label => $query) {
+        foreach ($checks as $label => [$exists, $paths]) {
             try {
-                $n = $query()->count();
-                $this->result($n ? 'FAIL' : 'PASS', "Backfill: {$label}", $n ? "{$n} row(s) still point at a public file — run the command" : 'done');
+                $paths = $paths();
+                $live = $paths->filter($exists)->count();
+                $gone = $paths->count() - $live;
+                if ($live) {
+                    $this->result('FAIL', "Backfill: {$label}", "{$live} file(s) still public — run the command");
+                } elseif ($gone) {
+                    $this->result('WARN', "Backfill: {$label}", "{$gone} row(s) point at a public file that no longer exists (nothing exposed) — re-upload or clear them");
+                } else {
+                    $this->result('PASS', "Backfill: {$label}", 'done');
+                }
             } catch (\Throwable $e) {
                 $this->result('WARN', "Backfill: {$label}", 'could not check: ' . $e->getMessage());
             }

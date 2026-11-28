@@ -138,7 +138,7 @@ class CheckDailyExtraHours extends Command
             foreach($employees as $emp)
             {
             
-                Compliance::insert($emp->employeesWithoutBreak);
+                Compliance::insert(Compliance::withDefaultSeverity($emp->employeesWithoutBreak));
             }
                 
          $this->info('Time And Attandance Compliance Created successfully.');

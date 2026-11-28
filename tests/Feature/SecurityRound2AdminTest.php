@@ -71,8 +71,11 @@ class SecurityRound2AdminTest extends TestCase
         $editor = $this->sub([['resorts', 'view'], ['resorts', 'edit'], ['roles_permissions', 'view'], ['roles_permissions', 'edit'], ['roles_permissions', 'delete'], ['resorts', 'delete']]);
         $resort = DB::table('resorts')->value('id');
         $role = DB::table('roles')->where('name', 'audit-r3')->value('id');
-        foreach ([route('admin.resorts.block', $resort), route('admin.resorts.active', $resort), route('admin.resorts.massremove'),
-                  route('admin.role.block', $role), route('admin.role.active', $role), route('admin.role.massremove')] as $url) {
+        // Block/activate are POST since audit run-5 P15; massremove is still GET. All need a fresh confirmation.
+        foreach ([route('admin.resorts.block', $resort), route('admin.resorts.active', $resort), route('admin.role.block', $role), route('admin.role.active', $role)] as $url) {
+            $this->as($editor, false)->post($url)->assertRedirect(route('admin.reauth'));
+        }
+        foreach ([route('admin.resorts.massremove'), route('admin.role.massremove')] as $url) {
             $this->as($editor, false)->get($url)->assertRedirect(route('admin.reauth'));
         }
         $this->as($editor, false)->postJson(route('admin.resorts.update', $resort), [])->assertForbidden()->assertJson(['reauth_required' => true]);
@@ -105,10 +108,14 @@ class SecurityRound2AdminTest extends TestCase
         $import = new \App\Models\ResortDataImport(['resort_id' => $resort, 'status' => 'done']);
         $import->credentials = [['emp_id' => 'X-1', 'name' => 'A', 'email' => 'a@x.test', 'password' => 'Temp#Secret99']];
         $import->save();
+        // Audit run-5 N15: past the list, Resort Data Setup is super-admin only — a sub admin never sees the page, even with Resorts edit.
         $viewer = $this->sub([['resorts', 'view']]);
-        $this->as($viewer)->get(route('admin.resort_data_setup.show', $resort))->assertOk()->assertDontSee('Temp#Secret99');
+        $this->as($viewer)->get(route('admin.resort_data_setup.show', $resort))->assertForbidden();
         $editor = $this->sub([['resorts', 'view'], ['resorts', 'edit']]);
-        $this->as($editor)->get(route('admin.resort_data_setup.show', $resort))->assertOk()->assertSee('Temp#Secret99');
+        $this->as($editor)->get(route('admin.resort_data_setup.show', $resort))->assertForbidden();
+        $super = Admin::find(DB::table('admins')->insertGetId(['first_name' => 'S', 'last_name' => 'A', 'email' => uniqid('m8') . '@wisdom.test', 'password' => Hash::make('x'),
+            'status' => 'active', 'type' => 'super', 'allow_login' => 1, 'two_factor_confirmed_at' => now(), 'created_at' => now(), 'updated_at' => now()]));
+        $this->as($super)->get(route('admin.resort_data_setup.show', $resort))->assertOk()->assertSee('Temp#Secret99');
     }
 
     public function test_partial_items_notification_colours_head_requests_support_channel()
@@ -117,16 +124,22 @@ class SecurityRound2AdminTest extends TestCase
         $this->as($editor)->postJson(route('admin.notifications.store'), ['name' => 'n', 'content' => 'c', 'start_date' => now()->toDateString(), 'end_date' => now()->addDay()->toDateString(),
             'notice_color' => 'red;background:url(//evil)', 'font_color' => '#000000', 'status' => 'active'])->assertStatus(422);
 
-        // HEAD runs the GET action: the same-origin guard applies to it too.
-        $resort = DB::table('resorts')->value('id');
+        // HEAD runs the GET action: the same-origin guard applies to it too (block is POST since run-5; massremove is still GET).
         $this->flushSession();
         $this->actingAs($editor, 'admin')->withSession(['admin_reauth_at' => time()])->withHeader('Sec-Fetch-Site', 'cross-site')
-            ->call('HEAD', route('admin.resorts.block', $resort))->assertForbidden();
+            ->call('HEAD', route('admin.resorts.massremove'))->assertForbidden();
 
         // Support ticket live chat: an admin without Support access is not admitted.
         $auth = collect(\Illuminate\Support\Facades\Broadcast::driver()->getChannels())->first(fn ($cb, $pattern) => $pattern === 'support-ticket.{supportId}');
         $this->assertFalse((bool) $auth($editor, 1));
-        $this->assertTrue((bool) $auth($this->sub([['supports', 'view']]), 1));
+        // Audit run-4: a non-super admin with Support view joins only tickets assigned to them.
+        $supporter = $this->sub([['supports', 'view']]);
+        // Own ticket (rolled back), so the check never silently skips on an empty table.
+        $ticket = DB::table('support')->insertGetId(['ticketID' => uniqid('R2-'), 'resort_id' => (int) DB::table('resorts')->value('id'), 'support_preference' => 'Email',
+            'category_id' => 0, 'subject' => 's', 'description' => 'd', 'status' => 'New', 'assigned_to' => null, 'created_at' => now(), 'updated_at' => now()]);
+        $this->assertFalse((bool) $auth($supporter, $ticket));
+        DB::table('support')->where('id', $ticket)->update(['assigned_to' => $supporter->id]);
+        $this->assertTrue((bool) $auth($supporter, $ticket));
     }
 
     public function test_an_impersonated_resort_session_ends_with_the_admin_rules_and_can_be_ended()

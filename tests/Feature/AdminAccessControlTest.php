@@ -69,8 +69,8 @@ class AdminAccessControlTest extends TestCase
             'status' => 'active', 'type' => 'super', 'allow_login' => 1, 'created_at' => now(), 'updated_at' => now()]);
         $me = $this->sub([['admin_users', 'view'], ['admin_users', 'edit']]);
         $this->as($me)->post(route('admin.update', 1), ['first_name' => 'X', 'email' => 'x@wisdom.test'])->assertForbidden();
-        $this->as($me)->get(route('admin.inactive', 1))->assertForbidden();
-        $this->as($me)->get(route('admin.inactive', $me->id))->assertForbidden();
+        $this->as($me)->post(route('admin.inactive', 1))->assertForbidden();   // status routes are POST since audit run-5 P15
+        $this->as($me)->post(route('admin.inactive', $me->id))->assertForbidden();
 
         $this->as($me)->post(route('admin.update', $me->id), ['first_name' => 'Self', 'email' => $me->email, 'role_id' => $me->role_id, 'type' => 'super'])->assertOk();
         $this->assertSame(['Self', 'sub'], [$me->fresh()->first_name, $me->fresh()->type]);
@@ -121,10 +121,15 @@ class AdminAccessControlTest extends TestCase
         $me = $this->sub([['admin_users', 'view'], ['admin_users', 'edit']]);
         $target = $this->sub();
 
-        $this->as($me)->withHeader('Sec-Fetch-Site', 'cross-site')->get(route('admin.inactive', $target->id))->assertForbidden();
+        // Audit run-5 P15: block/inactive is POST (CSRF-protected); a GET never runs it.
+        $this->assertContains($this->as($me)->get('/' . trim(config('settings.route_prefix.admin'), '/') . '/admins/inactive/' . $target->id)->status(), [302, 405]);
         $this->assertSame('active', $target->fresh()->status);
-        $this->as($me)->get(route('admin.inactive', $target->id))->assertOk();
+        $this->as($me)->post(route('admin.inactive', $target->id))->assertOk();
         $this->assertSame('inactive', $target->fresh()->status);
+
+        // The state-changing GETs that remain (massremove, logout) still need a same-site request.
+        $this->as($me)->withHeader('Sec-Fetch-Site', 'cross-site')->get(route('admin.massremove', ['id' => [$target->id]]))->assertForbidden();
+        $this->assertNotNull(Admin::find($target->id));
 
         $this->as($me)->get(route('admin.massremove', ['id' => [$target->id]]))->assertRedirect(route('admin.permission.denied'));
         $this->assertNotNull(Admin::find($target->id));

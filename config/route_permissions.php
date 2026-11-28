@@ -88,12 +88,14 @@ return [
         'employee.salaryincrement.get'       => ['people.salary-increment.index', 'view'],
         'employee.salaryincrement.save'      => ['people.salary-increment.index', 'edit'],
         'employee.bulksalaryincrement.save'  => ['people.salary-increment.index', 'edit'],
+        // Issue panel reminder history on People › Compliance (read-only).
+        'people.compliance.reminders'        => ['people.compliance.index', 'view'],
         // Employee add / import / export — Master Import.
-        'resort.Add.Employee'                        => ['resort.masterimport.index', 'create'],
+        'resort.Add.Employee'                        => ['resort.masterimport.index', 'view'],
         'resort.Depat_Position_Emp_Import'           => ['resort.masterimport.index', 'create'],
         'resort.export.Employee'                     => ['resort.masterimport.index', 'view'],
         'resort.import.status'                       => ['resort.masterimport.index', 'view'],
-        'resort.employee.importCasualIntern'         => ['resort.masterimport.index', 'create'],
+        'resort.employee.importCasualIntern'         => ['resort.masterimport.index', 'view'],
         'resort.employee.downloadCasualInternTemplate' => ['resort.masterimport.index', 'view'],
         'resort.employee.uploadCasualIntern'         => ['resort.masterimport.index', 'create'],
         // Lookups every portal user needs; each is resort-scoped in the controller (employee list also department-scoped).

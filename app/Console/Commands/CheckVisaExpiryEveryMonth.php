@@ -139,7 +139,7 @@ class CheckVisaExpiryEveryMonth extends Command
                })->filter();
                 if(!empty($overworkedEmployeesVisa))
                 {
-                    Compliance::insert($overworkedEmployeesVisa);
+                    Compliance::insert(Compliance::withDefaultSeverity($overworkedEmployeesVisa));
                     $this->info('Visa Expiry Compliance Created successfully');
                 }
                 else

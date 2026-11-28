@@ -161,7 +161,7 @@
         /* Neutral/geometry tokens come from the shared :root palette (resorts/layouts/_design_tokens.blade.php). */
         .tnum { font-variant-numeric: tabular-nums; }
         :root, .compliance-page {
-            --cc-crit: #C2402B; --cc-high: #C47A1B; --cc-med: #3F7A8A; --cc-nr: #A3ABAE;
+            --cc-crit: #C2402B; --cc-high: #C47A1B; --cc-med: #3F7A8A; --cc-low: #6B8F71; --cc-nr: #A3ABAE;
             --cc-g1: #3A4145; --cc-g2: #5F686D; --cc-g3: #8E979B; --cc-g4: #C9CFD1;
             --cc-ease: cubic-bezier(.16,1,.3,1); --cc-spring: cubic-bezier(.34,1.56,.64,1);
         }
@@ -347,6 +347,10 @@
         .cc-fx .fp .fpv.good { color: #1F8A5B; }
         .cc-fx .fp svg { color: var(--cc-g3); }
         .cc-fx .fp .fpn { margin: 10px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--cc-g2); }
+        .cc-fx .fd p { margin: 0 0 8px; }
+        .cc-fx .fd ol { margin: 0; padding-left: 18px; }
+        .cc-fx .fd ol li { margin: 0 0 5px; }
+        .cc-tl .none { margin: 0; font-size: 12.5px; color: var(--cc-g3); }
         .cc-fx .fact { display: flex; gap: 8px; padding: 16px; }
         .cc-go { font-family: inherit; text-transform: none; letter-spacing: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; color: var(--teal); text-decoration: none; border: 1px solid var(--line); border-radius: 11px; padding: 9px 13px; background: #fff; transition: border-color .15s; }
         .cc-go:hover { border-color: var(--teal); color: var(--teal); }
@@ -391,11 +395,93 @@
     var CC_RESTORE = @json(route('people.compliances.restore', '__id__'));
     var CC_COUNTS = @json(route('people.compliance.counts'));
     var CC_RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
-    var CC_SEV = { critical: ['Critical', 'var(--cc-crit)'], high: ['High', 'var(--cc-high)'], medium: ['Medium', 'var(--cc-med)'] };
+    var CC_SEV = { critical: ['Critical', 'var(--cc-crit)'], high: ['High', 'var(--cc-high)'], medium: ['Medium', 'var(--cc-med)'], low: ['Low', 'var(--cc-low)'] };
     var CC_NR = ['Unrated', 'var(--cc-nr)'];
-    // Plain-language notes for rules whose basis and fix are fixed by the app itself (the rule only fires for these facts); every other rule uses the AI text.
+    var CC_REMIND = @json(route('people.compliance.reminders', '__id__'));
+    var CC_MW = @json(\App\Http\Controllers\Resorts\People\Compliances\ComplianceController::MIN_WAGE);
+    // Per rule: law/policy line (basis), ordered fixes, the requirement (need) and fig(rawText, row) → {f?, from, to}
+    // read from the rule's own description (or the row's pay). No figure in the text → the panel shows the requirement only.
+    // Law names/sections are only those already verified in the Wisdom AI law notes (OpenRouterClient::systemPrompt).
+    var CC_LAW = {
+        ea: 'Maldives Employment Act (Law No. 2/2008, as amended)',
+        pa: 'Maldives Pension Act (Act No. 8/2009, as amended)',
+        ewt: 'Income Tax Act (Law No. 25/2019), MIRA Employee Withholding Tax guide',
+        mw: 'Minimum Wage Order (in force 1 Jan 2022) under the Employment Act',
+        xr: 'Employment of Expatriates Regulation 2023/R-111 (made under Employment Act s.65(a))'
+    };
+    function ccRx(t, re) { return re.exec(t || '') || []; }
+    function ccN(v) { var n = parseFloat(String(v).replace(/,/g, '')); return isNaN(n) ? String(v) : n.toLocaleString('en-US', { maximumFractionDigits: 2 }); }
+    var CC_MWTXT = 'MVR ' + ccN(CC_MW.MVR) + ' (USD ' + ccN(CC_MW.USD) + ') a month';
+    var CC_HRS = { basis: CC_LAW.ea + ': at most 48 hours a week.', field: 'Weekly hours', need: 'At most 48 hours a week',
+        fixes: ['Cut the employee’s rostered hours to 48 or fewer a week.', 'If the extra time is overtime, record it as overtime and approve it. Approved overtime does not count toward the 48 hours.', 'Give at least 24 hours off in a row after 6 working days.'],
+        fig: function (t) { var m = ccRx(t, /(?:scheduled for|worked) ([\d.]+) (?:normal )?hours/); return m[1] ? { from: m[1] + ' h', to: 'max 48 h' } : null; } };
+    var CC_JD = CC_LAW.ea + ': give a job description within 1 month of hire and a new one after a promotion or role change.';
+    var CC_MGMT = CC_LAW.ea + ': at workplaces with 50+ employees, 60% of senior management must be Maldivian.';
     var CC_PLAY = {
-        'TIN Requirement': { basis: 'MIRA — a TIN is needed once earnings pass the withholding threshold.', fix: 'Add the employee’s TIN to their record.', field: 'TIN', from: 'Missing', to: 'TIN on file', note: 'Once the TIN is saved, the next compliance check clears this issue.' }
+        'Expired Visa Documents': { basis: CC_LAW.xr + '.', field: 'Document', need: 'Valid, unexpired document on file',
+            fixes: ['Renew the document on the Expat System, the government portal for work permits and quota.', 'Enter the new expiry date and upload the renewed document in the Visa module.', 'Run the compliance check again to clear the issue.'],
+            fig: function (t) { var m = ccRx(t, /:\s*(.+?)\s+—\s+(\d{1,2} \w{3} \d{4})\s+\((Expire[sd][^)]*)\)/); return m[1] ? { f: m[1], from: m[3] + ' (' + m[2] + ')', to: 'Renewed' } : null; } },
+        'Minimum Wage': { basis: CC_LAW.mw + '. Only basic salary and fixed allowances count.', field: 'Basic salary', need: 'Basic salary at least ' + CC_MWTXT,
+            fixes: ['Raise the basic salary, or add a fixed monthly allowance, so the total reaches the minimum.', 'Record it as a salary increment so payroll uses it from the next run.', 'Run the compliance check again to clear the issue.'],
+            fig: function (t, d) { var p = d.pay, c = p && unesc(p.cur); return p && CC_MW[c] ? { from: c + ' ' + ccN(p.amt), to: 'at least ' + c + ' ' + ccN(CC_MW[c]) } : null; } },
+        'Minimum Wage Compliance': { basis: CC_LAW.mw + '.', field: 'Budgeted salary', need: 'Budgeted salary at least ' + CC_MWTXT,
+            fixes: ['Raise the position’s budgeted salary in the manning budget.', 'Update the vacancy’s salary before anyone is hired.'],
+            fig: function (t) { var m = ccRx(t, /budgeted salary \(([\d.,]+)\)/); return m[1] ? { from: ccN(m[1]), to: 'at least ' + CC_MWTXT } : null; } },
+        'Payroll Pension Compliance': { basis: CC_LAW.pa + ': at least 7% from the employee, matched by at least 7% from the employer.', field: 'Pension deducted', need: 'At least 7% of basic salary', from: 'None', to: 'at least 7%',
+            fixes: ['Apply the 7% pension deduction to this employee in the payroll run.', 'Make sure the employer’s matching 7% is paid in too.', 'Re-run payroll, then run the compliance check again.'] },
+        'Pension Deduction Below 7%': { basis: CC_LAW.pa + ': at least 7% from the employee, matched by at least 7% from the employer.', field: 'Pension deducted', need: 'At least 7% of basic salary',
+            fixes: ['Correct the pension deduction to at least 7% of basic salary in the payroll run.', 'Pay in the missed amount for the period.', 'Make sure the employer’s matching 7% is paid in too.'],
+            fig: function (t) { var m = ccRx(t, /basic salary \(([\d.,]+)\)/), b = parseFloat(String(m[1] || '').replace(/,/g, '')); return isNaN(b) ? null : { from: 'below 7%', to: 'at least ' + ccN(Math.round(b * 7) / 100) + ' (7% of ' + ccN(b) + ')' }; } },
+        'Service Charge Compliance': { basis: CC_LAW.ea + ': service charge goes to all contributing employees by the end of the following month.', field: 'Service charge paid', need: 'Full service-charge share',
+            fixes: ['Pay the shortfall (expected minus received) in the next payroll.', 'Check the service-charge amount on the employee’s benefit grid.'],
+            fig: function (t) { var m = ccRx(t, /Expected: ([\d.,]*), Received: ([\d.,]+)/); return m[2] ? { from: ccN(m[2]), to: m[1] ? ccN(m[1]) : 'Full benefit-grid amount' } : null; } },
+        'Payroll EWT Compliance': { basis: CC_LAW.ewt + '.', field: 'EWT', need: 'EWT deducted at MIRA rates',
+            fixes: ['Check the employee’s EWT setting and the tax brackets used.', 'Correct the EWT in the payroll run before it is approved.', 'File and pay EWT to MIRA (MIRA 601) by the 15th of the next month.'],
+            fig: function (t) { var m = ccRx(t, /Expected EWT: MVR ([\d.,]+),\s*Calculated EWT: MVR ([\d.,]+)/); return m[1] ? { from: 'MVR ' + ccN(m[2]), to: 'MVR ' + ccN(m[1]) } : (/no EWT deductions/.test(t) ? { from: 'None deducted', to: 'EWT per MIRA brackets' } : null); } },
+        'Ministry is not Notified yet': { basis: CC_LAW.ea + ': tell the Minister within 48 hours of a workplace death or an injury that needs more than first aid.', field: 'Ministry', need: 'Ministry notified within 48 hours', from: 'Not notified (48 h+)', to: 'Notified',
+            fixes: ['Notify the Ministry about the incident now.', 'Mark the incident as Ministry notified in the Incident module.'] },
+        '48 hours per week': CC_HRS,
+        'Weekly Working Hours Limit': CC_HRS,
+        'Without Mandatory Break': { basis: CC_LAW.ea + ': a 30-minute meal break after 5 hours in a row.', field: 'Longest stretch', need: 'A 30-minute break within every 5 hours',
+            fixes: ['Schedule a 30-minute break within the first 5 hours of the shift.', 'Make sure break start and end are punched in attendance.'],
+            fig: function (t) { var m = ccRx(t, /worked ([\d.]+) hours without a break/); return m[1] ? { from: m[1] + ' h, no break', to: 'break within 5 h' } : null; } },
+        'Over Time Not Eligible': { basis: CC_LAW.ea + ': overtime only when the employment agreement allows it.', field: 'Overtime', need: 'Overtime only for employees entitled to it', from: 'Approved, not entitled', to: 'Entitled, or none',
+            fixes: ['If the employee should get overtime, update their contract and mark them as entitled to overtime.', 'If not, stop approving overtime for this employee.'] },
+        'Overtime Agreement Lacked': { basis: CC_LAW.ea + ': overtime only when the employment agreement allows it.', field: 'Agreement', need: 'Overtime terms in the agreement', from: 'No overtime terms', to: 'Overtime terms agreed',
+            fixes: ['Add overtime terms to the employee’s agreement or benefit grid.', 'Until then, keep their hours within the normal schedule.'] },
+        'Extended Probation Period': { basis: CC_LAW.ea + ': probation is at most 3 months.', field: 'Probation', need: 'At most 3 months',
+            fixes: ['Move the probation end date to within 3 months of joining.', 'Decide on confirmation before that date.'],
+            fig: function (t) { var m = ccRx(t, /set to ([\d.]+) months/); return m[1] ? { from: m[1] + ' months', to: 'max 3 months' } : null; } },
+        'Expat-Local Ratio': { basis: 'Resort expat/local ratio set in the Workforce Planning budget configuration.', field: 'Expats / locals', need: 'Within the resort’s expat/local ratio',
+            fixes: ['Give Maldivian candidates priority for open vacancies.', 'If the ratio target is out of date, review it in the Workforce Planning configuration.'],
+            fig: function (t) { var m = ccRx(t, /Expat count \((\d+)\) exceeds expected \((\d+)\) or Local count \((\d+)\) is below expected \((\d+)\)/); return m[1] ? { from: m[1] + ' / ' + m[3], to: '≤ ' + m[2] + ' / ≥ ' + m[4] } : null; } },
+        'Reserved Position': { basis: 'Position reserved for local (Maldivian) candidates in Workforce Planning.', field: 'Holder', need: 'Held by a Maldivian', from: 'Non-Maldivian', to: 'Maldivian',
+            fixes: ['Fill this position with a Maldivian employee.', 'If the position should not be reserved, change that setting on the position.'] },
+        'Senior HR Non-Maldivian': { basis: CC_LAW.ea + ': at workplaces with 50+ employees, the most senior HR person must be Maldivian.', field: 'Senior HR holder', need: 'Held by a Maldivian', from: 'Non-Maldivian', to: 'Maldivian',
+            fixes: ['Appoint a Maldivian to the most senior HR post.', 'Plan the hand-over for the current holder.'] },
+        'Management Non-Maldivian': { basis: CC_MGMT, field: 'Management post', need: 'Maldivian share of management at or above the resort target', from: 'Non-Maldivian holder', to: 'Maldivian',
+            fixes: ['Fill upcoming management vacancies with Maldivian candidates.', 'Plan succession for management posts held by expatriates.'],
+            fig: function (t) { var m = ccRx(t, /at least ([\d.]+)% Maldivian representation\. Current ratio is (\d+)\/(\d+)/); return m[1] ? { f: 'Maldivian managers', from: m[2] + ' of ' + m[3], to: 'at least ' + m[1] + '%' } : null; } },
+        'Job Description Not Received': { basis: CC_JD, field: 'Job description', need: 'Job description issued',
+            fixes: ['Issue the job description to the employee.', 'Ask the employee to sign it.'],
+            fig: function (t) { var m = ccRx(t, /\((\d+) days ago\).*Grace period: (\d+) days/), p = ccRx(t, /promoted to (.+?) on /);
+                return m[1] ? { from: 'None after ' + m[1] + ' days', to: 'Issued within ' + m[2] + ' days' } : (p[1] ? { from: 'None for ' + p[1], to: 'Issued for the new role' } : null); } },
+        'Job Description Not Signed': { basis: CC_JD, field: 'Job description', need: 'Signed by the employee', from: 'Not signed', to: 'Signed',
+            fixes: ['Remind the employee to sign the job description.', 'If something in it is wrong, revise and issue it again.'] },
+        'Job Description Declined': { basis: CC_JD, field: 'Job description', need: 'Signed by the employee', from: 'Declined', to: 'Signed',
+            fixes: ['Ask the employee why they declined it.', 'Revise the job description and issue it again.'] },
+        'TIN Requirement': { basis: CC_LAW.ewt + ': register the employee with MIRA (MIRA 118) once average RSWT reaches MVR 30,000 a month.', field: 'TIN', need: 'TIN on file', from: 'Missing', to: 'TIN on file', note: 'Once the TIN is saved, the next compliance check clears this issue.',
+            fixes: ['Register the employee with MIRA using the MIRA 118 form.', 'Add the employee’s TIN to their record.'],
+            fig: function (t) { var m = ccRx(t, /RSWT: MVR ([\d.,]+)\/month/); return m[1] ? { f: 'TIN (RSWT MVR ' + ccN(m[1]) + '/month)', from: 'Missing', to: 'TIN on file' } : null; } },
+        'Salary Compliance': { basis: 'Resort manning budget.', field: 'Proposed salary', need: 'Within the budgeted salary',
+            fixes: ['Bring the proposed salary within the budgeted salary.', 'If the higher salary is needed, get the budget revised first.'],
+            fig: function (t) { var m = ccRx(t, /proposed salary \(([\d.,]+)\) exceeding the budgeted salary \(([\d.,]+)\)/); return m[1] ? { from: ccN(m[1]), to: '≤ ' + ccN(m[2]) } : null; } },
+        'Leave taken on notice period': { basis: CC_LAW.ea + ': annual leave is not combined with a notice period (notice periods: section 22).', field: 'Leave', need: 'No leave during the notice period',
+            fixes: ['Review the leave that overlaps the notice period with the employee.', 'Cancel or adjust the overlapping leave.'],
+            fig: function (t) { var m = ccRx(t, /In leave request (\S+) to (\S+?),.*resignation date: (\S+?), last working day: (\S+?)\)/); return m[1] ? { from: m[1] + ' → ' + m[2], to: 'none ' + m[3] + ' → ' + m[4] } : null; } },
+        'Leave taken on holiday': { basis: CC_LAW.ea + '.', field: 'Leave days', need: 'Public holidays not counted as leave',
+            fixes: ['Adjust the leave so the public holiday is not taken from the balance.', 'Check the resort holiday calendar is up to date.'],
+            fig: function (t) { var m = ccRx(t, /the (.+) on (\S+) has been included/); return m[1] ? { from: m[1] + ' (' + m[2] + ') counted', to: 'Not counted' } : null; } }
     };
     // First statute reference in a sentence, e.g. "Section 59 of the Employment Act 2008".
     function firstCite(t) {
@@ -430,7 +516,8 @@
             id: r.id, name: name, role: unesc(String(p.position_title || '')).trim(), code: code, emp: e.id || '', gender: a.gender || '',
             photo: ph ? unesc(ph) : '', rule: plain(firstMatch(r.compliance_breached_name, /<div class="cc-rule-name">([\s\S]*?)<\/div>/)),
             sk: CC_SEV[sk] ? sk : '', desc: plain(firstMatch(r.description, /<div class="cc-desc-text">([\s\S]*?)<\/div>/)),
-            fix: unesc(r.remediation_ai).trim(), mod: mod, date: dm ? dm[1] + '-' + dm[2] + '-' + dm[3] : '', time: tm, days: days,
+            raw: unesc(r.rule_text).trim(), pay: r.pay || null,
+            fix: unesc(r.remediation_ai).trim(), mod: mod, date:dm ? dm[1] + '-' + dm[2] + '-' + dm[3] : '', time: tm, days: days,
             DT_RowAttr: r.DT_RowAttr, DT_RowClass: r.DT_RowClass // set by the server: AI-fresh flag + row id
         };
     }
@@ -655,14 +742,19 @@
         var pk = CC_PLAY[d.rule] || {}, cite = pk.basis || firstCite(d.desc);
         if (cite) { h += '<div class="cc-basis"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M5 21h14M5 7h14M5 7l-3 8a4 4 0 0 0 6 0L5 7zM19 7l-3 8a4 4 0 0 0 6 0l-3-8z"/></svg><span>' + escHtml(cite) + '</span></div>'; }
         var go = pg ? '<div class="fact"><a class="cc-go" href="' + escHtml(pg.url) + '">Open ' + escHtml(pg.label) + ' <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg></a></div>' : '<div class="fact" style="padding:0 0 8px"></div>';
-        var fixText = d.fix || pk.fix;
-        if (fixText) {
-            h += '<div class="cc-fx"><div class="fh"><b>Suggested fix</b>' + (d.fix ? '<span class="ai">AI</span>' : '') + '</div><div class="fd">' + escHtml(fixText) + '</div>';
-            if (pk.from) {
-                h += '<div class="fp"><div class="fpr"><div><span class="fpk">' + escHtml(pk.field) + '</span><span class="fpv bad">' + escHtml(pk.from) + '</span></div>'
+        var fixes = pk.fixes || [], fg = (pk.fig && pk.fig(d.raw, d)) || {}, from = fg.from || pk.from, to = fg.to || pk.to;
+        if (d.fix || fixes.length) {
+            h += '<div class="cc-fx"><div class="fh"><b>Suggested fix' + (fixes.length > 1 ? 'es' : '') + '</b>' + (d.fix ? '<span class="ai">AI</span>' : '') + '</div><div class="fd">'
+                + (d.fix ? '<p>' + escHtml(d.fix) + '</p>' : '')
+                + (fixes.length ? '<ol>' + fixes.map(function (f) { return '<li>' + escHtml(f) + '</li>'; }).join('') + '</ol>' : '') + '</div>';
+            // Now → needed, from this issue's own figures; without a figure, the requirement alone.
+            if (from) {
+                h += '<div class="fp"><div class="fpr"><div><span class="fpk">' + escHtml(fg.f || pk.field) + '</span><span class="fpv bad">' + escHtml(from) + '</span></div>'
                     + '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>'
-                    + '<div><span class="fpk">Needed</span><span class="fpv good">' + escHtml(pk.to) + '</span></div></div>'
+                    + '<div><span class="fpk">Needed</span><span class="fpv good">' + escHtml(to) + '</span></div></div>'
                     + (pk.note ? '<p class="fpn">' + escHtml(pk.note) + '</p>' : '') + '</div>';
+            } else if (pk.need) {
+                h += '<div class="fp"><span class="fpk">Requirement</span><span class="fpv good">' + escHtml(pk.need) + '</span></div>';
             }
             h += go + '</div>';
         } else if (pg) {
@@ -675,10 +767,26 @@
             h += '<div class="cc-tl"><h4>History</h4><ol><li>Reported by the compliance check · Breached<small>' + escHtml(d.date + (d.time ? ', ' + d.time : '')) + '</small></li>'
                 + '<li class="now">Still breached' + (d.days != null && d.days >= 0 ? ' — ' + d.days + (d.days === 1 ? ' day' : ' days') : '') + '<small>Today</small></li></ol></div>';
         }
+        h += '<div class="cc-tl" id="cc-rem"><h4>Reminders sent</h4><p class="none">Loading…</p></div>';
         pb.innerHTML = h;
+        ccReminders(d.id);
         if (sw) { pb.classList.remove('sw'); void pb.offsetWidth; pb.classList.add('sw'); }
         pb.scrollTop = 0;
         var dis = $1('#cc-dis'); if (dis) { dis.value = ''; }
+    }
+    // Past reminders (HR notifications the compliance check sent about this issue), read-only.
+    function ccReminders(id) {
+        fetch(CC_REMIND.replace('__id__', encodeURIComponent(id)), { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .catch(function () { return null; })
+            .then(function (j) {
+                var box = $1('#cc-rem');
+                if (!box || CC.cur !== id) { return; }
+                var rows = (j && j.data) || [];
+                box.innerHTML = '<h4>Reminders sent</h4>' + (!j ? '<p class="none">Could not load reminders.</p>' : rows.length
+                    ? '<ol>' + rows.map(function (x) { return '<li>Sent to ' + escHtml(x.sent_to) + ' · by ' + escHtml(x.sent_by) + '<small>' + escHtml(x.sent_at) + '</small></li>'; }).join('') + '</ol>'
+                    : '<p class="none">No reminders recorded for this issue yet.</p>');
+            });
     }
     $('#cc-pb').on('click', '[data-peer]', function () { ccOpen(+this.dataset.peer); });
     $('#cc-pn').on('click', '[data-nv]', function () {

@@ -370,7 +370,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post('/get/occupancy-data', ['App\Http\Controllers\Resorts\OccupancyController', 'getOccupancyData'])->name('occupancy.getData');
 
     // Notifications
-    Route::get('test-push-notification', 'ResortAllNotificationController@testPushNotification')->name('resort.testPushNotification');
+    Route::post('test-push-notification', 'ResortAllNotificationController@testPushNotification')->name('resort.testPushNotification');
     Route::post('workforce-planning/requestmanning', 'ResortAllNotificationController@ManningNotification')->name('resort.manning.notification');
     Route::post('workforce-planning/reminder/request-manning', 'ResortAllNotificationController@ReminderRequestManning')->name('resort.reminder.manning.notification');
     Route::post('workforce-planning/send-to-finance', 'ResortAllNotificationController@SendToFinance')->name('resort.SendToFinance.manning.notification');
@@ -2266,6 +2266,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
     Route::post('/people/compliance/dismiss/{id}','People\Compliances\ComplianceController@DismissCompliance')->name('people.compliances.dismiss');
     Route::post('/people/compliance/restore/{id}','People\Compliances\ComplianceController@RestoreCompliance')->name('people.compliances.restore');
     Route::get('/people/compliance/counts','People\Compliances\ComplianceController@counts')->name('people.compliance.counts');
+    Route::get('/people/compliance/reminders/{id}','People\Compliances\ComplianceController@reminders')->name('people.compliance.reminders');
     Route::get('/people/compliance/download','People\Compliances\ComplianceController@download')->name('people.compliance.download');
 
     Route::get('/people/Calendar', 'People\Compliances\ComplianceController@Calendar')->name('people.compliance.Calendar');

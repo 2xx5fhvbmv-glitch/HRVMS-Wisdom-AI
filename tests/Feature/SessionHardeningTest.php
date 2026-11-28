@@ -40,7 +40,7 @@ class SessionHardeningTest extends TestCase
     {
         $admin = Admin::where('type', 'super')->firstOrFail();
         $resortKey = app('auth')->guard('resort-admin')->getName(); // where AdminToResort's login lives in the shared session
-        $this->actingAs($admin, 'admin')->withSession([$resortKey => $this->master()->id])->get(route('admin.logout'));
+        $this->actingAs($admin, 'admin')->withSession([$resortKey => $this->master()->id])->get(route('admin.logout'), ['Sec-Fetch-Site' => 'same-origin']);
         $this->assertGuest('admin');
         $this->assertFalse(session()->has($resortKey));
     }

@@ -847,6 +847,35 @@ return [
             ],
         ],
 
+        'employee_risk_signals' => [
+            'module'      => 'Grievance and Disciplinary',
+            'tiers'       => ['full'],
+            'description' => 'Computed: one row per active employee with WARNING SIGNS for "who could resign / who is at risk / who needs a conversation" questions — these are signals, NOT a prediction; never say someone will resign. Rank by risk_signal_count (desc) and quote `signals` as the reasons. Window: last 90 days for attendance, lateness and sick leave; 12 months for disciplinary cases and grievances. A signal is on at: absent_days >= 3; late_arrivals >= 5; sick_leave_count >= 3 or min_days_between_sick_leaves <= 14; sick_days_next_to_day_off >= 2; appraisal_behind or on_pip; disciplinary_cases_12m >= 1. open_grievance_raised (grievances the employee RAISED that are still open, confidential ones excluded) is informational only — "may want a conversation" — and NEVER raises risk_signal_count. resignation_pending = they have already submitted a resignation (show it separately, it is not a warning sign). Sick-leave fields are health data: share only what the question needs.',
+            'basis'       => 'Roster vs punches (payroll no-show rule), T&A late rule (shift start + 10 min), approved leave, latest appraisal cycle, active PIPs, disciplinary cases, grievances, pending resignations.',
+            'source'      => [\App\Services\Wisdom\ComputedDatasets::class, 'employeeRiskSignals'],
+            'scope'       => ['department' => 'computed'],
+            'fields' => [
+                'employee_id'                  => ['type' => 'string', 'label' => 'Employee ID'],
+                'name'                         => ['type' => 'string', 'sensitivity' => 'personal'],
+                'department'                   => ['type' => 'string'],
+                'position'                     => ['type' => 'string'],
+                'absent_days'                  => ['type' => 'number', 'label' => 'Rostered workdays (last 90 days, to yesterday) with no punch, no approved leave, not a day off'],
+                'late_arrivals'                => ['type' => 'number', 'label' => 'Punch-ins more than 10 minutes after shift start (last 90 days)'],
+                'sick_leave_count'             => ['type' => 'number', 'sensitivity' => 'private', 'label' => 'Approved sick leaves starting in the last 90 days'],
+                'sick_leave_days'              => ['type' => 'number', 'sensitivity' => 'private'],
+                'min_days_between_sick_leaves' => ['type' => 'number', 'sensitivity' => 'private', 'label' => 'Days from the end of one sick leave to the start of the next (closest pair); empty with fewer than 2'],
+                'sick_days_next_to_day_off'    => ['type' => 'number', 'sensitivity' => 'private', 'label' => 'Sick leaves starting the day after or ending the day before a rostered day off'],
+                'latest_appraisal_status'      => ['type' => 'string', 'values' => ['waiting for self-review', 'waiting for manager review', 'completed']],
+                'appraisal_behind'             => ['type' => 'string', 'values' => ['yes', 'no'], 'label' => 'Latest cycle has ended and a review is still pending'],
+                'on_pip'                       => ['type' => 'string', 'values' => ['yes', 'no']],
+                'disciplinary_cases_12m'       => ['type' => 'number', 'label' => 'Disciplinary cases ABOUT the employee in the last 12 months (rejected cases excluded)'],
+                'open_grievance_raised'        => ['type' => 'number', 'label' => 'Open grievances the employee raised (12 months, confidential excluded) — informational, never a risk'],
+                'resignation_pending'          => ['type' => 'string', 'values' => ['yes', 'no']],
+                'risk_signal_count'            => ['type' => 'number', 'label' => 'How many warning signs are on (0-6); rank by this'],
+                'signals'                      => ['type' => 'string', 'sensitivity' => 'private', 'label' => 'The warning signs that are on, in plain words'],
+            ],
+        ],
+
         // ── Survey ────────────────────────────────────────────────────────────────────────────────────────────
         'survey_participation' => [
             'module'      => 'Survey',

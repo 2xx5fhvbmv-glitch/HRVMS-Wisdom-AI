@@ -870,7 +870,7 @@ class EmployeeController extends Controller
                         'Workforce Planning (Minimum Wage)'
                     )));
 
-                    Compliance::firstOrCreate([
+                    $compliance = Compliance::firstOrCreate([
                         'resort_id' => $this->resort->resort_id,
                         'employee_id' => $employee->id,
                         'module_name' => 'Workforce Planning',
@@ -879,6 +879,7 @@ class EmployeeController extends Controller
                         'reported_on' => Carbon::now(),
                         'status' => 'Breached'
                     ]);
+                    Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                 }
 
                $ManningandbudgetingConfigfiles = ManningandbudgetingConfigfiles::where('resort_id', $this->resort->resort_id)->first();
@@ -926,6 +927,7 @@ class EmployeeController extends Controller
                                         'reported_on' => Carbon::now(),
                                         'status' => 'Breached'
                                 ]);
+                                Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                             }
                     }
                     // Expat-Local Ratio compliance End
@@ -954,6 +956,7 @@ class EmployeeController extends Controller
                                     'reported_on' => Carbon::now(),
                                     'status' => 'Breached'
                             ]);
+                            Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                         }
                     }
 
@@ -961,7 +964,7 @@ class EmployeeController extends Controller
                     $probationMonths = (int) $startDate->diffInMonths($employee->probation_end_date, true);
                     // Check if probation period is more than 3 months
                     if ($probationMonths > 3 && $employee->employment_type =='Probationary') {
-                        Compliance::create([
+                        $probationCompliance = Compliance::create([
                             'resort_id' => $this->resort->resort_id,
                             'employee_id' => $employee->id,
                             'module_name' => 'Probation',
@@ -975,11 +978,12 @@ class EmployeeController extends Controller
                             $this->resort->resort_id,
                             10,
                             'Extended Probation Period',
-                            "Probation period for " . $probation->resortAdmin->full_name . "(" . $probation->position->position_title . ") is set to " . $probationMonths . " months. Reduce to comply with the 3-month maximum",
+                            "Probation period for " . $employee->resortAdmin->full_name . "(" . $employee->position->position_title . ") is set to " . $probationMonths . " months. Reduce to comply with the 3-month maximum",
                             0,
                             $notify_person->id,
                             'Probation'
                         )));
+                        Compliance::logReminder($probationCompliance->id, $probationCompliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
 
                     }
 

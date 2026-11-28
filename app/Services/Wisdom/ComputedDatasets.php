@@ -58,10 +58,11 @@ class ComputedDatasets
         return DB::table('employees as e')
             ->leftJoin('resort_admins as ra', fn ($j) => $j->on('ra.id', '=', 'e.Admin_Parent_id')->where('ra.resort_id', '=', $resortId))
             ->leftJoin('resort_departments as d', fn ($j) => $j->on('d.id', '=', 'e.Dept_id')->where('d.resort_id', '=', $resortId))
+            ->leftJoin('resort_positions as p', fn ($j) => $j->on('p.id', '=', 'e.Position_id')->where('p.resort_id', '=', $resortId))
             ->where('e.resort_id', $resortId)->whereNull('e.deleted_at')->where('e.status', 'Active')
             ->when($expatsOnly, fn ($q) => $q->where(fn ($w) => $w->whereNull('e.nationality')->orWhere('e.nationality', '!=', 'Maldivian')))
             ->when($deptIds !== null, fn ($q) => $q->whereIn('e.Dept_id', array_map('intval', $deptIds) ?: [0]))
-            ->get(['e.id', 'e.Emp_id', 'e.nationality', 'd.name as department',
+            ->get(['e.id', 'e.Emp_id', 'e.nationality', 'd.name as department', 'p.position_title as position',
                 DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")])
             ->keyBy('id');
     }
@@ -310,5 +311,133 @@ class ComputedDatasets
                 'joining_date' => $e->joining_date > '1971-01-01' ? $e->joining_date : null, 'arrival_date' => $itin[$e->id]->arrival_date ?? null]
                 + $items + ['all_ready' => in_array('no', $items, true) ? 'no' : 'yes'];
         })->values()->all();
+    }
+
+    // employee_risk_signals: when a signal counts as "on". Warning signs for a conversation, not a prediction.
+    private const RISK_WINDOW_DAYS       = 90;  // attendance, lateness and sick leave look back this far
+    private const RISK_CASE_MONTHS       = 12;  // disciplinary cases and grievances look back this far
+    private const RISK_LATE_GRACE_MIN    = 10;  // late = punch-in after shift start + this (the T&A screens' rule)
+    private const RISK_ABSENT_DAYS       = 3;   // unexplained absences
+    private const RISK_LATE_ARRIVALS     = 5;
+    private const RISK_SICK_LEAVES       = 3;   // separate sick leaves …
+    private const RISK_SICK_GAP_DAYS     = 14;  // … or two sick leaves this close together
+    private const RISK_SICK_NEXT_DAY_OFF = 2;   // sick leaves touching a rostered day off
+    private const RISK_DISCIPLINARY      = 1;
+
+    /**
+     * One row per active employee with attendance, sick-leave, performance and disciplinary warning signs.
+     * absent_days: rostered workdays up to yesterday with no punch (Common::payrollDayMarks no_shows, the payroll
+     * rule), not on a day off and not covered by approved leave. late_arrivals: punch-in later than the shift's start
+     * + grace (the T&A employee list's LateCount rule). Sick leave = approved leave of a category named "sick".
+     * A grievance the employee raised is informational only and never counts towards risk_signal_count;
+     * confidential / anonymous grievances are not counted at all (as in grievance_cases).
+     */
+    public static function employeeRiskSignals(int $resortId, ?array $deptIds): array
+    {
+        $people = self::people($resortId, $deptIds);
+        $ids = $people->keys()->all() ?: [0];
+        $today = \Carbon\Carbon::today();
+        $from = $today->copy()->subDays(self::RISK_WINDOW_DAYS)->toDateString();
+        $yesterday = $today->copy()->subDay()->toDateString();
+        $caseFrom = $today->copy()->subMonths(self::RISK_CASE_MONTHS)->toDateString();
+        $ymd = fn ($d) => \Carbon\Carbon::parse($d)->toDateString();
+
+        // Punches and roster (one query each for the whole resort).
+        $punches = DB::table('parent_attendaces')->where('resort_id', $resortId)->whereIn('Emp_id', $ids)
+            ->whereBetween('date', [$from, $yesterday])->get(['Emp_id', 'date', 'Status'])->groupBy('Emp_id');
+        $roster = Common::payrollRosterContext($resortId, $ids, $today->copy()->subDays(self::RISK_WINDOW_DAYS + 1), $today->copy()->addDay(), []);
+        $late = DB::table('parent_attendaces as pa')
+            ->join('shift_settings as ss', fn ($j) => $j->on('ss.id', '=', 'pa.Shift_id')->where('ss.resort_id', '=', $resortId))
+            ->where('pa.resort_id', $resortId)->whereIn('pa.Emp_id', $ids)->whereBetween('pa.date', [$from, $yesterday])
+            ->whereIn('pa.Status', ['Present', 'HalfDay', 'On-Time', 'Late', 'ShortLeave', 'HalfDayLeave'])
+            ->whereRaw("TRIM(IFNULL(pa.CheckingTime,'')) NOT IN ('', '00:00', '00:00:00')")
+            ->whereRaw('pa.CheckingTime > ADDTIME(ss.StartTime, ?)', [sprintf('00:%02d:00', self::RISK_LATE_GRACE_MIN)])
+            ->groupBy('pa.Emp_id')->selectRaw('pa.Emp_id, COUNT(DISTINCT pa.date) as n')->pluck('n', 'Emp_id');
+
+        // Approved leave touching the window (all types excuse an absence; sick ones are counted).
+        $leaves = DB::table('employees_leaves as l')
+            ->leftJoin('leave_categories as c', fn ($j) => $j->on('c.id', '=', 'l.leave_category_id')->where('c.resort_id', '=', $resortId))
+            ->where('l.resort_id', $resortId)->whereIn('l.emp_id', $ids)->where('l.status', 'Approved')
+            ->where('l.from_date', '<=', $today->toDateString())->where('l.to_date', '>=', $from)
+            ->orderBy('l.from_date')->get(['l.emp_id', 'l.from_date', 'l.to_date', 'l.total_days', 'c.leave_type'])->groupBy('emp_id');
+
+        // Latest appraisal cycle per employee (performa_child_cycles has no resort column: reached through its cycle).
+        $appraisal = DB::table('performa_child_cycles as pc')
+            ->join('performance_cycles as pcy', fn ($j) => $j->on('pcy.id', '=', 'pc.Parent_cycle_id')->where('pcy.resort_id', '=', $resortId))
+            ->whereIn('pc.Emp_main_id', $ids)->orderBy('pcy.Start_Date')->orderBy('pc.id')
+            ->get(['pc.Emp_main_id', 'pc.self_review_status', 'pc.manager_review_status', 'pcy.End_Date'])->keyBy('Emp_main_id');
+        $pip = DB::table('employee_pip_plans')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->where('status', 'active')->pluck('employee_id')->flip();
+        $disc = DB::table('disciplinary_submits')->where('resort_id', $resortId)->whereIn('Employee_id', $ids)->where('created_at', '>=', $caseFrom)
+            ->where('status', '!=', 'rejected') // a dismissed case is not a warning sign
+            ->groupBy('Employee_id')->selectRaw('Employee_id, COUNT(*) as n')->pluck('n', 'Employee_id');
+        $griev = DB::table('grivance_submission_models')->where('resort_id', $resortId)->whereNull('deleted_at')->whereIn('Employee_id', $ids)
+            ->where('created_at', '>=', $caseFrom)
+            ->where(fn ($w) => $w->whereNull('Grivance_Submission_Type')->orWhereNotIn('Grivance_Submission_Type', ['Yes', 'No']))
+            ->whereRaw("LOWER(COALESCE(status,'')) NOT IN ('resolved','closed','rejected')")
+            ->groupBy('Employee_id')->selectRaw('Employee_id, COUNT(*) as n')->pluck('n', 'Employee_id');
+        $resigning = DB::table('employee_resignation')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->where('status', 'Pending')->pluck('employee_id')->flip();
+
+        $rows = [];
+        foreach ($people as $id => $p) {
+            $empLeaves = $leaves[$id] ?? collect();
+            $onLeave = [];
+            foreach ($empLeaves as $l) {
+                for ($d = \Carbon\Carbon::parse($l->from_date); $d->lte(\Carbon\Carbon::parse($l->to_date)); $d->addDay()) {
+                    $onLeave[$d->toDateString()] = true;
+                }
+            }
+            $leaveRoster = collect($roster['roster'][$id] ?? [])->whereIn('Status', ['FullDayLeave', 'HalfDayLeave', 'Sick'])->pluck('date')->map($ymd)->flip();
+            $marks = Common::payrollDayMarks(($punches[$id] ?? collect())->all(), $roster, $id);
+            $absent = $marks['no_shows']->pluck('date')->filter(fn ($d) => $d >= $from && !isset($onLeave[$d]) && !isset($leaveRoster[$d]))->count();
+            $dayOff = $marks['day_off_dates']->flip();
+
+            $sick = $empLeaves->filter(fn ($l) => stripos((string) $l->leave_type, 'sick') !== false && $ymd($l->from_date) >= $from)->values();
+            $gaps = [];
+            for ($i = 1; $i < $sick->count(); $i++) {
+                $gaps[] = (int) \Carbon\Carbon::parse($sick[$i - 1]->to_date)->diffInDays(\Carbon\Carbon::parse($sick[$i]->from_date), false);
+            }
+            $minGap = $gaps ? min($gaps) : null;
+            $nextToOff = $sick->filter(fn ($l) => isset($dayOff[\Carbon\Carbon::parse($l->from_date)->subDay()->toDateString()])
+                || isset($dayOff[\Carbon\Carbon::parse($l->to_date)->addDay()->toDateString()]))->count();
+
+            $a = $appraisal[$id] ?? null;
+            $stage = !$a ? null : ($a->self_review_status !== 'completed' ? 'waiting for self-review'
+                : (!in_array($a->manager_review_status, ['completed', 'not_applicable'], true) ? 'waiting for manager review' : 'completed'));
+            $behind = $a && $stage !== 'completed' && $a->End_Date && $ymd($a->End_Date) < $today->toDateString();
+
+            $lateN = (int) ($late[$id] ?? 0);
+            $discN = (int) ($disc[$id] ?? 0);
+            $signals = array_filter([
+                $absent >= self::RISK_ABSENT_DAYS ? "{$absent} unexplained absences" : null,
+                $lateN >= self::RISK_LATE_ARRIVALS ? "{$lateN} late arrivals" : null,
+                $sick->count() >= self::RISK_SICK_LEAVES || ($minGap !== null && $minGap <= self::RISK_SICK_GAP_DAYS)
+                    ? $sick->count() . ' sick leaves' . ($minGap !== null ? " ({$minGap} days apart at the closest)" : '') : null,
+                $nextToOff >= self::RISK_SICK_NEXT_DAY_OFF ? "{$nextToOff} sick leaves next to a day off" : null,
+                implode(' and ', array_filter([$behind ? 'appraisal overdue' : null, isset($pip[$id]) ? 'on a PIP' : null])) ?: null,
+                $discN >= self::RISK_DISCIPLINARY ? "{$discN} disciplinary case(s) in 12 months" : null,
+            ]);
+
+            $rows[] = [
+                'employee_id'                  => $p->Emp_id,
+                'name'                         => $p->name,
+                'department'                   => $p->department,
+                'position'                     => $p->position,
+                'absent_days'                  => $absent,
+                'late_arrivals'                => $lateN,
+                'sick_leave_count'             => $sick->count(),
+                'sick_leave_days'              => (float) $sick->sum('total_days'),
+                'min_days_between_sick_leaves' => $minGap,
+                'sick_days_next_to_day_off'    => $nextToOff,
+                'latest_appraisal_status'      => $stage,
+                'appraisal_behind'             => $behind ? 'yes' : 'no',
+                'on_pip'                       => isset($pip[$id]) ? 'yes' : 'no',
+                'disciplinary_cases_12m'       => $discN,
+                'open_grievance_raised'        => (int) ($griev[$id] ?? 0),
+                'resignation_pending'          => isset($resigning[$id]) ? 'yes' : 'no',
+                'risk_signal_count'            => count($signals),
+                'signals'                      => implode('; ', $signals),
+            ];
+        }
+        return $rows;
     }
 }
