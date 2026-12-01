@@ -43,7 +43,7 @@ class InventoryController extends Controller
     public function index(Request $request)
     {
 
-        if(Common::checkRouteWisePermission('resort.accommodation.Inventory',config('settings.resort_permissions.view')) == false){
+        if(Common::checkRouteWisePermission('resort.accommodation.inventory',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized access');
         }
 
@@ -94,7 +94,7 @@ class InventoryController extends Controller
                             $InventoryModule = $InventoryModule1->orderBy('inventory_modules.id', 'DESC')
                                 ->get($selectFields);
             $edit_class = '';
-            if(Common::checkRouteWisePermission('resort.accommodation.Inventory',config('settings.resort_permissions.edit')) == false){
+            if(Common::checkRouteWisePermission('resort.accommodation.inventory',config('settings.resort_permissions.edit')) == false){
                 $edit_class = 'd-none';
             }
             return datatables()->of($InventoryModule)

@@ -29,7 +29,7 @@
         </div>
 
         <div class="card">
-            <div class="mb-4 @if(Common::checkRouteWisePermission('resort.accommodation.Inventory',config('settings.resort_permissions.create')) == false)d-none @endif">
+            <div class="mb-4 @if(Common::checkRouteWisePermission('resort.accommodation.inventory',config('settings.resort_permissions.create')) == false)d-none @endif">
                     <form id="InventoryForm" data-parsley-validate>
     @csrf
                         <div class="AddInventoryItem">

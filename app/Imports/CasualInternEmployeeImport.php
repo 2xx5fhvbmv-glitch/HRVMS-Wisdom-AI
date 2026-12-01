@@ -111,6 +111,10 @@ class CasualInternEmployeeImport implements ToModel, WithHeadingRow
             $this->addError($excelRowNumber, $row, "Department '{$departmentName}' does not match an existing department.");
             return null;
         }
+        if (!Common::canAssignToHrDepartment($department->id)) { // HR department: HR head / master admin only
+            $this->addError($excelRowNumber, $row, 'Only the HR head or the master admin can place someone in the HR department.');
+            return null;
+        }
 
         // employee_category on resort_positions is 'Casual'/'Intern' (matches
         // ManningResponseController's enum); this importer's own EmploymentType

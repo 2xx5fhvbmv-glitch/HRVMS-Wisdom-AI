@@ -2883,6 +2883,32 @@ class Common
         //     });
     }
 
+    /**
+     * Audit W2-2: where a new hire sits. Only a vacancy that finished its approval chain (same rule as the Add
+     * Employee picker: the final approver's row is ForwardedToNext), and the rank and department come from the
+     * vacancy's position in this resort — never from the vacancy's own rank/department fields or the form.
+     * Returns ['vacancy', 'position', 'dept_id', 'rank'] or null.
+     */
+    public static function approvedVacancyPlacement($resortId, $vacancyId): ?array
+    {
+        $vacancy = DB::table('vacancies')->where('id', $vacancyId)->where('Resort_id', $resortId)->first();
+        if (!$vacancy) {
+            return null;
+        }
+        $approved = DB::table('t_anotification_parents as tap')
+            ->join('t_anotification_children as tac', 'tac.Parent_ta_id', '=', 'tap.id')
+            ->where('tap.V_id', $vacancy->id)
+            ->where('tap.Resort_id', $resortId)
+            ->where('tac.Approved_By', self::TaFinalApproval($resortId))
+            ->where('tac.status', 'ForwardedToNext')
+            ->exists();
+        $position = $approved ? ResortPosition::where('id', $vacancy->position)->where('resort_id', $resortId)->first() : null;
+        if (!$position || !$position->dept_id) {
+            return null;
+        }
+        return ['vacancy' => $vacancy, 'position' => $position, 'dept_id' => (int) $position->dept_id, 'rank' => $position->Rank];
+    }
+
     public static function TaFinalApproval($resort_id)
     {
         // Unconfigured resorts (no job_advertisements row, or FinalApproval
@@ -5051,6 +5077,25 @@ class Common
         return $rank === 3
             || (in_array($rank, [1, 2], true) && self::isHRDepartment($employee->Dept_id ?? null))
             || self::holdsDesignatedHrPosition($employee);
+    }
+
+    /**
+     * Moving or placing someone in the HR department grants them HR rights, so only the master admin or the HR head
+     * (HOD/EXCOM of an HR department) may do it — the same people who may make a department the HR department
+     * (W2-3, ResortDepartment). True for any other department, and for system changes with no portal user.
+     */
+    public static function canAssignToHrDepartment($deptId): bool
+    {
+        return !self::isHRDepartment($deptId) || self::mayGrantHrRights();
+    }
+
+    /** Master admin, HR head (HOD/EXCOM of an HR department), or no portal user (CLI, queue, super-admin console). */
+    public static function mayGrantHrRights(): bool
+    {
+        $user = \Auth::guard('resort-admin')->user();
+        if (!$user || ($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)) return true;
+        $emp = $user->GetEmployee ?? null;
+        return $emp && in_array((int) $emp->rank, [1, 2], true) && self::isHRDepartment($emp->Dept_id ?? null);
     }
 
     /** Employee's position is the resort's designated HR position (Admin → Resort → HR access position). */
@@ -10691,7 +10736,15 @@ class Common
             }
 
             $originalName = $file->getClientOriginalName();
+            // Audit N1: the stored extension decides how the file is served (html/svg/js would run script on the
+            // local disk), so only document/media types are kept; otherwise take the type from the content.
             $extension = strtolower($file->getClientOriginalExtension());
+            if (!in_array($extension, self::UPLOAD_EXTENSIONS, true)) {
+                $extension = strtolower((string) $file->guessExtension());
+                if (!in_array($extension, self::UPLOAD_EXTENSIONS, true)) {
+                    return ['status' => false, 'msg' => 'This file type is not allowed.'];
+                }
+            }
             $fileSizeMB = round($file->getSize() / 1024, 2);
 
             // Images used to be force-converted to PDF here via dompdf
@@ -13067,7 +13120,7 @@ class Common
     /** Validation rule for a person's name: letters (any language), spaces, dots and hyphens — no digits, quotes or <>. */
     /** File types any employee may upload as a document/attachment: no HTML, SVG, scripts or executables. */
     public const UPLOAD_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'odt', 'ods',
-        'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'mp4', 'mov', 'mp3', 'm4a', 'zip'];
+        'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'mp4', 'mov', 'avi', '3gp', 'webm', 'mp3', 'm4a', 'wav', 'aac', 'ogg', 'zip'];
 
     public const PERSON_NAME_RULE = 'regex:/^[\pL\pM][\pL\pM\s.\-]*$/u';
 

@@ -262,7 +262,10 @@ class GrievanceController extends Controller
                         null,
                         null,
                         'Grievance Submission',
-                        'A grievance submission has been sent by ' . $this->user->first_name . ' ' . $this->user->last_name . '.',
+                        // Confidential ('Yes') and anonymous ('No') cases never name the submitter.
+                        in_array($Grivance_Submission_Type, ['Yes', 'No'], true)
+                            ? 'A new ' . ($Grivance_Submission_Type === 'Yes' ? 'confidential' : 'anonymous') . ' grievance has been submitted.'
+                            : 'A grievance submission has been sent by ' . $this->user->first_name . ' ' . $this->user->last_name . '.',
                         'Employee Grievance',
                         $hrEmployeeIds,
                         $GrivanceSubmission->id,

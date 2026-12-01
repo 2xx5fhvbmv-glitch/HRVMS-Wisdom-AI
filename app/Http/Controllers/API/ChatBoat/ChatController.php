@@ -105,7 +105,9 @@ class ChatController extends Controller
                $groups = GroupChat::where('resort_id', $resort->resort_id)
                       ->join('chat_group_member', 'chat_group_member.chat_group_id', '=', 'chat_group.id')
                       ->where('chat_group_member.user_id', $resort->id)
+                      ->whereNull('chat_group_member.deleted_at') // a removed member no longer sees the group or its messages
                       ->select('chat_group.*')
+                      ->distinct()
                       ->get();
                $creators = ResortAdmin::where('resort_id', $resort->resort_id)
                       ->whereIn('id', $groups->pluck('created_by')->filter()->unique())
@@ -301,7 +303,8 @@ class ChatController extends Controller
                          'role' => 'admin',
                          'joined_at' => Carbon::now()
                     ]);
-               foreach ($request->members as $memberId) {
+               // One row per person: the creator is already the admin, and a repeated id adds no second row.
+               foreach (array_diff(array_unique(array_map('intval', $request->members)), [(int) $resort->id]) as $memberId) {
                    $members =  GroupChatMember::create([
                          'user_id' => $memberId,
                          'chat_group_id' => $group->id,

@@ -75,16 +75,27 @@
                 ch.bind('client-' + eventName, cb);
                 return this;
             },
+            // Send a whisper (group typing). Needs "client events" on in Pusher;
+            // pusher-js only allows it on private/presence channels.
+            whisper: function (eventName, data) {
+                try { ch.trigger('client-' + eventName, data); } catch (e) {}
+                return this;
+            },
             listen: function (eventName, cb) {
                 // Laravel's broadcast event name varies: it can be the FQCN
                 // ("App\\Events\\NewChatMessage"), the FQCN with a leading
                 // dot, or the short class name when broadcastAs() is set.
                 // bind_global lets us match all of them by suffix.
+                // Callers may pass Echo's '.Name' form (= broadcastAs name).
+                var wanted = String(eventName).replace(/^\./, '');
                 ch.bind_global(function (boundEvent, data) {
                     if (typeof boundEvent !== 'string') return;
                     if (boundEvent.indexOf('pusher') === 0) return;
+                    // Client events are sent by other browsers, never the server:
+                    // only listenForWhisper() may receive them.
+                    if (boundEvent.indexOf('client-') === 0) return;
                     var leaf = boundEvent.replace(/^\./, '').split('\\').pop();
-                    if (leaf === eventName) {
+                    if (leaf === wanted) {
                         console.log('[pusher-shim] event ' + boundEvent + ' on ' + logName);
                         cb(data);
                     }

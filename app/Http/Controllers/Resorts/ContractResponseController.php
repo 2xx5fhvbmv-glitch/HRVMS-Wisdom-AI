@@ -206,6 +206,8 @@ class ContractResponseController extends Controller
         $vacancy = Vacancies::join('resort_positions as t1', 't1.id', '=', 'vacancies.position')
             ->leftJoin('resort_departments as t2', 't2.id', '=', 't1.dept_id')
             ->where('vacancies.id', $applicant->Parent_v_id)
+            ->where('vacancies.Resort_id', $contract->resort_id)   // W2-2: this resort's vacancy and position only
+            ->where('t1.resort_id', $contract->resort_id)
             ->selectRaw('t1.id as position_id, t1.Rank as position_rank, t2.id as dept_id, t2.division_id, vacancies.reporting_to')
             ->first();
 

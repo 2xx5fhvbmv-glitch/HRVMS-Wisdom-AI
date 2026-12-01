@@ -1,13 +1,16 @@
 {{--
-    Wisdom AI — floating HR chatbot widget.
-    Rendered globally from the resort footer, but ONLY for users whose tier is
-    not "none" (HR full, GM moderate, HOD/EXCOM/Manager own-department, Finance payroll). The backend
-    independently enforces the same access model.
+    Colleague chat (every web portal user) + the Wisdom AI assistant panel.
+    Rendered globally from the resort footer. The chat panel, the new-message pop-up and their styles/script are
+    for everyone (founder decision, Part 3A); only the WAI panel and its script need a WAI tier ($wisdomCtx). The
+    backend independently enforces the same access model.
 --}}
 @php
     $wisdomCtx = \App\Services\Wisdom\WisdomAccess::context();
+    $chatUser = auth()->guard('resort-admin')->user();
+    $chatUserName = $chatUser ? (trim(($chatUser->first_name ?? '') . ' ' . ($chatUser->last_name ?? '')) ?: 'there') : '';
 @endphp
 
+@if($chatUser)
 @if($wisdomCtx)
 @php
     switch ($wisdomCtx['tier']) {
@@ -68,7 +71,9 @@
     $waiResortId = auth()->guard('resort-admin')->user()->resort_id ?? 0;
     $waiLeaveColours = \Illuminate\Support\Facades\Cache::remember('wai_leave_colours_' . $waiResortId, 300, fn () => \App\Models\LeaveCategory::where('resort_id', $waiResortId)->pluck('color', 'leave_type')->all());
 @endphp
+@endif
 <div id="wai-root"
+@if($wisdomCtx)
      data-wai-routes='@json($waiRoutes)'
      data-wai-leave='@json($waiLeaveColours)'
      data-chat-url="{{ route('resort.wisdom.chat') }}"
@@ -76,8 +81,9 @@
      data-clear-url="{{ route('resort.wisdom.clear') }}"
      data-tier="{{ $wisdomCtx['tier'] }}"
      data-tier-label="{{ $wisdomCtx['tier_label'] }}"
-     data-user-name="{{ $wisdomCtx['user_name'] }}"
      data-suggestions='@json($wisdomSuggestions)'
+@endif
+     data-user-name="{{ $chatUserName }}"
      data-uc-list-url="{{ route('resort.chat.list') }}"
      data-uc-new-chat-url="{{ route('resort.chat.newChat') }}"
      data-uc-group-candidates-url="{{ route('resort.chat.groupCandidates') }}"
@@ -123,6 +129,7 @@
         </div>
     </div>
 
+    @if($wisdomCtx)
     <!-- WAI panel -->
     <div id="wai-panel" class="wai-float" role="dialog" aria-label="WAI assistant">
         <div class="wai-header">
@@ -147,6 +154,7 @@
         </div>
         <div class="wai-foot">WAI is smart, not perfect yet — double-check key details. Always improving!</div>
     </div>
+    @endif
 
     <!-- Users chat panel -->
     <div id="uc-panel" class="wai-float" role="dialog" aria-label="Colleague chat">
@@ -156,7 +164,7 @@
             <div class="wai-header">
                 <div class="wai-titles">
                     <div class="wai-title">Messages</div>
-                    <div class="wai-subtitle">{{ $wisdomCtx['user_name'] }}</div>
+                    <div class="wai-subtitle">{{ $chatUserName }}</div>
                 </div>
                 <div class="wai-header-actions">
                     <button type="button" id="uc-new-group" class="wai-gbtn" title="New group"><i class="fa-solid fa-user-group"></i></button>
@@ -571,6 +579,7 @@
 }
 </style>
 
+@if($wisdomCtx)
 <script>
 (function () {
     var root = document.getElementById('wai-root');
@@ -814,6 +823,7 @@
     renderSuggestions();
 })();
 </script>
+@endif
 
 <script>
 (function () {
@@ -884,7 +894,7 @@
     var dock = document.getElementById('waiDock'); // retired launcher — guarded below, may be null
     var scrim = document.getElementById('wai-scrim');
     var msgCount = document.getElementById('msgCount'); // now the Dynamic Island's Messages badge (header.blade.php)
-    var waiPanel = document.getElementById('wai-panel');
+    var waiPanel = document.getElementById('wai-panel') || document.createElement('div'); // absent without WAI access
     var ucPanel = document.getElementById('uc-panel');
 
     var viewList = document.getElementById('uc-view-list');
@@ -1419,9 +1429,11 @@
             var bubble = '<div class="wai-bubble">';
             if (m.message) bubble += escapeHtml(m.message).replace(/\n/g, '<br>');
             if (m.attachment) {
+                // Escaped whatever the storage driver returns (audit N1).
+                var attUrl = escapeHtml(m.attachment);
                 bubble += '<div class="uc-bubble-attachment">' + (isImageAttachment(m.attachment)
-                    ? '<img src="' + m.attachment + '" onclick="window.open(this.src)">'
-                    : '<a href="' + m.attachment + '" target="_blank" rel="noopener"><i class="fa-solid fa-paperclip"></i> Attachment</a>') + '</div>';
+                    ? '<img src="' + attUrl + '" onclick="window.open(this.src)">'
+                    : '<a href="' + attUrl + '" target="_blank" rel="noopener"><i class="fa-solid fa-paperclip"></i> Attachment</a>') + '</div>';
             }
             bubble += '<div class="uc-bt">' + ucTimeLabel(m.created_at);
             if (mine && m.read_status) {

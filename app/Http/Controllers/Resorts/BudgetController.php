@@ -1467,7 +1467,7 @@ class BudgetController extends Controller
 
     public function ConsolidateBudget(Request $request)
     {
-        if(Common::checkRouteWisePermission('resort.budget.consolidatedbudget',config('settings.resort_permissions.view')) == false){
+        if(Common::checkRouteWisePermission('resort.budget.consolidatebudget',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized access');
         }
 

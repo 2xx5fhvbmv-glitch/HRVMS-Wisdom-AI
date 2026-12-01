@@ -104,6 +104,12 @@ class TransferController extends Controller
                 'errors'  => ['employee_name' => ['This employee already has a pending transfer request.']],
             ], 422);
         }
+        // Transferring someone into the HR department is for the HR head / master admin only.
+        $currentDeptId = Employee::where('id', $validated['employee_name'])->where('resort_id', $resortId)->value('Dept_id');
+        if ((int) $currentDeptId !== (int) $validated['target_dep'] && !\App\Helpers\Common::canAssignToHrDepartment($validated['target_dep'])) {
+            $msg = 'Only the HR head or the master admin can transfer someone into the HR department.';
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['target_dep' => [$msg]]], 403);
+        }
 
         // ── Item 1 — Vacant Position Validation ──────────────────────────
         // Don't allow transferring an employee into a position that is

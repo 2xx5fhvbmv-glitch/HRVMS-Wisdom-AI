@@ -196,7 +196,7 @@ class GrivanceController extends Controller
                 // applied to this column. Same rule: hidden unless this
                 // viewer's employee id is in Identity_Disclosed_To (granted
                 // via an approved identity-disclosure request).
-                $canViewIdentity = $row->Grivance_Submission_Type != "Yes"
+                $canViewIdentity = !in_array($row->Grivance_Submission_Type, ['Yes', 'No'], true) // confidential or anonymous
                     || in_array($assinged_id, $row->Identity_Disclosed_To ?? []);
 
                 if (!$canViewIdentity) {
@@ -255,6 +255,10 @@ class GrivanceController extends Controller
 
     public function GetEmployeeDetails(Request $request)
     {
+        // W1-1: grievance module users only (same tick as the grievance list).
+        if (Common::checkRouteWisePermission('GrievanceAndDisciplinery.grivance.GrivanceIndex', config('settings.resort_permissions.view')) == false) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
         $emp_id = base64_decode($request->emp);
 
 
@@ -272,18 +276,18 @@ class GrivanceController extends Controller
                 return response()->json(['error' => 'Failed to Find Employee Details'], 404);
             }
 
-            $Employee->DepartmentName = $Employee->department->name;
-            $Employee->PositionName = $Employee->position->position_title;
             $Superviser = Employee::with(['resortAdmin'])
                             ->where('id',$Employee->reporting_to)
                             ->where('resort_id', $this->resort->resort_id)
                             ->first();
-            if ($Superviser) {
-                $Superviser->Main_Name = $Superviser->resortAdmin->first_name.' '. $Superviser->resortAdmin->last_name;
-            }
+            // W1-1: only what the form fills in — never the full row (salary, passport, ...).
             $data=[
-                'Employee'=>$Employee,
-                'Superviser'=>$Superviser
+                'Employee' => [
+                    'Emp_id'         => $Employee->Emp_id,
+                    'DepartmentName' => $Employee->department->name ?? null,
+                    'PositionName'   => $Employee->position->position_title ?? null,
+                ],
+                'Superviser' => $Superviser ? ['Main_Name' => trim(($Superviser->resortAdmin->first_name ?? '') . ' ' . ($Superviser->resortAdmin->last_name ?? ''))] : null,
             ];
             return response()->json([
                     'success' => true,
@@ -464,7 +468,7 @@ class GrivanceController extends Controller
         $identityDisclosedTo = is_array($Grivance_Parent->Identity_Disclosed_To ?? null)
             ? $Grivance_Parent->Identity_Disclosed_To
             : (json_decode($Grivance_Parent->Identity_Disclosed_To ?? '[]', true) ?: []);
-        $canViewIdentity = $Grivance_Parent->Grivance_Submission_Type != "Yes" || in_array($auth_id, $identityDisclosedTo);
+        $canViewIdentity = !in_array($Grivance_Parent->Grivance_Submission_Type, ['Yes', 'No'], true) || in_array($auth_id, $identityDisclosedTo); // confidential or anonymous
 
         // No committee exists yet before the first assignment — anyone
         // with access to this page can do that initial assignment. Once
@@ -887,7 +891,7 @@ class GrivanceController extends Controller
         $identityDisclosedTo = is_array($Grivance_Parent->Identity_Disclosed_To ?? null)
             ? $Grivance_Parent->Identity_Disclosed_To
             : (json_decode($Grivance_Parent->Identity_Disclosed_To ?? '[]', true) ?: []);
-        $canViewIdentity = $Grivance_Parent->Grivance_Submission_Type != "Yes" || in_array($auth_id, $identityDisclosedTo);
+        $canViewIdentity = !in_array($Grivance_Parent->Grivance_Submission_Type, ['Yes', 'No'], true) || in_array($auth_id, $identityDisclosedTo); // confidential or anonymous
         return view('resorts.GrievanceAndDisciplinery.grivance.Investigationinfo',compact('GrivanceKeys','auth_id','canViewIdentity','rankKey','path','EveidanceFilePath','investigationFileLinks','GrivanceInvestigationModel','flag','GrivanceSubmissionHistory','ActionStore','FilePath','page_title','Grivance_Parent','GrievanceCommitteeMemberParent'));
 
     }
@@ -1073,7 +1077,7 @@ class GrivanceController extends Controller
                 $disclosedTo = is_array($row->Identity_Disclosed_To ?? null)
                     ? $row->Identity_Disclosed_To
                     : (json_decode($row->Identity_Disclosed_To ?? '[]', true) ?: []);
-                return $row->Grivance_Submission_Type != "Yes" || in_array($viewerId, $disclosedTo);
+                return !in_array($row->Grivance_Submission_Type, ['Yes', 'No'], true) || in_array($viewerId, $disclosedTo); // confidential or anonymous
             };
 
             return datatables()->of($GrivanceSubmissionModel)

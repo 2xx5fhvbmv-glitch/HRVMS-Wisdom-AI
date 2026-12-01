@@ -196,6 +196,29 @@ class VacancyController extends Controller
         return max(0, $vacantCount - $existingVacancies);
     }
 
+    /**
+     * Audit W2-2: saving a vacancy needs the Vacancies page tick (same one that shows "New Hire"), a department of
+     * this resort the user may act for (own department unless full data access) and a position of that department.
+     * Returns [refusal|null, position].
+     */
+    private function vacancyGuard(string $permission, $deptId, $positionId): array
+    {
+        if (Common::checkRouteWisePermission('resort.vacancies.FreshApplicant', config('settings.resort_permissions.' . $permission)) == false) {
+            return [response()->json(['success' => false, 'msg' => 'Unauthorized action.', 'message' => 'Unauthorized action.'], 403), null];
+        }
+        $resortId = $this->resort->resort_id;
+        $scoped = Common::getScopedDepartmentIds();
+        $deptOk = ResortDepartment::where('id', $deptId)->where('resort_id', $resortId)->exists()
+            && (!is_array($scoped) || in_array((int) $deptId, $scoped, true));
+        $position = $deptOk
+            ? ResortPosition::where('id', $positionId)->where('resort_id', $resortId)->where('dept_id', $deptId)->first()
+            : null;
+        if (!$position) {
+            return [response()->json(['success' => false, 'msg' => 'Pick a department and a position of that department.', 'message' => 'Pick a department and a position of that department.'], 422), null];
+        }
+        return [null, $position];
+    }
+
     public function store(Request $request)
     {
 
@@ -239,6 +262,10 @@ class VacancyController extends Controller
         ]);
         $resort = Auth::guard('resort-admin')->user();
         $resort_id = $resort->resort_id;
+        [$deny, $vacancyPosition] = $this->vacancyGuard('create', $validatedData['dept_id'], $validatedData['position']);
+        if ($deny) {
+            return $deny;
+        }
         $recruitment = !empty($validatedData['recruitement']) ? implode(",", $validatedData['recruitement']) : '';
             if (!empty($validatedData['new_service_provider'])) 
             {
@@ -416,7 +443,7 @@ class VacancyController extends Controller
             $vacancy->required_starting_date = !empty($request['required_starting_date']) ? Carbon::createFromFormat('d/m/Y', $request['required_starting_date'])->format('Y-m-d') : Carbon::now()->format('Y-m-d');
             $vacancy->position = $validatedData['position'];
             $vacancy->reporting_to = $validatedData['reporting_to'];
-            $vacancy->rank = $request['rank_id'];
+            $vacancy->rank = $vacancyPosition->Rank; // the position's rank, never a posted one (W2-2)
             $vacancy->division = $validatedData['division_id'];
             $vacancy->section = $validatedData['section_id'] ?? null;
             $vacancy->employee_type = $validatedData['employee_type'];
@@ -617,8 +644,6 @@ class VacancyController extends Controller
                 }
             }
 
-            DB::commit();
-
             return response()->json([
                 'success' => true,
                 'msg' => $validatedData['status'] === 'Draft' ? 'Vacancy saved as draft.'
@@ -793,6 +818,10 @@ class VacancyController extends Controller
 
         $resort = Auth::guard('resort-admin')->user();
         $resort_id = $resort->resort_id;
+        [$deny, $vacancyPosition] = $this->vacancyGuard('edit', $validatedData['dept_id'], $validatedData['position']);
+        if ($deny) {
+            return $deny;
+        }
 
         // Same not-yet-submitted scope as edit() above — Inactive resumes
         // through this exact route too, not just Draft.
@@ -930,7 +959,7 @@ class VacancyController extends Controller
         $vacancy->required_starting_date = !empty($request['required_starting_date']) ? Carbon::createFromFormat('d/m/Y', $request['required_starting_date'])->format('Y-m-d') : $vacancy->required_starting_date;
         $vacancy->position = $validatedData['position'];
         $vacancy->reporting_to = $validatedData['reporting_to'];
-        $vacancy->rank = $request['rank_id'];
+        $vacancy->rank = $vacancyPosition->Rank; // the position's rank, never a posted one (W2-2)
         $vacancy->division = $validatedData['division_id'];
         $vacancy->section = $validatedData['section_id'] ?? null;
         $vacancy->employee_type = $validatedData['employee_type'];

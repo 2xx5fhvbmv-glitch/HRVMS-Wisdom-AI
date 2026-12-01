@@ -24,6 +24,10 @@ class OpenRouterClient
     /** Seconds kept back for the final no-tools answer. */
     const ANSWER_RESERVE = 25;
 
+    /** Tool calls run per model round (the rest get an error result) and the largest tool result sent back, in bytes. */
+    const MAX_CALLS_PER_ROUND = 6;
+    const MAX_RESULT_BYTES = 60000;
+
     /** Provider usage summed over the last chat() call's rounds (read by WisdomChatController for wisdom_usage). */
     public array $usage = [];
 
@@ -71,6 +75,8 @@ class OpenRouterClient
             : $static . "\n\n" . $context]], $history);
 
         $tools = WisdomTools::definitions($ctx);
+        // Audit N7: only the tools offered to this tier may run — a hidden tool named by the model is refused.
+        $offered = array_flip(array_map(fn ($t) => $t['function']['name'], $tools));
 
         // Reply budget. Kept small so the request fits a low/free OpenRouter
         // balance on the first try (the free-tier per-request budget observed
@@ -155,7 +161,8 @@ class OpenRouterClient
             }
 
             if (!$resp->successful()) {
-                Log::error('Wisdom AI non-200', ['status' => $resp->status(), 'body' => $resp->body()]);
+                // Status + provider error code only; the body can echo prompt/employee data (audit Part 6).
+                Log::error('Wisdom AI non-200', ['status' => $resp->status(), 'code' => mb_substr((string) $resp->json('error.code'), 0, 40)]);
                 $err = $resp->status() === 402
                     ? 'The Wisdom AI assistant is out of OpenRouter credits. Please top up at openrouter.ai/settings/credits, or set OPENROUTER_MODEL to a free model.'
                     : 'The AI service returned an error. Please try again.';
@@ -185,7 +192,7 @@ class OpenRouterClient
                     $result = WisdomTools::execute($inline['name'], $inline['args'], $ctx);
                     $messages[] = [
                         'role'    => 'user',
-                        'content' => 'Result of ' . $inline['name'] . ': ' . json_encode($result)
+                        'content' => 'Result of ' . $inline['name'] . ': ' . mb_strcut((string) json_encode($result), 0, self::MAX_RESULT_BYTES)
                             . ". Now answer my previous question in plain natural language using this data. Do NOT output any JSON or function-call syntax.",
                     ];
                     continue;
@@ -222,13 +229,17 @@ class OpenRouterClient
             // Echo the assistant tool-call message back, then append each result.
             $this->usage['tool_calls'] += count($toolCalls);
             $messages[] = $message;
-            foreach ($toolCalls as $call) {
+            foreach ($toolCalls as $i => $call) {
                 $fnName = $call['function']['name'] ?? '';
                 $args   = json_decode($call['function']['arguments'] ?? '{}', true) ?: [];
 
                 // Loop guard: the same call again can't give a different answer — don't run it, steer the model on.
                 $sig = $fnName . json_encode($args);
-                if (isset($seen[$sig])) {
+                if (!isset($offered[$fnName])) {
+                    $result = ['error' => 'Tool "' . $fnName . '" is not available. Use one of the tools you were given.'];
+                } elseif ($i >= self::MAX_CALLS_PER_ROUND) {
+                    $result = ['error' => 'Too many lookups in one step — call at most ' . self::MAX_CALLS_PER_ROUND . ' tools at a time.'];
+                } elseif (isset($seen[$sig])) {
                     $result = ['error' => 'You already called ' . $fnName . ' with these arguments — use that result, or call a different tool / dataset that fits the question.'];
                 } else {
                     $seen[$sig] = true;
@@ -240,11 +251,15 @@ class OpenRouterClient
                     $this->peoplePick = true;
                 }
 
+                $json = json_encode($result);
+                if (strlen((string) $json) > self::MAX_RESULT_BYTES) {
+                    $json = json_encode(['error' => 'The result was too large to send. Narrow it: add filters, fewer fields, a limit, or aggregate.']);
+                }
                 $messages[] = [
                     'role'         => 'tool',
                     'tool_call_id' => $call['id'] ?? '',
                     'name'         => $fnName,
-                    'content'      => json_encode($result),
+                    'content'      => $json,
                 ];
             }
         }

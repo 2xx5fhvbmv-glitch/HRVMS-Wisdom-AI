@@ -717,13 +717,13 @@ class PerformanceMeetingController extends Controller
 
         $employees = $employees->distinct()
                                     ->get()
-                                    ->map(function ($e) {
-                                        $e->Emp_id = base64_encode($e->id);
-                                        $e->positionName = optional($e->position)->position_title;
-                                        $e->profileImg = Common::getResortUserPicture(optional($e->resortAdmin)->id);
-                                        $e->EmployeeName = optional($e->resortAdmin)->first_name . ' ' . optional($e->resortAdmin)->last_name;
-                                        return $e;
-                                    });
+                                    // W1-1: only the four fields the pickers use — never the full row (salary, passport, ...).
+                                    ->map(fn ($e) => [
+                                        'Emp_id'       => base64_encode($e->id),
+                                        'positionName' => optional($e->position)->position_title,
+                                        'profileImg'   => Common::getResortUserPicture(optional($e->resortAdmin)->id),
+                                        'EmployeeName' => optional($e->resortAdmin)->first_name . ' ' . optional($e->resortAdmin)->last_name,
+                                    ]);
             return response()->json([
                 'success' => true,
                 'data' => $employees->values()->all(),

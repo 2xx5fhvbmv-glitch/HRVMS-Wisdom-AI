@@ -495,10 +495,12 @@
                                                             <span class="wai-island-ol">Messages</span>
                                                             <span class="wai-island-badge" id="msgCount"></span>
                                                         </button>
+                                                        @if(\App\Services\Wisdom\WisdomAccess::hasAccess()) {{-- WAI: HR EXCOM/HOD only; Messages is for everyone --}}
                                                         <button type="button" class="wai-island-opt" data-wai-open="waibot">
                                                             <svg class="wai-island-ai" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.8 5.3L19 9l-5.2 1.7L12 16l-1.8-5.3L5 9l5.2-1.7z"/></svg>
                                                             <span class="wai-island-ol">Ask WAI</span>
                                                         </button>
+                                                        @endif
                                                     </div>
                                                 </div>
                                             </div>

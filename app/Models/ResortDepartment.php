@@ -32,7 +32,25 @@ class ResortDepartment extends Model
             if(Auth::guard('resort-admin')->check()) {
                 $model->modified_by = Auth::guard('resort-admin')->user()->id;
             }
+
+            // Audit W2-3: being the "HR department" (name / short name / code is an HR alias) is what grants HR
+            // rights, so only the master admin or the HR head (HOD/EXCOM of an HR department) may add or remove it.
+            $was = $model->exists && self::isHrAlias($model->getOriginal('name'), $model->getOriginal('short_name'), $model->getOriginal('code'));
+            if ($was !== self::isHrAlias($model->name, $model->short_name, $model->code) && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can make a department the HR department or change it.');
+            }
         });
+    }
+
+    /** Same aliases as Common::isHRDepartment(). */
+    public static function isHrAlias(...$values): bool
+    {
+        foreach ($values as $v) {
+            if (in_array(strtolower(trim((string) $v)), ['hr', 'human resources', 'human resource'], true)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public function getCreatedAtAttribute($value): ?string {

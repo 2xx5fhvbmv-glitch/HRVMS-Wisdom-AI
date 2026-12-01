@@ -298,6 +298,16 @@ class ResortLoginController extends Controller
         $path_profile_image = config('settings.ResortProfile_folder');
         $path_signature_image = config('settings.Resortsignature_folder');
        
+            // W1-4: names are shown across the app (notifications, chat, PDFs) — letters, spaces, dots and hyphens only.
+            $nameCheck = \Validator::make($request->all(), [
+                'first_name'  => ['required', 'string', 'max:255', Common::PERSON_NAME_RULE],
+                'middle_name' => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
+                'last_name'   => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
+            ]);
+            if ($nameCheck->fails()) {
+                return response()->json(['success' => false, 'msg' => $nameCheck->errors()->first()], 422);
+            }
+
             $resortAdmin = Auth::guard('resort-admin')->user();
             $resortAdmin->first_name = $request->first_name;
             $resortAdmin->middle_name = $request->middle_name;

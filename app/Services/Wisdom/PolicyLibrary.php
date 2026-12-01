@@ -6,6 +6,8 @@ use App\Helpers\Common;
 use App\Helpers\StorageHelper;
 use App\Jobs\SyncCompanyPolicies;
 use App\Models\ChildFileManagement;
+use App\Models\FilemangementSystem;
+use App\Models\ResortAdmin;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -55,12 +57,49 @@ class PolicyLibrary
         }
     }
 
+    /**
+     * Called on folder rename / move / delete: a folder renamed to or from a policy name, or moved into or out of a
+     * policy folder, changes what is indexed (W2-7). RenameFile writes `Folder_name`, other paths `Folder_Name`.
+     */
+    public static function folderChanged(FilemangementSystem $folder): void
+    {
+        try {
+            $names = [];
+            foreach (['Folder_Name', 'Folder_name'] as $k) {
+                $names[] = $folder->getOriginal($k);
+                $names[] = $folder->getAttributes()[$k] ?? null;
+            }
+            $names = array_map(fn ($n) => strtolower(trim((string) $n)), $names);
+            $parents = array_filter([(int) $folder->UnderON, (int) $folder->getOriginal('UnderON')]);
+            if (array_intersect($names, self::FOLDER_NAMES) || array_intersect($parents, self::folderIds((int) $folder->resort_id))) {
+                SyncCompanyPolicies::dispatch((int) $folder->resort_id)->afterCommit();
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Company policy sync not queued: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * W2-5: only files uploaded by the group File Management treats as privileged (HR, master admin) are policies.
+     * File_Upload_By is a resort_admins id (web and mobile guards both use resort_admins).
+     */
+    private static function hrUploaderIds(array $adminIds): array
+    {
+        return ResortAdmin::whereIn('id', array_filter(array_unique($adminIds)) ?: [0])->with('GetEmployee')->get()
+            ->filter(fn ($a) => ($a->type ?? null) === 'super' || ($a->is_master_admin ?? 0)
+                || ($a->GetEmployee && Common::isFileManagementPrivileged($a->GetEmployee)))
+            ->pluck('id')->all();
+    }
+
     /** Bring the AI index in line with the folder: index files it doesn't have, drop files that are gone. */
     public static function sync(int $resortId): array
     {
-        // A re-upload with the same name keeps the old row as a version; only the newest is the policy.
         $files = ChildFileManagement::where('resort_id', $resortId)->whereIn('Parent_File_ID', self::folderIds($resortId) ?: [0])
-            ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name', 'File_Path'])
+            ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name', 'File_Path', 'File_Upload_By']);
+        // HR uploads only (a same-named upload by anyone else neither becomes a policy nor hides HR's). A re-upload
+        // with the same name keeps the old row as a version; the newest HR-uploaded one is the policy.
+        $hr = array_flip(self::hrUploaderIds($files->pluck('File_Upload_By')->all()));
+        $files = $files->filter(fn ($f) => isset($hr[$f->File_Upload_By]))
             ->unique(fn ($f) => $f->Parent_File_ID . '|' . mb_strtolower(trim($f->File_Name)));
         $indexed = collect(self::http()->get("/policies/{$resortId}")->throw()->json('documents') ?? [])->keyBy('file_id');
 

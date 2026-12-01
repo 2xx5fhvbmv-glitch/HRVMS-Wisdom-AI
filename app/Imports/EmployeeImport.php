@@ -235,6 +235,12 @@ class EmployeeImport implements ToModel, WithHeadingRow
             $this->addError($excelRowNumber, $row, "Email '{$row['email']}' is already in use.");
             return null;
         }
+        // Placing someone in the HR department (new, or moved there) is for the HR head / master admin only.
+        $currentDeptId = $existingResortAdmin ? Employee::where('Admin_Parent_id', $existingResortAdmin->id)->value('Dept_id') : null;
+        if ((int) $currentDeptId !== (int) $department->id && !Common::canAssignToHrDepartment($department->id)) {
+            $this->addError($excelRowNumber, $row, 'Only the HR head or the master admin can place someone in the HR department.');
+            return null;
+        }
 
         // License cap — resorts.no_of_users. Only rows that would CREATE
         // a new employee count; re-imports updating an existing employee

@@ -169,6 +169,35 @@ class Employee extends Model
                 'updated_at'       => now(),
             ]);
         });
+
+        // Audit N2: someone who can no longer log in stops getting chat pushes and leaves every chat group. Done when
+        // the request/command ends, so a final exit notice sent after the status change still reaches the phone.
+        // ponytail: terminating() never fires inside a long-running queue worker; no deactivation runs there today.
+        self::updated(function ($model) {
+            if ($model->wasChanged('status')
+                && in_array($model->getOriginal('status'), self::LOGIN_ALLOWED_STATUSES, true)
+                && !in_array($model->status, self::LOGIN_ALLOWED_STATUSES, true)) {
+                $id = $model->id;
+                app()->terminating(fn () => self::cutOffLeaver($id));
+            }
+        });
+    }
+
+    /** Clears the phone token and soft-removes the chat memberships of an employee who may no longer log in. */
+    public static function cutOffLeaver($employeeId): void
+    {
+        try {
+            $emp = self::find($employeeId);
+            if (!$emp || in_array($emp->status, self::LOGIN_ALLOWED_STATUSES, true)) {
+                return; // reinstated in the meantime
+            }
+            DB::table('employees')->where('id', $emp->id)->update(['device_token' => null]);
+            if ($emp->Admin_Parent_id) {
+                GroupChatMember::where('user_id', $emp->Admin_Parent_id)->delete();
+            }
+        } catch (\Throwable $e) {
+            \Log::warning("cutOffLeaver failed for emp #{$employeeId}: " . $e->getMessage());
+        }
     }
 
     public function getCreatedAtAttribute($value): ?string {

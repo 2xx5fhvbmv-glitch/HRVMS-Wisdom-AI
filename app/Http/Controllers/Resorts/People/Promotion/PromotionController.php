@@ -89,12 +89,23 @@ class PromotionController extends Controller
 
     public function submitPromotion(Request $request)
     {
-        // dd($request->all());
+        // W2-4: initiating is for HR/GM (full access) or a HOD/EXCOM (department-scoped below) — never for oneself.
+        $me = $this->resort->GetEmployee;
+        // The form posts by ajax and shows response.message; a redirect would lose the reason.
+        $refuse = fn ($field, $msg) => $request->expectsJson()
+            ? response()->json(['success' => false, 'message' => $msg])
+            : back()->withInput()->withErrors([$field => $msg]);
+        if (!(Common::hasFullDataAccess() || ($me && in_array((int) $me->rank, [1, 2], true)))) {
+            return $refuse('select_employee', 'You do not have permission to initiate a promotion.');
+        }
+        if ($me && (int) $request->select_employee === (int) $me->id) {
+            return $refuse('select_employee', 'You cannot initiate your own promotion.');
+        }
         $request->validate([
             // Audit run-3 §5: this resort's employee, and for a HOD one in their own department(s).
             'select_employee' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)
                 ->where(fn ($q) => is_array($scoped = Common::getScopedDepartmentIds()) ? $q->whereIn('Dept_id', $scoped) : $q)],
-            'new_position' => 'required|exists:resort_positions,id',
+            'new_position' => ['required', Rule::exists('resort_positions', 'id')->where('resort_id', $this->resort->resort_id)],
             'level' => 'nullable',
             'salary_inc' => 'nullable|numeric',
             'salary_amt' => 'nullable|numeric',
@@ -109,6 +120,11 @@ class PromotionController extends Controller
         $newPosition = ResortPosition::where('id', $request->new_position)
             ->where('resort_id', $this->resort->resort_id)
             ->first();
+        // A promotion can also move someone into the HR department: same rule as transfer (HR head / master admin only).
+        $currentDeptId = Employee::where('id', $request->select_employee)->where('resort_id', $this->resort->resort_id)->value('Dept_id');
+        if ($newPosition && (int) $newPosition->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($newPosition->dept_id)) {
+            return $refuse('new_position', 'Only the HR head or the master admin can promote someone into the HR department.');
+        }
         if ($newPosition) {
             $vacancy = $this->computePositionVacancy(
                 (int) $this->resort->resort_id,
@@ -1382,14 +1398,24 @@ class PromotionController extends Controller
         // PE-05: confirming twice silently re-wrote the employee's rank/
         // department/position/salary a second time — nothing marked a
         // promotion as already applied.
-        if ($promotion->applied_at) {
+        // A promotion applied on its effective date (applyPromotionToEmployee) left a snapshot but, before W2-4, no
+        // applied_at — confirming it afterwards must not overwrite the employee again.
+        if ($promotion->applied_at || !empty($promotion->pre_promotion_snapshot)) {
             return response()->json(['message' => 'This promotion has already been applied.'], 422);
+        }
+        // W2-4: nobody confirms their own promotion.
+        if ((int) $promotion->employee_id === (int) optional($this->resort->GetEmployee)->id) {
+            return response()->json(['success' => false, 'message' => 'You cannot confirm your own promotion.'], 403);
         }
 
         $employee->Dept_id = $promotion->newPosition->department->id;
         $employee->Position_id = $promotion->newPosition->id;
         $employee->division_id = $promotion->newPosition->department->division_id;
-        $employee->rank = $promotion->new_level;
+        // W2-4: rank comes from the approved new position (as on the effective-date path), never from the posted
+        // `level` stored in new_level; a position without a rank keeps the employee's current one.
+        if ($promotion->newPosition->Rank !== null) {
+            $employee->rank = $promotion->newPosition->Rank;
+        }
         $employee->basic_salary = $promotion->new_salary;
         $employee->incremented_date = $promotion->effective_date;
         $employee->benefit_grid_level = $promotion->updated_benefit_grid;
@@ -1465,6 +1491,16 @@ class PromotionController extends Controller
 
             $oldSalary = $promotion->current_salary;
             $newSalary = $request->new_salary;
+
+            // Same position checks as submitPromotion: rank is taken from this position when the promotion is applied.
+            $position = ResortPosition::where('id', $request->position_id)->where('resort_id', $this->resort->resort_id)->first();
+            if (!$position) {
+                return response()->json(['success' => false, 'message' => 'Position not found.'], 422);
+            }
+            $currentDeptId = Employee::where('id', $promotion->employee_id)->value('Dept_id');
+            if ((int) $position->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($position->dept_id)) {
+                return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can promote someone into the HR department.'], 403);
+            }
 
             // Calculate increment amount and percent
             $salaryIncrementAmount = $newSalary - $oldSalary;
@@ -1871,6 +1907,11 @@ class PromotionController extends Controller
         }
 
         $employee->save();
+        // W2-4: mark it applied so a later Confirm can't overwrite rank/salary again.
+        if (!$promotion->applied_at) {
+            $promotion->applied_at = now();
+            $promotion->save();
+        }
 
         // Manning sync — only when the dept changed; same-dept position change
         // still needs a sync between the source position (-1) and the target

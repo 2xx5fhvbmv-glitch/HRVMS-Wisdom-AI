@@ -21,6 +21,7 @@ use App\Models\AuditLogs;
 use App\Models\FileVersion;
 use App\Models\ResortDepartment;
 use App\Models\FileShare;
+use App\Services\Wisdom\PolicyLibrary;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Aws\S3\Exception\S3Exception;
@@ -128,11 +129,8 @@ class FileManageController extends Controller
             // this resort before updateOrCreate() below — otherwise
             // submitting another resort's row id would update (and
             // re-tenant) that foreign row.
-            if ($id != 0 && !FilemangementSystem::where('id', $id)->where('resort_id', $resortId)->exists()) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Folder not found.'
-                ], 404);
+            if ($deny = $this->folderEditGuard($id, $UnderON, $FilemangementSystem, $Folder_Name, 'uncategorized', $existing)) {
+                return $deny;
             }
 
             DB::beginTransaction();
@@ -148,13 +146,9 @@ class FileManageController extends Controller
                     // transaction level is all this method ever needed.
                     try
                     {
-                        $filesystem =    FilemangementSystem::updateOrCreate(["id"=>$id],[
-                                'resort_id' =>$resortId ,
-                                'Folder_Name' => $Folder_Name,
-                                'Folder_unique_id' => $uniqueString,
-                                'UnderON'=>$UnderON,
-                                'Folder_Type' => 'uncategorized'
-                            ]);
+                        // An edit keeps the folder's type and storage id (W2-1): only name and parent change.
+                        $filesystem =    FilemangementSystem::updateOrCreate(["id"=>$id], ['resort_id' => $resortId, 'Folder_Name' => $Folder_Name, 'UnderON' => $UnderON]
+                            + ($existing ? [] : ['Folder_unique_id' => $uniqueString, 'Folder_Type' => 'uncategorized']));
                             if($UnderON !=0)
                             {
                                 $folderPath = $main_folder . '/public/uncategorized' .$FilemangementSystem->Folder_unique_id . '/' . $uniqueString . '/.gitkeep';
@@ -165,8 +159,10 @@ class FileManageController extends Controller
 
                             }
 
-                  
-                        StorageHelper::disk()->put($folderPath, '');
+
+                        if (!$existing) {
+                            StorageHelper::disk()->put($folderPath, '');
+                        }
                         DB::commit();
                     }
                     catch (S3Exception $e) 
@@ -201,7 +197,7 @@ class FileManageController extends Controller
                                             <h5>' . htmlspecialchars($f->Folder_Name, ENT_QUOTES, 'UTF-8') . '</h5>
                                         </div>
                                     
-                                        <a href="javascript:void(0)" class="btn-tableIcon btnIcon-yellow selFolLoc-edit" data-name="'.$f->Folder_Name.'" data-id="' . base64_encode($f->id) . '">
+                                        <a href="javascript:void(0)" class="btn-tableIcon btnIcon-yellow selFolLoc-edit" data-name="'.e($f->Folder_Name).'" data-id="' . base64_encode($f->id) . '">
                                             <i class="fa-solid fa-pen-to-square"></i>
                                         </a>
                                     </div>';
@@ -369,6 +365,9 @@ class FileManageController extends Controller
                 $File_structure = FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $FolderName)->first();
                 if (!$File_structure) {
                     return response()->json(['success' => false, 'message' => 'Folder not found.'], 404);
+                }
+                if ($deny = $this->policyFolderGuard([$File_structure->id])) {
+                    return $deny;
                 }
 
                 // Categorized folders are one employee's personal folder
@@ -882,6 +881,9 @@ class FileManageController extends Controller
                 if (!$this->canManageFile($File)) {
                     return response()->json(['success' => false, 'message' => 'You do not have permission to rename this file.'], 403);
                 }
+                if ($deny = $this->policyFolderGuard([$File->Parent_File_ID])) {
+                    return $deny;
+                }
                 $File->File_Name = $renameFile;
                 $File->save();
 
@@ -923,6 +925,12 @@ class FileManageController extends Controller
                     // categorized folder just by knowing its unique_id.
                     if (!$this->canManageFolder($File_structure)) {
                         return response()->json(['success' => false, 'message' => 'You do not have permission to rename this folder.'], 403);
+                    }
+                    if ($this->isEmployeeRootFolder($File_structure)) { // W2-1, same rule as the mobile drive
+                        return response()->json(['success' => false, 'message' => "An employee's own folder cannot be renamed."], 403);
+                    }
+                    if ($deny = $this->policyFolderGuard([$File_structure->id], (int) $File_structure->UnderON === 0 ? $renameFile : null)) {
+                        return $deny;
                     }
                     $File_structure->Folder_name = $renameFile;
                     $File_structure->save();
@@ -971,6 +979,9 @@ class FileManageController extends Controller
             }
             if (!$this->canManageFile($File)) {
                 return response()->json(['success' => false, 'message' => 'You do not have permission to delete this file.'], 403);
+            }
+            if ($deny = $this->policyFolderGuard([$File->Parent_File_ID])) {
+                return $deny;
             }
             try {
                 $sharedWith = $this->sharedEmployeeIdsFor('file', $File->id);
@@ -1158,6 +1169,61 @@ class FileManageController extends Controller
             $actor = $this->resort->GetEmployee;
             return Common::isFileManagementPrivileged($actor)
                 || ($actor && $folder->Folder_Name === $actor->Emp_id);
+        }
+
+        /**
+         * W2-1 + W2-5 checks for CreateFolder/CreateEmployeeFolder. Loads the folder being edited into $existing.
+         * Editing needs canManageFolder; an employee's categorized root folder (invariant 6) keeps its name and place;
+         * a non-Main parent needs canManageFolder; a new categorized root is for the privileged group or the person
+         * whose Emp_id it carries; policy folders are HR-only. Returns a refusal or null.
+         */
+        private function folderEditGuard($id, $UnderON, $parent, $newName, string $type, &$existing)
+        {
+            $existing = null;
+            if ($id != 0) {
+                $existing = FilemangementSystem::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
+                if (!$existing) {
+                    return response()->json(['success' => false, 'message' => 'Folder not found.'], 404);
+                }
+                if (!$this->canManageFolder($existing)) {
+                    return response()->json(['success' => false, 'message' => 'You do not have permission to edit this folder.'], 403);
+                }
+                if ($this->isEmployeeRootFolder($existing) && ($newName !== $existing->Folder_Name || (int) $UnderON !== 0)) {
+                    return response()->json(['success' => false, 'message' => "An employee's own folder cannot be renamed or moved."], 403);
+                }
+            }
+            if ($parent && !$this->canManageFolder($parent)) {
+                return response()->json(['success' => false, 'message' => 'You do not have permission to add to this folder.'], 403);
+            }
+            if (!$existing && $type === 'categorized' && (int) $UnderON === 0 && !Common::isFileManagementPrivileged()
+                && $newName !== optional($this->resort->GetEmployee)->Emp_id) {
+                return response()->json(['success' => false, 'message' => 'You do not have permission to create this folder.'], 403);
+            }
+            return $this->policyFolderGuard([$UnderON, $id], (int) $UnderON === 0 ? $newName : null);
+        }
+
+        /** Categorized top-level folder = one employee's personal root (Folder_Name = Emp_id). */
+        private function isEmployeeRootFolder(FilemangementSystem $folder): bool
+        {
+            return $folder->Folder_Type === 'categorized' && (int) $folder->UnderON === 0;
+        }
+
+        /**
+         * W2-5: the policy folders (PolicyLibrary: top-level "Company Policies" etc. and their direct sub-folders) feed
+         * Wisdom AI's policy answers, so only the File Management privileged group (HR heads, master admin) may change
+         * them. $folderIds = folders written to/from; $topLevelName = the name a top-level folder will carry.
+         */
+        private function policyFolderGuard(array $folderIds, $topLevelName = null)
+        {
+            if (Common::isFileManagementPrivileged()) {
+                return null;
+            }
+            $named = $topLevelName !== null && in_array(strtolower(trim((string) $topLevelName)), PolicyLibrary::FOLDER_NAMES, true);
+            $ids = array_filter(array_map('intval', $folderIds));
+            if ($named || ($ids && array_intersect($ids, PolicyLibrary::folderIds((int) $this->resort->resort_id)))) {
+                return response()->json(['success' => false, 'message' => 'Only HR can change the Company Policies folders.'], 403);
+            }
+            return null;
         }
 
         protected function userHasReceivedShareForFile(int $fileId): bool
@@ -1795,23 +1861,16 @@ class FileManageController extends Controller
                 // this resort before updateOrCreate() below — otherwise
                 // submitting another resort's row id would update (and
                 // re-tenant) that foreign row.
-                if ($id != 0 && !FilemangementSystem::where('id', $id)->where('resort_id', $resortId)->exists()) {
-                    return response()->json([
-                        'success' => false,
-                        'message' => 'Folder not found.'
-                    ], 404);
+                if ($deny = $this->folderEditGuard($id, $UnderON, $FilemangementSystem, $Folder_Name, 'categorized', $existing)) {
+                    return $deny;
                 }
 
                     DB::beginTransaction();
                     try
                     {
-                        FilemangementSystem::updateOrCreate(["id"=>$id],[
-                                'resort_id' =>$resortId ,
-                                'Folder_Name' => $Folder_Name,
-                                'Folder_unique_id' => $uniqueString,
-                                'UnderON'=>$UnderON,
-                                'Folder_Type' => 'categorized'
-                        ]);
+                        // An edit keeps the folder's type and storage id (W2-1): only name and parent change.
+                        FilemangementSystem::updateOrCreate(["id"=>$id], ['resort_id' => $resortId, 'Folder_Name' => $Folder_Name, 'UnderON' => $UnderON]
+                            + ($existing ? [] : ['Folder_unique_id' => $uniqueString, 'Folder_Type' => 'categorized']));
                     
                         
                         if($UnderON !=0)
@@ -1822,8 +1881,10 @@ class FileManageController extends Controller
                         {
                             $folderPath = $main_folder . '/public/categorized/' . $uniqueString . '/.gitkeep';
                         }
-                    
-                        StorageHelper::disk()->put($folderPath, '');
+
+                        if (!$existing) {
+                            StorageHelper::disk()->put($folderPath, '');
+                        }
                         DB::commit();
                     } 
                     catch (S3Exception $e) 
@@ -1858,7 +1919,7 @@ class FileManageController extends Controller
                                             <input type="text" class="form-control d-none" placeholder="New Folder |" />
                                             <h5>' . htmlspecialchars($f->Folder_Name, ENT_QUOTES, 'UTF-8') . '</h5>
                                         </div>
-                                        <a href="javascript:void(0)" class="btn-tableIcon btnIcon-yellow selFolLoc-edit" data-name="'.$f->Folder_Name.'" data-id="' . base64_encode($f->id) . '">
+                                        <a href="javascript:void(0)" class="btn-tableIcon btnIcon-yellow selFolLoc-edit" data-name="'.e($f->Folder_Name).'" data-id="' . base64_encode($f->id) . '">
                                             <i class="fa-solid fa-pen-to-square"></i>
                                         </a>
                                     </div>';
@@ -1976,6 +2037,9 @@ class FileManageController extends Controller
             if (!$this->canManageFolder($parent)) {
                 return response()->json(['success' => false, 'message' => 'You do not have permission to move items into this folder.'], 403);
             }
+            if ($deny = $this->policyFolderGuard([$parent->id])) {
+                return $deny;
+            }
 
             $main_folder = $this->resort->resort->resort_id;
             $newFolderPath = "{$main_folder}/public/{$parent->Folder_unique_id}/";
@@ -2040,6 +2104,9 @@ class FileManageController extends Controller
                 if (!$this->canManageFile($child)) {
                     return response()->json(['success' => false, 'message' => 'You do not have permission to move this file.'], 403);
                 }
+                if ($deny = $this->policyFolderGuard([$child->Parent_File_ID])) {
+                    return $deny;
+                }
                 // Move the file to the new folder
                 $oldFilePath = $child->File_Path;
                 $newFilePath = "{$main_folder}/public/{$parent->Folder_Type}/{$parent->Folder_unique_id}/" . basename($oldFilePath);
@@ -2102,6 +2169,9 @@ class FileManageController extends Controller
             // categorized folder just by knowing its unique_id.
             if (!$this->canManageFolder($folder)) {
                 return response()->json(['success' => false, 'message' => 'You do not have permission to move this folder.'], 403);
+            }
+            if ($deny = $this->policyFolderGuard([$folder->id])) {
+                return $deny;
             }
 
             $oldParentFolder = FilemangementSystem::where("resort_id", $this->resort->resort_id)

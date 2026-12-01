@@ -87,7 +87,7 @@ class MaintananceContorller extends Controller
 
     public function CreateMaintenance()
     {
-        if(Common::checkRouteWisePermission('resort.accommodation.CreateMaintenance',config('settings.resort_permissions.create')) == false){
+        if(Common::checkRouteWisePermission('resort.accommodation.CreateMaintenanceRequest',config('settings.resort_permissions.create')) == false){
             return redirect()->route('resort.accommodation.MaintanaceRequestlist');
         }
         $page_title = 'Create Maintenance Request';

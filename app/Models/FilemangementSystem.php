@@ -28,6 +28,10 @@ class FilemangementSystem extends Model
     public static function boot(){
         parent::boot();
 
+        // Wisdom AI's policy index follows a "Company Policies" folder being renamed, moved or deleted (W2-7).
+        self::updated(fn ($model) => \App\Services\Wisdom\PolicyLibrary::folderChanged($model));
+        self::deleted(fn ($model) => \App\Services\Wisdom\PolicyLibrary::folderChanged($model));
+
         self::saving(function ($model) {
             // Mobile API requests authenticate via the 'api' guard, not
             // 'resort-admin' — calling ->user()->id here unguarded threw

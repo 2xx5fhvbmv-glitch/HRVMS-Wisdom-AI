@@ -304,7 +304,7 @@ class ConversationController extends Controller
             'message' => $request->message,
             'created_by' => $resort->id,
             'modified_by' => $resort->id,
-            'attachment' => isset($status) ? $status['path'] : null,
+            'attachment' => !empty($status['status']) ? ($status['path'] ?? null) : null, // a refused upload stores none
         ]);
 
         // One receipt row per recipient. Individual: the other person.
@@ -360,6 +360,7 @@ class ConversationController extends Controller
                 // nobody at all.
                 $recipientEmpIds = \App\Models\Employee::whereIn('Admin_Parent_id', $recipientAdminIds)
                     ->where('resort_id', $resort->resort_id)
+                    ->whereIn('status', \App\Models\Employee::LOGIN_ALLOWED_STATUSES) // no pushes to people who have left (audit N2)
                     ->pluck('id')
                     ->toArray();
 

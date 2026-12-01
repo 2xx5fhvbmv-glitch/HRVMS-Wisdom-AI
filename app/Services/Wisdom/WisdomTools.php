@@ -4,7 +4,6 @@ namespace App\Services\Wisdom;
 
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Facades\Schema;
 use App\Helpers\Common;
 use App\Models\Employee;
 use App\Models\EmployeeLeave;
@@ -47,7 +46,6 @@ use App\Models\EmployeeResignation;
 use App\Models\PeopleSalaryIncrement;
 use App\Models\PayrollAdvance;
 use App\Models\PayrollRecoverySchedule;
-use App\Services\Wisdom\ReadQueryGuard;
 use Carbon\Carbon;
 
 /**
@@ -174,7 +172,7 @@ class WisdomTools
             self::fn('get_nationality_breakdown',
                 'Count active employees grouped by nationality, including a local (Maldivian) vs foreign split. Use this for "how many are local/foreign/expat" questions.', []),
             self::fn('find_employee',
-                'Look up an employee by name, employee ID, passport number (reverse lookup — "whose passport is X"), OR job/position title (e.g. "who is the finance director", "who is the HR manager"). Returns profile: department, position, status, joining date, nationality, date-of-birth/birthday, reporting manager, passport number, and on_probation (true/false, already computed — trust it over the raw probation_status). Does NOT return salary. If several employees match, ALL matches are returned — list them and ask the user which one rather than guessing.',
+                'Look up an employee by name, employee ID, passport number (reverse lookup — "whose passport is X"), OR job/position title (e.g. "who is the finance director", "who is the HR manager"). Returns profile: department, position, status, joining date, nationality, date-of-birth/birthday, reporting manager, and on_probation (true/false, already computed — trust it over the raw probation_status). Does NOT return salary. If several employees match, ALL matches are returned — list them and ask the user which one rather than guessing.',
                 [
                     'name' => ['type' => 'string', 'description' => 'Full/partial name, employee ID, passport number, or job/position title.'],
                 ], ['name']),
@@ -522,32 +520,6 @@ class WisdomTools
                 [
                     'periods' => ['type' => 'integer', 'description' => 'How many recent pay periods to return. Default 6.'],
                 ]);
-
-            // Escape hatch + schema discovery for questions the dedicated tools
-            // don't cover. Full (HR) tier only — that tier may already see all
-            // data, so the only invariant left to protect is resort isolation
-            // (mandatory :resort_id bind) plus hiding credentials/system tables.
-            $tools[] = self::fn('list_tables',
-                'Discover which database tables exist before writing a custom query. Returns business table names, optionally filtered by a keyword (e.g. "accommodation", "budget", "overtime"). Use this first when unsure of the exact table name.',
-                [
-                    'keyword' => ['type' => 'string', 'description' => 'Optional substring to filter table names by.'],
-                ]);
-            $tools[] = self::fn('describe_table',
-                'Show the column names of a specific table so you can write a correct query. Describe a table before querying it if unsure of its columns.',
-                [
-                    'table' => ['type' => 'string', 'description' => 'Exact table name (from list_tables).'],
-                ], ['table']);
-            $tools[] = self::fn('run_read_query',
-                "Run a custom READ-ONLY MySQL SELECT for questions the dedicated tools don't cover (budget, accommodation, overtime, etc.). WORKFLOW: if unsure of names, call `list_tables` then `describe_table` FIRST, then write the query. STRICT RULES:\n"
-                . "1) SELECT only — no INSERT/UPDATE/DELETE/DDL, single statement, no semicolons.\n"
-                . "2) You MUST scope EVERY table to the resort with its own `alias.resort_id = :resort_id` (one per table/alias, including subqueries; never a literal number — `:resort_id` is bound automatically). Use :resort_id only in that form.\n"
-                . "2b) Join with JOIN ... ON (no `FROM a, b`), no database prefix on table names, and no OR / || / UNION — use IN (...) or run separate queries instead.\n"
-                . "2c) Write each `alias.resort_id = :resort_id` as its own condition right after WHERE / AND / ON (not in brackets, a function or the SELECT list). No NOT (use IS NOT NULL, <>, !=), CASE, IF() or BETWEEN (use >= ... AND <= ...), and no brackets after FROM / JOIN.\n"
-                . "3) System/auth tables and credential columns (passwords, tokens) are blocked.\n"
-                . "Schema notes: `resort_admins` is a restricted table and cannot be joined here — for employee NAMES use `list_employees` or `find_employee` instead (by `employees.id`/`employees.Admin_Parent_id`) and merge the names in afterward, rather than joining resort_admins in this query. Department: `employees.Dept_id = resort_departments.id`(name). Position: `employees.Position_id = resort_positions.id`(position_title). Attendance: `parent_attendaces.Emp_id = employees.id` (date, CheckingTime, CheckingOutTime, Status, OverTime, OTStatus). Employee date-of-birth column is `employees.dob`. Filter active staff with `employees.status = 'Active'`. Results are capped at 200 rows. If a query errors, use describe_table to check the real column names, then retry once.",
-                [
-                    'sql' => ['type' => 'string', 'description' => 'A single MySQL SELECT statement, scoped with `resort_id = :resort_id`.'],
-                ], ['sql']);
         }
 
         // A tier without payroll access isn't offered the compensation tools at all (execute() refuses them too).
@@ -697,9 +669,6 @@ class WisdomTools
                 case 'get_payroll_by_department':return self::getPayrollByDepartment($rid);
                 case 'get_payroll_trend':         return self::getPayrollTrend($rid, $args);
                 case 'get_employee_salary':      return self::getEmployeeSalary($rid, $args);
-                case 'list_tables':              return self::listTables($args);
-                case 'describe_table':           return self::describeTable($args);
-                case 'run_read_query':           return self::runReadQuery($rid, $args);
                 default:                         return ['error' => "Unknown tool: {$name}"];
             }
         } catch (\Throwable $e) {
@@ -912,7 +881,7 @@ class WisdomTools
             'joining_date' => self::fmtDate($e->getRawOriginal('joining_date')),
             'date_of_birth' => self::fmtDate($e->getRawOriginal('dob')),
             'manager'      => $e->reporting_to ? ($managers[$e->reporting_to] ?? null) : null,
-            'passport_number' => $e->passport_number ?: null,
+            // Passport numbers stay out of the provider (catalog rule); the reverse lookup above still works.
             'on_probation'   => self::isOnProbation($e, $today),
             'probation_status' => $e->probation_status ?: null,
         ])->values();
@@ -1726,140 +1695,6 @@ class WisdomTools
         return ['conversion_rate' => '1 USD = ' . number_format($rate, 4) . ' MVR', 'periods' => $list];
     }
 
-    /**
-     * List business tables (for schema discovery), optionally filtered by a
-     * keyword. Auth/system tables are hidden.
-     */
-    private static function listTables(array $args): array
-    {
-        $keyword = strtolower(trim($args['keyword'] ?? ''));
-
-        try {
-            $raw = DB::connection('mysql_readonly')->select('SHOW TABLES');
-        } catch (\Throwable $e) {
-            Log::warning('Wisdom AI list_tables failed', ['error' => $e->getMessage()]);
-            return ['error' => 'Could not list tables right now.'];
-        }
-
-        $tables = [];
-        foreach ($raw as $row) {
-            $name = array_values((array) $row)[0] ?? null;
-            if (!$name || ReadQueryGuard::isDeniedTable($name)) {
-                continue;
-            }
-            if ($keyword !== '' && strpos(strtolower($name), $keyword) === false) {
-                continue;
-            }
-            $tables[] = $name;
-        }
-        sort($tables);
-
-        // Bound the payload — there are hundreds of tables.
-        $shown = array_slice($tables, 0, 80);
-
-        return [
-            'keyword'     => $keyword !== '' ? $keyword : null,
-            'match_count' => count($tables),
-            'tables'      => $shown,
-            'truncated'   => count($tables) > count($shown),
-            'note'        => count($tables) > count($shown) ? 'Too many matches — refine with a more specific keyword.' : null,
-        ];
-    }
-
-    /**
-     * Describe a table's columns (for schema discovery). Credential columns and
-     * denied tables are not exposed.
-     */
-    private static function describeTable(array $args): array
-    {
-        $table = trim($args['table'] ?? '');
-        if ($table === '' || !preg_match('/^[a-zA-Z0-9_]+$/', $table)) {
-            return ['error' => 'Provide a valid table name (letters, numbers, underscores).'];
-        }
-        if (ReadQueryGuard::isDeniedTable($table)) {
-            return ['error' => "Table \"{$table}\" is restricted."];
-        }
-
-        try {
-            if (!Schema::connection('mysql_readonly')->hasTable($table)) {
-                return ['error' => "Table \"{$table}\" does not exist. Use list_tables to find the right name."];
-            }
-            $columns = Schema::connection('mysql_readonly')->getColumnListing($table);
-        } catch (\Throwable $e) {
-            Log::warning('Wisdom AI describe_table failed', ['error' => $e->getMessage()]);
-            return ['error' => 'Could not describe this table right now.'];
-        }
-
-        $columns = array_values(array_filter($columns, fn ($c) => !ReadQueryGuard::isSensitiveColumn($c)));
-        $hasResortId = in_array('resort_id', array_map('strtolower', $columns), true);
-
-        return [
-            'table'           => $table,
-            'columns'         => $columns,
-            'has_resort_id'   => $hasResortId,
-            'scoping_hint'    => $hasResortId
-                ? "Scope with `{$table}.resort_id = :resort_id`."
-                : 'No resort_id column — join through a table that has one (e.g. employees) and scope on that.',
-        ];
-    }
-
-    /**
-     * Ad-hoc read-only query. Every safety check lives in ReadQueryGuard; here
-     * we bind the resort id, run it on the read-only connection, and strip any
-     * credential columns from the rows as a final safety net.
-     */
-    private static function runReadQuery(int $rid, array $args): array
-    {
-        $check = ReadQueryGuard::validate((string) ($args['sql'] ?? ''));
-        if (empty($check['ok'])) {
-            return ['error' => $check['error'], 'hint' => 'Fix the SQL to satisfy this rule (use list_tables / describe_table if unsure), or fall back to a dedicated tool.'];
-        }
-
-        try {
-            $rows = DB::connection('mysql_readonly')
-                ->select($check['sql'], ['resort_id' => $rid]);
-        } catch (\Throwable $e) {
-            Log::warning('Wisdom AI run_read_query failed', ['error' => $e->getMessage()]);
-            // Surface the DB's own message (column/table not found etc.) so the
-            // model can correct itself — it's not sensitive and aids recovery.
-            return [
-                'error' => 'Query failed: ' . self::dbErrorHint($e->getMessage()),
-                'hint'  => 'Use describe_table to confirm the real column names, then retry once.',
-            ];
-        }
-
-        $rows = array_map(function ($r) {
-            $arr = (array) $r;
-            foreach (array_keys($arr) as $k) {
-                if (ReadQueryGuard::isSensitiveColumn($k)) {
-                    unset($arr[$k]);
-                }
-            }
-            return $arr;
-        }, $rows);
-
-        return [
-            'row_count' => count($rows),
-            'truncated' => count($rows) >= ReadQueryGuard::MAX_ROWS,
-            'rows'      => $rows,
-        ];
-    }
-
-    /** Extract the meaningful part of a MySQL error for the model. */
-    private static function dbErrorHint(string $msg): string
-    {
-        if (preg_match("/Unknown column '([^']+)'/", $msg, $m)) {
-            return "unknown column '{$m[1]}'.";
-        }
-        if (preg_match("/Table '[^']*\.([^']+)' doesn't exist/", $msg, $m)) {
-            return "table '{$m[1]}' doesn't exist.";
-        }
-        if (stripos($msg, 'syntax') !== false) {
-            return 'SQL syntax error.';
-        }
-        return 'check the table and column names.';
-    }
-
     // ---------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------
@@ -2044,9 +1879,11 @@ class WisdomTools
 
         $pip = EmployeePipPlan::where('resort_id', $rid)->where('employee_id', $emp->id)->latest('id')->first();
         $pdp = EmployeePdpPlan::where('resort_id', $rid)->where('employee_id', $emp->id)->latest('id')->first();
-        $child = PerformaChildCycle::where(function ($q) use ($emp) {
-            $q->where('Emp_main_id', (string) $emp->id)->orWhere('Emp_main_id', $emp->Emp_id);
-        })->latest('id')->first();
+        // Audit N6: Emp_main_id holds an id or an Emp_id that can repeat across resorts — keep to this resort's cycles.
+        $child = PerformaChildCycle::whereIn('Parent_cycle_id', PerformanceCycle::where('resort_id', $rid)->select('id'))
+            ->where(function ($q) use ($emp) {
+                $q->where('Emp_main_id', (string) $emp->id)->orWhere('Emp_main_id', $emp->Emp_id);
+            })->latest('id')->first();
         $checkin = MonthlyCheckingModel::where('resort_id', $rid)
             ->where(function ($q) use ($emp) {
                 $q->where('emp_id', (string) $emp->id)->orWhere('emp_id', $emp->Emp_id);
@@ -2984,15 +2821,16 @@ class WisdomTools
         // Drill into a specific survey.
         if ($name !== '') {
             $survey = ParentSurvey::where('resort_id', $rid)
-                ->where('Surevey_title', 'like', "%{$name}%")->orderByDesc('id')->first(['id', 'Surevey_title']);
+                ->where('Surevey_title', 'like', "%{$name}%")->orderByDesc('id')->first(['id', 'Surevey_title', 'survey_privacy_type']);
             if (!$survey) {
                 return ['query' => $name, 'found' => false, 'message' => 'No matching survey found.'];
             }
             $recips = SurveyEmployee::where('Parent_survey_id', $survey->id)->get(['Emp_id', 'emp_status']);
             $total = $recips->count();
             $done  = $recips->where('emp_status', 'yes')->count();
-            $pendingIds = $recips->where('emp_status', 'no')->pluck('Emp_id')->all();
-            $names = self::resolveEmpNames($rid, $pendingIds);
+            // Audit N7: an Anonymous survey gives counts only — never who has or hasn't answered.
+            $anonymous = $survey->survey_privacy_type === 'Anonymous';
+            $names = $anonymous ? [] : self::resolveEmpNames($rid, $recips->where('emp_status', 'no')->pluck('Emp_id')->all());
 
             return [
                 'survey'                 => $survey->Surevey_title,
@@ -3000,7 +2838,7 @@ class WisdomTools
                 'responses'              => $done,
                 'pending'                => $total - $done,
                 'participation_rate_pct' => $total > 0 ? round($done / $total * 100, 1) : 0,
-                'non_respondents'        => array_values(array_slice($names, 0, 50)),
+                'non_respondents'        => $anonymous ? 'Not shown: this survey is anonymous.' : array_values(array_slice($names, 0, 50)),
             ];
         }
 
@@ -3829,10 +3667,10 @@ class WisdomTools
     {
         $rows = GrivanceSubmissionModel::where('resort_id', $rid)
             ->whereIn('Grivance_Submission_Type', self::CONFIDENTIAL_GRIEVANCE)
-            ->with(['category:id,name'])
+            ->with(['category:id,Category_Name']) // grievance_categories has no `name` column
             ->orderByDesc('id')->limit(100)->get();
         $list = $rows->map(fn ($c) => [
-            'category'   => optional($c->category)->name ?? 'N/A',
+            'category'   => optional($c->category)->Category_Name ?? 'N/A',
             'status'     => $c->status,
             'date'       => $c->getRawOriginal('Grivance_date_time') ? self::fmtDate($c->getRawOriginal('Grivance_date_time')) : null,
         ])->values();

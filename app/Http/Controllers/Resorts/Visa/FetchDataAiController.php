@@ -61,8 +61,12 @@ class FetchDataAiController extends Controller
             }
             $ext  = strtolower((string) $file->getClientOriginalExtension());
             $mime = (string) $file->getMimeType();
-            if ($ext !== 'pdf' && stripos($mime, 'pdf') === false) {
+            // Both the name and the content must say PDF (was either one).
+            if ($ext !== 'pdf' || stripos($mime, 'pdf') === false) {
                 return "The {$label} must be a PDF document.";
+            }
+            if ($file->getSize() > 10 * 1024 * 1024) {
+                return "The {$label} must be 10 MB or smaller.";
             }
             return null;
         };
@@ -288,6 +292,9 @@ class FetchDataAiController extends Controller
             return $fail('Could not read passport number from the document. Please upload a clearer scan.');
         }
         $passport_number = preg_replace('/[^A-Za-z0-9]/', '', (string) $passportRaw);
+        if ($passport_number === '') { // e.g. "---": would otherwise match an employee with a blank passport number
+            return $fail('Could not read passport number from the document. Please upload a clearer scan.');
+        }
 
         $employee = Employee::with(['resortAdmin'])->where('resort_id', $resortId)->where('passport_number', $passport_number)->first();
         if (!$employee) return $fail('Employee not found');
@@ -459,7 +466,8 @@ class FetchDataAiController extends Controller
                 return;
             }
             try {
-                $aws = Common::AWSEmployeeFileUpload($resortId, $file, $employee->Emp_id);
+                // Stored encrypted: XpactEmpFileDownload decrypts every visa document.
+                $aws = Common::AWSEmployeeFileUpload($resortId, $file, $employee->Emp_id, null, true);
                 if (!empty($aws['status'])) {
                     VisaEmployeeExpiryData::where('resort_id', $resortId)
                         ->where('employee_id', $employee->id)->where('DocumentName', $docName)->delete();

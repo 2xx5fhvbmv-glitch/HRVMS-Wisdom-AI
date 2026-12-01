@@ -239,10 +239,12 @@ class OnboardingController extends Controller
         }
 
         $vacancy = $applicant->GetVacancies;
-        if (!$vacancy || empty($vacancy->department) || empty($vacancy->position)) {
+        // W2-2: an approved vacancy of this resort; rank and department come from its position.
+        $placement = $vacancy ? \App\Helpers\Common::approvedVacancyPlacement($resort_id, $vacancy->id) : null;
+        if (!$placement) {
             return response()->json([
                 'success' => false,
-                'message' => 'Cannot create the employee: the vacancy for this candidate is missing a department or position.',
+                'message' => 'Cannot create the employee: the vacancy for this candidate is not approved or is missing a department or position.',
             ], 422);
         }
 
@@ -362,12 +364,13 @@ class OnboardingController extends Controller
                 'applicant_id'          => $applicant->id,
                 'Admin_Parent_id'       => $resortAdmin->id,
                 'title'                 => $title,
-                'Dept_id'               => $vacancy->department,
+                'Dept_id'               => $placement['dept_id'],
                 'Section_id'            => $vacancy->section ?: null,
-                'Position_id'           => $vacancy->position,
+                'Position_id'           => $placement['position']->id,
                 'division_id'           => $vacancy->division ?: 0,
                 'reporting_to'          => $vacancy->reporting_to ?: 0,
-                'rank'                  => $vacancy->rank,
+                // Casual/Intern never carry a Permanent rank (WP1, as OfflineInterviewController).
+                'rank'                  => \App\Helpers\Common::manningCategory($employmentType) !== 'Permanent' ? 0 : $placement['rank'],
                 'is_employee'           => 1,
                 // Not 'Active' — a converted applicant has not physically
                 // joined yet. They stay 'Onboarding' (excluded from payroll /

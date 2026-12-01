@@ -514,6 +514,8 @@ class ManningController extends Controller
 
             return response()->json(['success' => true, 'message' => 'Department added successfully.']);
 
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) { // W2-3 refusal from ResortDepartment
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch( \Exception $e ) {
             \Log::emergency( "File: ".$e->getFile() );
             \Log::emergency( "Line: ".$e->getLine() );
@@ -616,6 +618,8 @@ class ManningController extends Controller
                 'message' => 'Department updated successfully.',
                 'divisionName' => $divisionName // Return division name
             ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) { // W2-3 refusal from ResortDepartment
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch( \Exception $e ) {
             \Log::emergency( "File: ".$e->getFile() );
             \Log::emergency( "Line: ".$e->getLine() );

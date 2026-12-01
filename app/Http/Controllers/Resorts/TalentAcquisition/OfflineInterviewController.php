@@ -375,6 +375,11 @@ class OfflineInterviewController extends Controller
         if (!$vacancy) {
             return response()->json(['success' => false, 'message' => 'Vacancy not found in this resort.'], 404);
         }
+        // W2-2: only an approved vacancy; department and rank come from its position (resort-scoped).
+        $placement = Common::approvedVacancyPlacement($resort_id, $vacancy->id);
+        if (!$placement) {
+            return response()->json(['success' => false, 'message' => 'This vacancy has not been approved yet.'], 422);
+        }
 
         // Reuse existing offline interview (continuing draft) or start new.
         $oi = null;
@@ -393,12 +398,12 @@ class OfflineInterviewController extends Controller
         // logic doesn't have to special-case "from-vacancy" rows.
         $oi->budgeted_or_out_of_budget = $vacancy->budgeted ?: null;
         $oi->division_id            = $vacancy->division ?: null;
-        $oi->department_id          = $vacancy->department ?: null;
+        $oi->department_id          = $placement['dept_id'];
         $oi->section_id             = $vacancy->section ?: null;
-        $oi->position_id            = $vacancy->position ?: null;
+        $oi->position_id            = $placement['position']->id;
         $oi->reporting_to           = $vacancy->reporting_to ?: null;
         $oi->position_title         = $vacancy->position_title ?: null;
-        $oi->rank                   = $vacancy->rank ?: null;
+        $oi->rank                   = $placement['rank'] ?: null;
         $oi->required_starting_date = $vacancy->required_starting_date ?: null;
         $oi->employee_type          = $vacancy->employee_type ?: null;
         $oi->service_provider_name  = $vacancy->service_provider_name ?: null;
@@ -851,6 +856,11 @@ class OfflineInterviewController extends Controller
         if (!$oi->department_id || !$oi->position_id) {
             return ['success' => false, 'message' => 'Hiring requisition is incomplete — complete Step 2 first.', 'status' => 422];
         }
+        // W2-2: rank and department from the position as it is in this resort now, not what the wizard row holds.
+        $hirePosition = \App\Models\ResortPosition::where('id', $oi->position_id)->where('resort_id', $resort_id)->first();
+        if (!$hirePosition || !$hirePosition->dept_id) {
+            return ['success' => false, 'message' => 'The position for this hire was not found in this resort.', 'status' => 422];
+        }
 
         $applicantName = trim($applicant->first_name . ' ' . $applicant->last_name);
         $email = $overrideEmail !== null && $overrideEmail !== ''
@@ -936,7 +946,7 @@ class OfflineInterviewController extends Controller
         // rule). Permanent hires through this same shared path keep using
         // the requisition's actual rank, unchanged.
         $isNonPermanentHire = Common::manningCategory($employmentType) !== 'Permanent';
-        $hireRank = $isNonPermanentHire ? 0 : $oi->rank;
+        $hireRank = $isNonPermanentHire ? 0 : $hirePosition->Rank;
 
         $employee = Employee::create([
             'resort_id'             => $resort_id,
@@ -944,7 +954,7 @@ class OfflineInterviewController extends Controller
             'applicant_id'          => $applicant->id,
             'Admin_Parent_id'       => $resortAdmin->id,
             'title'                 => $title,
-            'Dept_id'               => $oi->department_id,
+            'Dept_id'               => $hirePosition->dept_id,
             'Section_id'            => $oi->section_id ?: null,
             'Position_id'           => $oi->position_id,
             'division_id'           => $oi->division_id ?: 0,

@@ -20,12 +20,15 @@ window.WaiMd = (function () {
   function mdDates(s) {
     return s.replace(/\b(\d{4})[-‐-―−](0[1-9]|1[0-2])[-‐-―−](0[1-9]|[12]\d|3[01])\b/g, function (m, y, mo, d) { return d + ' ' + MD_MON[+mo - 1] + ' ' + y; });
   }
+  function sameOrigin(href) { try { return new URL(href, location.href).origin === location.origin; } catch (e) { return false; } }
   // Dates are reformatted in visible text only — never inside a link's URL or `code`.
   function mdInline(parent, s) {
     var re = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|\*\*([^*]+)\*\*|`([^`]+)`|\*([^*\s][^*]*)\*/g, last = 0, m, a;
     while ((m = re.exec(s))) {
       if (m.index > last) parent.appendChild(document.createTextNode(mdDates(s.slice(last, m.index))));
-      if (m[1] != null) { a = el('a', '', mdDates(m[1])); a.href = m[2]; a.target = '_blank'; a.rel = 'noopener'; parent.appendChild(a); }
+      // Audit N4: only same-origin links become <a>; any other host is shown as plain text "label (address)".
+      if (m[1] != null && sameOrigin(m[2])) { a = el('a', '', mdDates(m[1])); a.href = m[2]; a.target = '_blank'; a.rel = 'noopener'; parent.appendChild(a); }
+      else if (m[1] != null) parent.appendChild(document.createTextNode(mdDates(m[1]) + ' (' + m[2] + ')'));
       else parent.appendChild(m[3] != null ? el('strong', '', mdDates(m[3])) : m[4] != null ? el('code', '', m[4]) : el('em', '', mdDates(m[5])));
       last = re.lastIndex;
     }
@@ -496,5 +499,5 @@ window.WaiMd = (function () {
     box.insertBefore(n, box.querySelector(':scope > .go'));
     tideIn(n);
   }
-  return { render: render, tideIn: tideIn, roll: roll, modulePicker: modulePicker, addPeople: addPeople };
+  return { render: render, tideIn: tideIn, roll: roll, modulePicker: modulePicker, addPeople: addPeople, mdInline: mdInline };
 })();

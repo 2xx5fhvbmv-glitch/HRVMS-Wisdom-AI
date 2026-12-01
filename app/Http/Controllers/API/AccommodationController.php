@@ -72,8 +72,15 @@ class AccommodationController extends Controller
                                                                     ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('employees.Dept_id', $d))
                                                                     ->count();
 
+            // W1-3: a non-HR HOD/EXCOM counts only beds held by their own department's staff. Free beds and
+            // capacity belong to no department, so those stay resort-wide.
+            $scopedOccupants                                =   ($d = $this->scopedDeptIds()) !== null
+                                                                    ? Employee::where('resort_id', $this->resort_id)->whereIn('Dept_id', $d)->select('id')
+                                                                    : null;
             $OccupiedBed                                    =   AssingAccommodation::where("resort_id", $this->resort_id)
-                                                                    ->where('emp_id', '!=', 0)->count();
+                                                                    ->where('emp_id', '!=', 0)
+                                                                    ->when($scopedOccupants, fn ($q) => $q->whereIn('emp_id', $scopedOccupants))
+                                                                    ->count();
 
             $AvailableAccomodation                          =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
 
@@ -83,12 +90,13 @@ class AccommodationController extends Controller
             $totalOccupiedFemaleBeds                        =   0;
             $totalFemaleBeds                                =   0;
 
-            $buildings                                      =   BuildingModel::where("resort_id", $this->resort_id)->get()->map(function ($building) use (&$totalOccupiedMaleBeds, &$totalMaleBeds, &$totalOccupiedFemaleBeds, &$totalFemaleBeds) {
+            $buildings                                      =   BuildingModel::where("resort_id", $this->resort_id)->get()->map(function ($building) use (&$totalOccupiedMaleBeds, &$totalMaleBeds, &$totalOccupiedFemaleBeds, &$totalFemaleBeds, $scopedOccupants) {
                 $OccupiedMaleBeds                           =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
                                                                     ->where('available_accommodation_models.resort_id', $this->resort_id)
                                                                     ->where("BuildingName", $building->id)
                                                                     ->where("t1.emp_id", "!=", 0)
                                                                     ->where("available_accommodation_models.blockFor", 'Male')
+                                                                    ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
                                                                     ->first([DB::raw('COUNT(t1.id) as OccupiedMaleBeds')]);
 
                 $OccupiedMaleBedsNew                        =   $OccupiedMaleBeds->OccupiedMaleBeds ?? 0;
@@ -97,6 +105,7 @@ class AccommodationController extends Controller
                                                                     ->where("BuildingName", $building->id)
                                                                     ->where("t1.emp_id", "!=", 0)
                                                                     ->where("available_accommodation_models.blockFor", 'Female')
+                                                                    ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
                                                                     ->first([DB::raw('COUNT(t1.id) as OccupiedFemaleBeds')]);
 
                 $OccupiedFemaleBedsNew                      =   $OccupiedFemaleBeds->OccupiedFemaleBeds ?? 0;

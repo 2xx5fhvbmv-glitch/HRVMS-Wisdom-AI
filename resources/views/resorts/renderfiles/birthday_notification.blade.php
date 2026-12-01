@@ -7,8 +7,9 @@
         <a href="#" class="d-flex profile-dropdown">
             <div class="ntf-av ntf-av-wisdom"><span class="ntf-mk"></span></div>
             <div class="flex-grow-1">
-                <h5>{!!$message1->Type !!}</h5>
-                <p>{!!$message1->message !!}</p>
+                {{-- Same escaping as the on-load bell (Common::ResortNotification): the text can carry user input. --}}
+                <h5>{{ $message1->type }}</h5>
+                <p>{!! \Mews\Purifier\Facades\Purifier::clean((string) $message1->message) !!}</p>
                 <span>{{ \Carbon\Carbon::now()->diffForHumans() }}</span>
             </div>
         </a>

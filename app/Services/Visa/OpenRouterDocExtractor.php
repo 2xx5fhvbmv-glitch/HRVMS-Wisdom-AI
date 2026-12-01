@@ -77,7 +77,7 @@ class OpenRouterDocExtractor
         }
         if (!$resp->successful()) {
             $detail = trim((string) $resp->json('error.message', ''));
-            Log::error('Visa doc extract non-200', ['status' => $resp->status(), 'model' => $model, 'body' => $resp->body()]);
+            Log::error('Visa doc extract non-200', ['status' => $resp->status(), 'model' => $model, 'length' => strlen($resp->body())]); // no body: may echo the document
             $msg = "The extraction model '{$model}' returned HTTP {$resp->status()}";
             $msg .= $detail !== '' ? ": {$detail}" : '.';
             if ($resp->status() === 404) {
@@ -89,7 +89,7 @@ class OpenRouterDocExtractor
         $content = (string) $resp->json('choices.0.message.content', '');
         $parsed  = $this->parseJson($content);
         if ($parsed === null) {
-            Log::warning('Visa doc extract unparseable reply', ['content' => mb_substr($content, 0, 500)]);
+            Log::warning('Visa doc extract unparseable reply', ['status' => $resp->status(), 'length' => strlen($content)]); // no text: passport/visa data
             return ['status' => 'error', 'message' => 'Could not parse the extracted data from the document.'];
         }
 

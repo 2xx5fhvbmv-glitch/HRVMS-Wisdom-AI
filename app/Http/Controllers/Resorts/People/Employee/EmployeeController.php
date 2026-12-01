@@ -543,16 +543,15 @@ class EmployeeController extends Controller
                     'message' => 'You must hire against an open vacancy. Please pick one from the "Hire against a vacancy" panel.'
                 ]);
             }
-            $vacancy = DB::table('vacancies')
-                ->where('id', $vacancyId)
-                ->where('Resort_id', $this->resort->resort_id)
-                ->first();
-            if (!$vacancy) {
+            // W2-2: an approved vacancy only; rank and department come from its position.
+            $placement = Common::approvedVacancyPlacement($this->resort->resort_id, $vacancyId);
+            if (!$placement) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'The selected vacancy no longer exists for this resort.'
+                    'message' => 'The selected vacancy does not exist for this resort or has not been approved yet.'
                 ]);
             }
+            $vacancy = $placement['vacancy'];
             $hasVacancyIdCol = \Schema::hasColumn('employees', 'vacancy_id');
             if ($hasVacancyIdCol) {
                 $alreadyFilled = (int) Employee::where('vacancy_id', $vacancyId)
@@ -635,10 +634,11 @@ class EmployeeController extends Controller
 
             // Department / Position / Division / Section / rank: the vacancy's (audit run-3 H3). The form's dropdowns
             // are locked to the vacancy and disabled inputs aren't even posted, so nothing legitimate is lost.
-            $deptId = $vacancy->department ?? null;
-            $positionId = $vacancy->position ?? null;
+            $deptId = $placement['dept_id'];
+            $positionId = $placement['position']->id;
             $divisionId = $vacancy->division ?? null;
-            $vacancyRank = $vacancy->rank ?? \App\Models\ResortPosition::where('id', $positionId)->where('resort_id', $this->resort->resort_id)->value('Rank');
+            // Casual/Intern never carry a Permanent rank (same rule as the offline-interview and onboarding paths).
+            $vacancyRank = Common::manningCategory((string) $request->employment_status) !== 'Permanent' ? 0 : $placement['rank'];
 
             $employeeData = [
                 'resort_id' => $this->resort->resort_id,
@@ -2181,6 +2181,13 @@ class EmployeeController extends Controller
                 'success' => false,
                 'message' => 'Position not found.',
             ], 422);
+        }
+        // Moving someone into the HR department is for the HR head / master admin only.
+        if ((int) $request->Dept_id !== (int) $employee->Dept_id && !Common::canAssignToHrDepartment($request->Dept_id)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the HR head or the master admin can move someone into the HR department.',
+            ], 403);
         }
 
         // Resolve the grade using the level HR is actively choosing on this

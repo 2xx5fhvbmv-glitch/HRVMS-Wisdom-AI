@@ -82,38 +82,24 @@ class WisdomChatController extends Controller
         // against a coherent conversation.
         session([self::SESSION_KEY => $history]);
 
+        // Audit N5: was the session already stored when this question started? Then a logout during the provider call
+        // (file/cache drivers) shows up as a missing session below.
+        $sessionStored = session()->getHandler()->read(session()->getId()) !== '';
+
         $started = microtime(true);
+        $result = ['ok' => false, 'error' => 'Something went wrong.'];
         try {
             $result = $client->chat($ctx, $history);
+        } catch (\Throwable $e) {
+            Log::error('Wisdom AI chat failed', ['error' => $e->getMessage()]);
         } finally {
             $lock->release();
-        }
-
-        if ($client->usage) { // empty = the provider was never called (e.g. missing API key)
-            try {
-                DB::table('wisdom_usage')->insert([
-                    'resort_id'         => $ctx['resort_id'],
-                    'user_id'           => $userId,
-                    'tier'              => $ctx['tier'],
-                    'ok'                => $result['ok'],
-                    'prompt_tokens'     => $client->usage['prompt_tokens'],
-                    'completion_tokens' => $client->usage['completion_tokens'],
-                    'cached_tokens'     => $client->usage['cached_tokens'],
-                    'cost'            => $client->usage['cost'],
-                    'tool_calls'        => $client->usage['tool_calls'],
-                    'duration_ms'       => (int) ((microtime(true) - $started) * 1000),
-                    'created_at'        => now(),
-                ]);
-                if ($budget > 0) {
-                    $this->alertBudget($ctx, (float) $budget);
-                }
-            } catch (\Throwable $e) {
-                Log::error('Wisdom AI usage log failed', ['error' => $e->getMessage()]);
-            }
+            // Spend is recorded even when the call throws part-way (rounds already paid for).
+            $this->recordUsage($client, $ctx, $userId, (bool) ($result['ok'] ?? false), $started, (float) $budget);
         }
 
         if (!$result['ok']) {
-            return response()->json([
+            return self::loggedOutMeanwhile($sessionStored) ?? response()->json([
                 'success' => false,
                 'message' => $result['error'] ?? 'Something went wrong.',
                 'usage'   => self::usage(),
@@ -135,6 +121,10 @@ class WisdomChatController extends Controller
 
         [$people, $pick] = self::peopleCards($ctx, array_keys($client->peopleRefs), $reply, $client->peoplePick);
 
+        if ($ended = self::loggedOutMeanwhile($sessionStored)) {
+            return $ended;
+        }
+
         return response()->json(array_filter([
             'success'    => true,
             'reply'      => $reply,
@@ -149,6 +139,47 @@ class WisdomChatController extends Controller
             'source'     => $source,
             'modules'    => $modules,
         ], fn ($v) => $v !== null));
+    }
+
+    /** One wisdom_usage row per question that reached the provider (empty usage = never called, e.g. missing API key). */
+    private function recordUsage(OpenRouterClient $client, array $ctx, $userId, bool $ok, float $started, float $budget): void
+    {
+        if (!$client->usage) {
+            return;
+        }
+        try {
+            DB::table('wisdom_usage')->insert([
+                'resort_id'         => $ctx['resort_id'],
+                'user_id'           => $userId,
+                'tier'              => $ctx['tier'],
+                'ok'                => $ok,
+                'prompt_tokens'     => $client->usage['prompt_tokens'],
+                'completion_tokens' => $client->usage['completion_tokens'],
+                'cached_tokens'     => $client->usage['cached_tokens'],
+                'cost'              => $client->usage['cost'],
+                'tool_calls'        => $client->usage['tool_calls'],
+                'duration_ms'       => (int) ((microtime(true) - $started) * 1000),
+                'created_at'        => now(),
+            ]);
+            if ($budget > 0) {
+                $this->alertBudget($ctx, $budget);
+            }
+        } catch (\Throwable $e) {
+            Log::error('Wisdom AI usage log failed', ['error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Audit N5: the user logged out while WAI was answering. With the file/cache session drivers this request would
+     * otherwise save the session again at the end and sign the browser back in. 401 makes the chat screen reload.
+     */
+    private static function loggedOutMeanwhile(bool $sessionStored): ?\Illuminate\Http\JsonResponse
+    {
+        if (!$sessionStored || session()->getHandler()->read(session()->getId()) !== '') {
+            return null;
+        }
+        session()->invalidate();
+        return response()->json(['success' => false, 'message' => 'Your session has ended. Please sign in again.'], 401);
     }
 
     /**

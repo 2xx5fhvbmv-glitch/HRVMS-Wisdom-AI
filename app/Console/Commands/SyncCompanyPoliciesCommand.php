@@ -4,10 +4,11 @@ namespace App\Console\Commands;
 
 use App\Services\Wisdom\PolicyLibrary;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 /**
- * Hourly backstop for Wisdom AI's company policy index: catches what file events can't see (a whole folder
- * deleted, a folder renamed to/from "Company Policies"). Also the way to index a folder by hand.
+ * Hourly backstop for Wisdom AI's company policy index: catches what file and folder events miss (e.g. a folder
+ * removed with a raw query). Also the way to index a folder by hand.
  */
 class SyncCompanyPoliciesCommand extends Command
 {
@@ -16,8 +17,10 @@ class SyncCompanyPoliciesCommand extends Command
 
     public function handle(): int
     {
+        // Every resort with File Management folders, not only those that still have a policy folder: sync() then
+        // withdraws the indexed text of a policy folder that was renamed or deleted (W2-7).
         $resorts = $this->argument('resort') ? [(int) $this->argument('resort')]
-            : PolicyLibrary::rootFolders()->distinct()->pluck('resort_id')->all();
+            : DB::table('filemangement_systems')->distinct()->pluck('resort_id')->all();
         foreach ($resorts as $resortId) {
             try {
                 $r = PolicyLibrary::sync((int) $resortId);
