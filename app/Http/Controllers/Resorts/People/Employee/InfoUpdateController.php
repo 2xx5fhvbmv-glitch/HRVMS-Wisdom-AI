@@ -159,7 +159,7 @@ class InfoUpdateController extends Controller
                // stored before that fix (or by any future creation path)
                // still can't smuggle an arbitrary Employee-fillable column
                // (rank, Dept_id, basic_salary, status, ...) through here.
-               $allowedPersonalInfoFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'dob', 'address_line_1', 'address_line_2'];
+               $allowedPersonalInfoFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'dob', 'address_line_1', 'address_line_2', 'passport_number', 'present_address'];
                $payload = array_intersect_key((array) $employeeinfoUpdateRequest->info_payload, array_flip($allowedPersonalInfoFields));
 
                // PE-04 defence in depth: a name never needs <, >, or quote

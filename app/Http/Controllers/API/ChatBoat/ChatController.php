@@ -72,7 +72,7 @@ class ChatController extends Controller
                                         $q->where(fn ($x) => $x->where('sender_id', $resort->id)->where('type_id', $ResortAdmin->id))
                                           ->orWhere(fn ($x) => $x->where('sender_id', $ResortAdmin->id)->where('type_id', $resort->id));
                                    })
-                                   ->latest('created_at')
+                                   ->latest('created_at')->latest('id')
                                    ->first();
 
                               // Correct unread count query
@@ -85,30 +85,37 @@ class ChatController extends Controller
                                              ->where('type_id', $resort->id);
                                    })->count();
 
+                              $last = $this->lastMessagePayload($lastMessage, $resort);
                               return [
                                    'id' => $ResortAdmin->id,
                                    'name' => $ResortAdmin->first_name . ' ' . $ResortAdmin->last_name,
                                    'last_seen' => $ResortAdmin->updated_at,
+                                   'last_seen_at' => $ResortAdmin->last_seen_at ? Carbon::parse($ResortAdmin->last_seen_at)->toIso8601String() : null,
                                    'profile' => $pictures[$ResortAdmin->id] ?? Common::getResortUserPicture($ResortAdmin->id),
                                    'gender' => $ResortAdmin->gender,
-                                   'last_msg' => $lastMessage->message ?? null,
+                                   'last_msg' => $this->lastMessagePreview($last),
                                    'last_message_time' => optional($lastMessage)->created_at,
+                                   'last_message' => $last,
                                    'unread_count' => $unreadCount,
                                    'type' => 'individual',
                               ];
                          });
 
 
-               $chatInGroups = GroupChat::where('resort_id', $resort->resort_id)
+               $groups = GroupChat::where('resort_id', $resort->resort_id)
                       ->join('chat_group_member', 'chat_group_member.chat_group_id', '=', 'chat_group.id')
                       ->where('chat_group_member.user_id', $resort->id)
                       ->select('chat_group.*')
-                      ->get()
-                      ->map(function ($group) use ($resort) {
+                      ->get();
+               $creators = ResortAdmin::where('resort_id', $resort->resort_id)
+                      ->whereIn('id', $groups->pluck('created_by')->filter()->unique())
+                      ->get()->keyBy('id');
+               $chatInGroups = $groups
+                      ->map(function ($group) use ($resort, $creators) {
                                $lastMessage = Conversation::where('resort_id', $resort->resort_id)
                                       ->where('type', 'group')
                                       ->where('type_id', $group->id)
-                                      ->latest('created_at')
+                                      ->latest('created_at')->latest('id')
                                       ->first();
 
                                    $unreadCount = ChatMessageRead::where('user_id', $resort->id)
@@ -120,15 +127,20 @@ class ChatController extends Controller
                                                   ->where('type_id', $group->id);
                                         })->count();
 
+                              $last = $this->lastMessagePayload($lastMessage, $resort);
                               return [
                                    'id' => $group->id,
                                    'name' => $group->name,
                                    'last_seen' => $group->updated_at,
                                    'profile' => $group->profile_picture ? \App\Helpers\StorageHelper::temporaryUrl($group->profile_picture) : null,
-                                   'last_msg' => $lastMessage->message ?? null,
+                                   'last_msg' => $this->lastMessagePreview($last),
                                    'last_message_time' => optional($lastMessage)->created_at,
+                                   'last_message' => $last,
                                    'unread_count' => $unreadCount,
                                    'type' => 'group',
+                                   'created_at' => optional($group->created_at)->toIso8601String(),
+                                   'created_by' => $group->created_by ? (int) $group->created_by : null,
+                                   'created_by_name' => optional($creators->get($group->created_by))->full_name,
                               ];
                       });
 
@@ -139,7 +151,7 @@ class ChatController extends Controller
                // thread to the top. Sort by last_message_time descending;
                // conversations with no messages yet sink to the bottom
                // instead of being scattered in with active ones.
-               $chats = $chatWithEmp->merge($chatInGroups)
+               $chats = $chatWithEmp->toBase()->merge($chatInGroups)
                     ->sortByDesc(function ($chat) {
                          return $chat['last_message_time'] ?? '0000-00-00 00:00:00';
                     })
@@ -149,6 +161,44 @@ class ChatController extends Controller
                     'success' => true,
                     'chats' => $chats,
                ]);
+     }
+
+     /**
+      * Structured last message for the room list. read_status is only for my own message (null otherwise):
+      * sent | delivered | read from the per-recipient chat_message_read rows, same rule as the message thread.
+      */
+     private function lastMessagePayload($m, $resort)
+     {
+          if (!$m) {
+               return null;
+          }
+          $name = $m->attachment
+               ? (ConversationController::attachmentMeta($resort->resort_id, [$m->attachment])[$m->attachment]['name'] ?? basename($m->attachment))
+               : null;
+          $mine = (int) $m->sender_id === (int) $resort->id;
+          return [
+               'id' => $m->id,
+               'text' => $m->message,
+               'message_type' => ConversationController::messageType($m->attachment),
+               'attachment_name' => $name,
+               'sender_id' => (int) $m->sender_id,
+               'created_at' => optional($m->created_at)->toIso8601String(),
+               'read_status' => $mine
+                    ? ConversationController::receiptStatus(ChatMessageRead::where('conversation_id', $m->id)->get(['status', 'delivered_at']))['read_status']
+                    : null,
+          ];
+     }
+
+     /** last_msg string: the text, or for an attachment-only message 'Photo' / the file name (was null). */
+     private function lastMessagePreview($last)
+     {
+          if (!$last) {
+               return null;
+          }
+          if ($last['text'] !== null && $last['text'] !== '') {
+               return $last['text'];
+          }
+          return $last['message_type'] === 'image' ? 'Photo' : ($last['attachment_name'] ?? null);
      }
 
 // Here we are geting Employee list for new chat but here also used id is resortAdmin table's id

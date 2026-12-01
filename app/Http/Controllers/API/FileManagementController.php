@@ -98,6 +98,42 @@ class FileManagementController extends Controller
         return array_values(array_unique(array_merge($direct, $dept, $org)));
     }
 
+    /**
+     * shareable_id => {name, user_id (resort_admins.id)} of who shared it, from the newest share of that item
+     * that actually reaches this employee (direct, their department, or organization-wide) in their resort.
+     */
+    private function sharers(Employee $emp, string $type, array $ids): array
+    {
+        if (empty($ids)) {
+            return [];
+        }
+        $rows = DB::table('file_shares as fs')
+            ->where('fs.resort_id', $emp->resort_id)
+            ->where('fs.shareable_type', $type)
+            ->whereIn('fs.shareable_id', $ids)
+            ->where(function ($q) use ($emp) {
+                $q->whereExists(fn ($s) => $s->from('file_share_employees')->whereColumn('share_id', 'fs.id')->where('employee_id', $emp->id))
+                  ->orWhere(fn ($o) => $o->where('fs.share_mode', 'internal')->where('fs.scope_type', 'organization'));
+                if ($emp->Dept_id) {
+                    $q->orWhereExists(fn ($s) => $s->from('file_share_departments')->whereColumn('share_id', 'fs.id')->where('department_id', $emp->Dept_id));
+                }
+            })
+            ->orderByDesc('fs.id')
+            ->get(['fs.shareable_id', 'fs.shared_by'])
+            ->unique('shareable_id');
+
+        $admins = \App\Models\ResortAdmin::where('resort_id', $emp->resort_id)
+            ->whereIn('id', $rows->pluck('shared_by')->filter()->unique()->all())
+            ->get(['id', 'first_name', 'last_name'])->keyBy('id');
+
+        $out = [];
+        foreach ($rows as $r) {
+            $a = $admins[$r->shared_by] ?? null;
+            $out[$r->shareable_id] = $a ? ['name' => trim($a->first_name . ' ' . $a->last_name), 'user_id' => $a->id] : null;
+        }
+        return $out;
+    }
+
     /** Root itself, a direct subfolder of root, a shared folder, or a subfolder of a shared folder. */
     /**
      * Only checked the folder itself and its immediate parent against
@@ -238,13 +274,15 @@ class FileManagementController extends Controller
         $root = $this->ownRootFolder($resortId, $emp);
 
         $sharedFolderIds = $this->sharedFolderIds($emp);
+        $folderSharers = $this->sharers($emp, 'folder', $sharedFolderIds);
         $folders = FilemangementSystem::where('resort_id', $resortId)
             ->whereIn('id', $sharedFolderIds ?: [0])
             ->withCount('children as file_count')
             ->get()
-            ->map(function ($f) use ($root, $sharedFolderIds) {
+            ->map(function ($f) use ($root, $sharedFolderIds, $folderSharers) {
                 $meta = $this->folderMeta($f, $root->id, $sharedFolderIds);
                 $meta['is_own'] = false;
+                $meta['shared_by'] = $folderSharers[$f->id] ?? null;
                 // These are the shared roots themselves — parent_unique_id
                 // would point outside what this employee can browse, so
                 // force null: "back" from here means the Shared with Me list.
@@ -254,11 +292,12 @@ class FileManagementController extends Controller
             });
 
         $sharedFileIds = $this->sharedFileIds($emp);
+        $fileSharers = $this->sharers($emp, 'file', $sharedFileIds);
         $files = ChildFileManagement::where('resort_id', $resortId)
             ->whereIn('id', $sharedFileIds ?: [0])
             ->orderByDesc('id')
             ->get()
-            ->map(fn ($f) => $this->fileMeta($f));
+            ->map(fn ($f) => $this->fileMeta($f) + ['shared_by' => $fileSharers[$f->id] ?? null]);
 
         return response()->json([
             'success' => true,

@@ -49,6 +49,7 @@ class ConversationController extends Controller
                 'name' => $resortAdmin->first_name . ' ' . $resortAdmin->last_name,
                 'profile' => Common::getResortUserPicture($resortAdmin->id),
                 'gender' => $resortAdmin->gender,
+                'last_seen_at' => $resortAdmin->last_seen_at ? Carbon::parse($resortAdmin->last_seen_at)->toIso8601String() : null,
             ];
         } elseif ($type == 'group') {
             $group = GroupChat::where('id', $receiver_id)->where('resort_id', $resort->resort_id)->first();
@@ -64,7 +65,14 @@ class ConversationController extends Controller
                 return response()->json(['success' => false, 'message' => 'You are not a member of this group.'], 403);
             }
 
-            $members = $group->groupMembers()->get(['user_id', 'role'])->map(function ($member) {
+            $memberRows = $group->groupMembers()->get(['user_id', 'role']);
+            // Department name per member — employee and department both of the caller's resort.
+            $deptByAdmin = \DB::table('employees as e')
+                ->leftJoin('resort_departments as d', fn ($j) => $j->on('d.id', '=', 'e.Dept_id')->where('d.resort_id', $resort->resort_id))
+                ->where('e.resort_id', $resort->resort_id)
+                ->whereIn('e.Admin_Parent_id', $memberRows->pluck('user_id'))
+                ->pluck('d.name', 'e.Admin_Parent_id');
+            $members = $memberRows->map(function ($member) use ($deptByAdmin) {
                 $admin = ResortAdmin::find($member->user_id);
                 return [
                     'id' => $member->user_id,
@@ -72,6 +80,8 @@ class ConversationController extends Controller
                     'profile' => Common::getResortUserPicture($member->user_id),
                     'gender' => $admin->gender ?? null,
                     'role' => $member->role,
+                    'department' => $deptByAdmin[$member->user_id] ?? null,
+                    'last_seen_at' => $admin && $admin->last_seen_at ? Carbon::parse($admin->last_seen_at)->toIso8601String() : null,
                 ];
             })->values();
 
@@ -81,6 +91,9 @@ class ConversationController extends Controller
                 'profile' => $group->profile_picture ? \App\Helpers\StorageHelper::temporaryUrl($group->profile_picture) : asset('resorts_assets/images/group-chat.png'),
                 'members' => $members,
                 'is_admin' => Common::isChatGroupAdmin($group, $resort),
+                'created_at' => optional($group->created_at)->toIso8601String(),
+                'created_by' => $group->created_by ? (int) $group->created_by : null,
+                'created_by_name' => optional(ResortAdmin::where('resort_id', $resort->resort_id)->find($group->created_by))->full_name,
             ];
         } else {
             return response()->json(['success' => false, 'message' => 'Invalid chat type.'], 400);
@@ -149,25 +162,72 @@ class ConversationController extends Controller
         // (e.g. "26/public/EmployeesChatAttachments/.../file.jpg") — not a URL
         // the app can load directly, same as every other tenant-uploaded file;
         // must go through StorageHelper (per house convention), never raw.
-        return $messages->map(function ($message) use ($resort, $receipts) {
-            if (!empty($message->attachment)) {
-                $message->attachment = \App\Helpers\StorageHelper::temporaryUrl($message->attachment);
+        $meta = self::attachmentMeta($resort->resort_id, $messages->pluck('attachment')->filter()->all());
+
+        return $messages->map(function ($message) use ($resort, $receipts, $meta) {
+            $path = $message->attachment;
+            $message->message_type = self::messageType($path);
+            $message->attachment_name = $path ? ($meta[$path]['name'] ?? basename($path)) : null;
+            $message->file_size = $path ? ($meta[$path]['size'] ?? null) : null;
+            if (!empty($path)) {
+                $message->attachment = \App\Helpers\StorageHelper::temporaryUrl($path);
             }
             if ((int) $message->sender_id === (int) $resort->id) {
-                $rows = $receipts->get($message->id, collect());
-                $total = $rows->count();
-                $read = $rows->where('status', 'Read')->count();
-                $delivered = $rows->filter(fn ($r) => $r->status === 'Read' || $r->delivered_at)->count();
-                $message->read_status = $total && $read === $total ? 'read'
-                    : ($total && $delivered === $total ? 'delivered' : 'sent');
+                $r = self::receiptStatus($receipts->get($message->id, collect()));
+                $message->read_status = $r['read_status'];
                 if ($message->type === 'group') {
-                    $message->recipient_count = $total;
-                    $message->delivered_count = $delivered;
-                    $message->read_count = $read;
+                    $message->recipient_count = $r['total'];
+                    $message->delivered_count = $r['delivered'];
+                    $message->read_count = $r['read'];
                 }
             }
             return $message;
         })->values()->all();
+    }
+
+    /**
+     * sent | delivered | read for one message I sent, from its chat_message_read rows (one per recipient).
+     * A group message is 'read' only once every recipient read it.
+     */
+    public static function receiptStatus($rows): array
+    {
+        $total = $rows->count();
+        $read = $rows->where('status', 'Read')->count();
+        $delivered = $rows->filter(fn ($r) => $r->status === 'Read' || $r->delivered_at)->count();
+        return [
+            'read_status' => $total && $read === $total ? 'read' : ($total && $delivered === $total ? 'delivered' : 'sent'),
+            'total' => $total, 'delivered' => $delivered, 'read' => $read,
+        ];
+    }
+
+    /** text (no attachment) | image | file, from the stored path's extension (an encrypted file ends in .ext.enc). */
+    public static function messageType($path): string
+    {
+        if (empty($path)) {
+            return 'text';
+        }
+        $ext = strtolower(pathinfo(preg_replace('/\.enc$/i', '', $path), PATHINFO_EXTENSION));
+        return in_array($ext, ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic'], true) ? 'image' : 'file';
+    }
+
+    /**
+     * Original file name and size (bytes) of chat attachments, read from the child_file_management row
+     * AWSEmployeeFileUpload() wrote for the same path — one query for a whole thread, no storage calls.
+     * File_Size is stored in KB with 2 decimals, so the byte count is accurate to about 5 bytes.
+     * ponytail: File_Path is not indexed (resort_id is); add an index if a resort's file count makes this slow.
+     */
+    public static function attachmentMeta($resortId, array $paths): array
+    {
+        if (empty($paths)) {
+            return [];
+        }
+        return \App\Models\ChildFileManagement::where('resort_id', $resortId)
+            ->whereIn('File_Path', array_values(array_unique($paths)))
+            ->get(['File_Path', 'File_Name', 'File_Size'])
+            ->mapWithKeys(fn ($f) => [$f->File_Path => [
+                'name' => $f->File_Name,
+                'size' => is_numeric($f->File_Size) ? (int) round($f->File_Size * 1024) : null,
+            ]])->all();
     }
 
     public function sendMessage(Request $request)
@@ -273,7 +333,8 @@ class ConversationController extends Controller
         // seconds to every chat/send response. Deferred to run right after
         // the HTTP response is flushed to the client (still same request,
         // no queue worker dependency) instead of before it.
-        dispatch(function () use ($resort, $conversation) {
+        $attachmentSize = $filename !== '' ? rescue(fn () => $request->file('attachment')->getSize(), null, false) : null;
+        dispatch(function () use ($resort, $conversation, $filename, $attachmentSize) {
             broadcast(new \App\Events\MessageSent($conversation))->toOthers();
 
             if ($conversation->type == 'group') {
@@ -309,7 +370,11 @@ class ConversationController extends Controller
                         $resort->full_name,
                         $conversation->message ?: 'Sent an attachment',
                         'Chat',
-                        $conversation->id
+                        $conversation->id,
+                        null,
+                        // FCM data for the app: type_id = the thread the recipient opens (group id, or the sender's resort_admins.id).
+                        ['type' => $conversation->type, 'type_id' => $conversation->type == 'group' ? $conversation->type_id : $conversation->sender_id, 'sender_id' => $conversation->sender_id, 'sender_name' => $resort->full_name, 'message_id' => $conversation->id]
+                            + ($filename !== '' ? ['attachment_name' => $filename, 'attachment_size' => $attachmentSize] : [])
                     );
                 }
             }

@@ -165,7 +165,9 @@ class EmployeeChatController extends Controller
                             $message,
                             'Chat',
                             $Newmessage->id,
-                            'employee-chat-message'
+                            'employee-chat-message',
+                            // FCM data: employee-to-employee chat ids are employees.id (type_id = the sender, the thread the recipient opens).
+                            ['type' => 'individual', 'type_id' => $sender_id, 'sender_id' => $sender_id, 'sender_name' => trim(($senderProfile->first_name ?? '') . ' ' . ($senderProfile->last_name ?? '')), 'message_id' => $Newmessage->id]
                         );
                     })->afterResponse();
                     return response()->json(['message' => 'Message sent successfully', 'message'=>['message_id'=>$Newmessage->id,'profile_picture'=>Common::getResortUserPicture($senderProfile->id),'message'=>$message],'chat history' => $chatHistory]);

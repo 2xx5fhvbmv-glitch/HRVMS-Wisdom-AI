@@ -2807,6 +2807,10 @@ class LeaveController extends Controller
             foreach (Common::buildLeaveApprovalFlow($base->id, $emp_id) as $key => $value) {
                 $base->{$key} = $value;
             }
+            // Additive (mobile Dec-1): requested_at, user_id, leave_balance_days — same as the T&A dashboards.
+            foreach (\App\Http\Controllers\API\TimeAndAttendanceController::leaveApprovalExtras((int) $base->resort_id, $base) as $key => $value) {
+                $base->{$key} = $value;
+            }
 
             return $base;
         })->values();

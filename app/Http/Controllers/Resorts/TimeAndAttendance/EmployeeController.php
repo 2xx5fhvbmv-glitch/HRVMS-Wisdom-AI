@@ -1186,6 +1186,10 @@ class EmployeeController extends Controller
             {
                 $ParentAttendace->update(["OTApproved_By"=>$Approved_id,'OTStatus' => $action]);
             }
+            // The T&A overtime screens read employee_overtimes — carry the decision there too.
+            if ($ParentAttendace->OTStatus === $action) {
+                Common::mirrorAttendanceOvertimeDecision($ParentAttendace->id, $action, $Approved_id);
+            }
             DB::commit();
 
             try {

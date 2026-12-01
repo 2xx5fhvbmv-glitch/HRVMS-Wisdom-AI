@@ -34,7 +34,7 @@ class SecurityAuditLeaveAccessTest extends TestCase
         return ResortAdmin::findOrFail($e->Admin_Parent_id);
     }
 
-    private function emp(array $where, bool $sameDept = null)
+    private function emp(array $where, ?bool $sameDept = null)
     {
         $q = Employee::where('resort_id', $this->leave->resort_id)->where('status', 'Active')->where($where)->where('id', '!=', $this->owner->id);
         if ($sameDept === true) $q->where('Dept_id', $this->owner->Dept_id);
@@ -93,6 +93,8 @@ class SecurityAuditLeaveAccessTest extends TestCase
         $hr = Employee::whereIn('id', \App\Helpers\Common::getResortHrEmployeeIds($rid))->where('status', 'Active')->first();
         $gm = Employee::where('resort_id', $rid)->where('rank', 8)->where('status', 'Active')->first();
         $ordinary = Employee::where('resort_id', $rid)->where('rank', 5)->where('status', 'Active')->first();
+        // The login must be active (rolled back with the test): a deactivated account is bounced to the login page (302) before the HR gate is reached.
+        if ($ordinary) DB::table('resort_admins')->where('id', $ordinary->Admin_Parent_id)->update(['status' => 'active']);
         $target = $this->owner->id;
         foreach (['HR' => [$hr, false], 'GM' => [$gm, true], 'ordinary' => [$ordinary, true]] as $k => [$e, $denied]) {
             if (!$e) continue;

@@ -998,12 +998,14 @@ class TimeAndAttendanceController extends Controller
                 'parent_attendaces.Emp_id as emp_id',
                 'parent_attendaces.date',
                 'parent_attendaces.OverTime',
+                'parent_attendaces.created_at',
                 't1.first_name',
                 't1.last_name',
                 't1.id as admin_id'
             )->get();
             $ot_requests_count                               =   $otReqList->count();
-            $ot_requests                                     =   $otReqList->map(function ($row) use ($employee) {
+            $otExtras                                        =   $this->otApprovalExtras((int) $resort_id, $otReqList, 'attendance_id');
+            $ot_requests                                     =   $otReqList->map(function ($row) use ($employee, $otExtras) {
                 // Same rule approve-reject-ot enforces (never own OT; HR, or HOD/EXCOM of the same department).
                 $canAct =   Common::canManageAttendanceFor($row->emp_id, $employee);
                 $name   =   trim(($row->first_name ?? '') . ' ' . ($row->last_name ?? ''));
@@ -1020,7 +1022,7 @@ class TimeAndAttendanceController extends Controller
                     'hours'         => $hrs,
                     'can_accept'    => $canAct,
                     'can_reject'    => $canAct,
-                ];
+                ] + $otExtras($row);
             })->values()->toArray();
 
             // Pending leave requests
@@ -1039,12 +1041,14 @@ class TimeAndAttendanceController extends Controller
                 'employees_leaves.emp_id',
                 'employees_leaves.from_date',
                 'employees_leaves.to_date',
+                'employees_leaves.leave_category_id',
+                'employees_leaves.created_at',
                 't1.first_name',
                 't1.last_name',
                 't1.id as admin_id',
                 'lc.leave_type'
             )->get();
-            $leave_requests                                  =   $leaveReqList->map(function ($row) use ($awaiting) {
+            $leave_requests                                  =   $leaveReqList->map(function ($row) use ($awaiting, $resort_id) {
                 $name   =   trim(($row->first_name ?? '') . ' ' . ($row->last_name ?? ''));
                 $from   =   $row->from_date ? \Carbon\Carbon::parse($row->from_date)->format('d M Y') : '';
                 $to     =   $row->to_date ? \Carbon\Carbon::parse($row->to_date)->format('d M Y') : '';
@@ -1061,7 +1065,7 @@ class TimeAndAttendanceController extends Controller
                     'leave_type'      => $row->leave_type ?? 'Leave',
                     'can_accept'      => true,
                     'can_reject'      => (string) ($awaiting[$row->id] ?? '') !== '12',   // clinic stage approves, never rejects
-                ];
+                ] + self::leaveApprovalExtras((int) $resort_id, $row);
             })->values()->toArray();
 
             // Employee reminders: haven't taken a break after 5 hours (today, checked in, no break or last break > 5h ago)
@@ -1231,8 +1235,9 @@ class TimeAndAttendanceController extends Controller
                 })
                 ->whereBetween('t3.date', [$dateFrom, $dateTo])
                 ->where("t1.resort_id", $resort_id)
-                ->select('t3.id', 't1.first_name', 't1.last_name', 't3.OverTime', 't3.Emp_id', 't3.OTStatus', 't3.CheckingTime', 't3.CheckingOutTime', 't3.DayWiseTotalHours')
+                ->select('t3.id', 't1.first_name', 't1.last_name', 't3.OverTime', 't3.Emp_id', 't3.OTStatus', 't3.CheckingTime', 't3.CheckingOutTime', 't3.DayWiseTotalHours', 't3.created_at as attendance_created_at', 't1.id as admin_id')
                 ->get();
+            $otExtras                                       =   $this->otApprovalExtras((int) $resort_id, $employeeOTReq, 'id', 'attendance_created_at');
 
             // Convert OverTime to Minutes and Sum (safe when OverTime is empty or missing colon)
             $OTReqMin                                       =   $employeeOTReq->sum(function ($item) {
@@ -1245,10 +1250,14 @@ class TimeAndAttendanceController extends Controller
             // Convert Total Minutes Back to HH:mm Format
             $totalOTHrsReq                                  =   floor($OTReqMin / 60) . ':' . str_pad($OTReqMin % 60, 2, '0', STR_PAD_LEFT);
 
-            $employeeOTReq                                  =   $employeeOTReq->map(function ($item) {
-                if (empty($item->profile_picture) || $item->profile_picture == '0') {
-                    $item->profile_picture = Common::getResortUserPicture($item->Admin_Parent_id); // Ensure it's using Parentid if 'profile_picture' is missing
+            // Admin_Parent_id was never selected, so every row got the default picture.
+            $otPictures                                     =   Common::getResortUserPicturesBatch($employeeOTReq->pluck('admin_id')->all());
+            $employeeOTReq                                  =   $employeeOTReq->map(function ($item) use ($otExtras, $otPictures) {
+                $item->profile_picture = $otPictures[$item->admin_id] ?? Common::getResortUserPicture(null);
+                foreach ($otExtras($item) as $k => $v) {
+                    $item->{$k} = $v;
                 }
+                unset($item->attendance_created_at, $item->admin_id);
                 return $item;
             })->toArray();
 
@@ -1316,12 +1325,14 @@ class TimeAndAttendanceController extends Controller
                     'employees_leaves.emp_id',
                     'employees_leaves.from_date',
                     'employees_leaves.to_date',
+                    'employees_leaves.leave_category_id',
+                    'employees_leaves.created_at',
                     't1.first_name',
                     't1.last_name',
                     't1.id as admin_id',
                     'lc.leave_type'
                 )->get();
-            $leave_requests                                 =   $leaveReqList->map(function ($row) use ($awaiting) {
+            $leave_requests                                 =   $leaveReqList->map(function ($row) use ($awaiting, $resort_id) {
                 $name   =   trim(($row->first_name ?? '') . ' ' . ($row->last_name ?? ''));
                 $from   =   $row->from_date ? Carbon::parse($row->from_date)->format('d M Y') : '';
                 $to     =   $row->to_date ? Carbon::parse($row->to_date)->format('d M Y') : '';
@@ -1338,7 +1349,7 @@ class TimeAndAttendanceController extends Controller
                     'leave_type'      => $row->leave_type ?? 'Leave',
                     'can_accept'      => true,
                     'can_reject'      => (string) ($awaiting[$row->id] ?? '') !== '12',   // clinic stage approves, never rejects
-                ];
+                ] + self::leaveApprovalExtras((int) $resort_id, $row);
             })->values()->toArray();
 
             // All data above is resort-wide (no department filter). HR dept EXCOM/HOD and HR/GM rank see whole resort.
@@ -1372,6 +1383,61 @@ class TimeAndAttendanceController extends Controller
             ]);
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * Additive fields for an OT row in an approval list (mobile Dec-1): requested_at, user_id and
+     * ot_month_hours = that employee's APPROVED overtime (parent_attendaces.OTStatus, what payroll
+     * pays) in the current calendar month, "HH:MM". requested_at = when the OT was logged at
+     * checkout (employee_overtimes.created_at), else the attendance row's created_at.
+     * Returns a closure taking the row (needs emp_id/Emp_id + admin_id). Two queries per list.
+     */
+    private function otApprovalExtras(int $resortId, $rows, string $idField, string $createdField = 'created_at')
+    {
+        $tz         = config('app.timezone');
+        $empIds     = $rows->map(fn ($r) => $r->emp_id ?? $r->Emp_id)->unique()->values()->all();
+        $monthMins  = ParentAttendace::where('resort_id', $resortId)->whereIn('Emp_id', $empIds ?: [0])
+            ->where('OTStatus', 'Approved')->whereNotNull('OverTime')
+            ->whereBetween('date', [Carbon::now($tz)->startOfMonth()->toDateString(), Carbon::now($tz)->endOfMonth()->toDateString()])
+            ->get(['Emp_id', 'OverTime'])->groupBy('Emp_id')
+            ->map(fn ($g) => $g->sum(function ($r) {
+                [$h, $m] = array_pad(explode(':', (string) $r->OverTime), 2, 0);
+                return (int) $h * 60 + (int) $m;
+            }));
+        $loggedAt   = DB::table('employee_overtimes')->where('resort_id', $resortId)
+            ->whereIn('parent_attendance_id', $rows->pluck($idField)->all() ?: [0])
+            ->groupBy('parent_attendance_id')->selectRaw('parent_attendance_id, MIN(created_at) as at')
+            ->pluck('at', 'parent_attendance_id');
+
+        return function ($row) use ($tz, $monthMins, $loggedAt, $idField, $createdField) {
+            // created_at accessors on these models return d/m/Y H:i — read the stored value.
+            $at   = $loggedAt[$row->{$idField}] ?? ($row instanceof \Illuminate\Database\Eloquent\Model ? $row->getRawOriginal($createdField) : ($row->{$createdField} ?? null));
+            $mins = (int) ($monthMins[$row->emp_id ?? $row->Emp_id] ?? 0);
+            return [
+                'requested_at'   => $at ? Carbon::parse($at, $tz)->toIso8601String() : null,
+                'user_id'        => isset($row->admin_id) ? (int) $row->admin_id : null,
+                'ot_month_hours' => sprintf('%02d:%02d', intdiv($mins, 60), $mins % 60),
+            ];
+        };
+    }
+
+    /**
+     * Additive fields for a pending leave in an approval list (mobile Dec-1): requested_at, user_id,
+     * leave_balance_days = balance of that leave type before this request (getEmployeeLeaveBalance
+     * subtracts Approved leave only, so a Pending request isn't in it yet); null = no entitlement row.
+     */
+    public static function leaveApprovalExtras(int $resortId, $row): array
+    {
+        $catId   = (int) ($row->leave_category_id ?? 0);
+        $balance = $catId ? (Common::getEmployeeLeaveBalance($row->emp_id, $resortId, $catId)[$catId]['balance'] ?? null) : null;
+        $adminId = $row->admin_id ?? $row->admin_parent_id ?? null;
+        // EmployeeLeave formats created_at as d/m/Y H:i through an accessor — read the stored value.
+        $created = $row instanceof \Illuminate\Database\Eloquent\Model ? $row->getRawOriginal('created_at') : ($row->created_at ?? null);
+        return [
+            'requested_at'       => $created ? Carbon::parse($created, config('app.timezone'))->toIso8601String() : null,
+            'user_id'            => $adminId ? (int) $adminId : null,
+            'leave_balance_days' => $balance,
+        ];
     }
 
     /**
@@ -2435,6 +2501,144 @@ class TimeAndAttendanceController extends Controller
         }
     }
 
+    /**
+     * GET timeandattendance/day-people?date=YYYY-MM-DD (default today): every active employee the
+     * caller may see (HR/GM whole resort, HOD/EXCOM own department) with their status for that day.
+     * Status, first match wins:
+     *   on_leave   approved leave covering the date (or roster/attendance FullDayLeave)
+     *   present    a punch with a real check-in time
+     *   day_off    roster (or attendance) DayOff
+     *   absent     attendance row marked Absent; or a past date with no punch;
+     *              or today after the rostered shift has ended with no punch
+     *   not_in_yet today (or later) and the shift hasn't ended yet / no shift known
+     * `rostered` = a duty_roster_entries row exists for the date. Week = Monday..date.
+     */
+    public function dayPeople(Request $request)
+    {
+        $validator = Validator::make($request->all(), ['date' => 'nullable|date_format:Y-m-d']);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'status' => false, 'errors' => $validator->errors()], 400);
+        }
+
+        $user       = Auth::guard('api')->user();
+        $employee   = $user->GetEmployee;
+        if (!$employee) {
+            return response()->json(['success' => false, 'status' => false, 'message' => 'Employee record not found.'], 403);
+        }
+        $resort_id  = $user->resort_id;
+
+        try {
+            $tz         = config('app.timezone');
+            $now        = Carbon::now($tz);
+            $date       = $request->input('date') ?: $now->toDateString();
+            $today      = $now->toDateString();
+            $weekStart  = Carbon::parse($date, $tz)->startOfWeek(Carbon::MONDAY)->toDateString();
+            $deptIds    = Common::getScopedDepartmentIds($employee);   // null = whole resort
+
+            $people = Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
+                ->leftJoin('resort_departments as rd', 'rd.id', '=', 'employees.Dept_id')
+                ->where('employees.resort_id', $resort_id)
+                ->where('ra.resort_id', $resort_id)
+                ->where('employees.status', 'Active')
+                ->when($deptIds !== null, fn ($q) => $q->whereIn('employees.Dept_id', $deptIds ?: [0]))
+                ->orderBy('ra.first_name')->orderBy('ra.last_name')
+                ->get(['employees.id', 'employees.Emp_id', 'employees.Admin_Parent_id', 'ra.first_name', 'ra.last_name', 'ra.gender', 'rd.name as department']);
+            $ids = $people->pluck('id')->all();
+
+            $hasTime    = fn ($t) => !in_array(trim((string) $t), ['', '0', '00:00', '00:00:00'], true);
+            $hm         = fn ($t) => $hasTime($t) ? substr(trim((string) $t), 0, 5) : null;
+
+            $roster = DB::table('duty_roster_entries as dre')
+                ->leftJoin('shift_settings as ss', 'ss.id', '=', 'dre.Shift_id')
+                ->where('dre.resort_id', $resort_id)->whereIn('dre.Emp_id', $ids ?: [0])
+                ->whereBetween('dre.date', [$weekStart, $date])
+                ->orderBy('dre.id')
+                ->get(['dre.Emp_id', 'dre.date', 'dre.Status', 'ss.StartTime', 'ss.EndTime']);
+            $rosterToday    = $roster->where('date', $date)->unique('Emp_id')->keyBy('Emp_id');
+            $weekRostered   = $roster->whereNotIn('Status', ['DayOff', 'FullDayLeave'])->groupBy('Emp_id')
+                ->map(fn ($rows) => $rows->pluck('date')->unique()->count());
+
+            $punches = DB::table('parent_attendaces')
+                ->where('resort_id', $resort_id)->whereIn('Emp_id', $ids ?: [0])
+                ->whereBetween('date', [$weekStart, $date])
+                ->orderBy('id')
+                ->get(['Emp_id', 'date', 'Status', 'CheckingTime']);
+            $checkedIn      = $punches->filter(fn ($p) => $hasTime($p->CheckingTime));
+            $weekPresent    = $checkedIn->groupBy('Emp_id')->map(fn ($rows) => $rows->pluck('date')->unique()->count());
+            $punchToday     = $checkedIn->where('date', $date)->groupBy('Emp_id')->map(fn ($rows) => $rows->first());
+            $attStatusToday = $punches->where('date', $date)->groupBy('Emp_id')->map(fn ($rows) => $rows->pluck('Status')->all());
+
+            $leaves = DB::table('employees_leaves as el')
+                ->leftJoin('leave_categories as lc', 'lc.id', '=', 'el.leave_category_id')
+                ->where('el.resort_id', $resort_id)->whereIn('el.emp_id', $ids ?: [0])
+                ->where('el.status', 'Approved')
+                ->whereDate('el.from_date', '<=', $date)->whereDate('el.to_date', '>=', $date)
+                ->orderByDesc('el.to_date')
+                ->get(['el.emp_id', 'el.to_date', 'lc.leave_type'])
+                ->unique('emp_id')->keyBy('emp_id');
+
+            $pictures = Common::getResortUserPicturesBatch($people->pluck('Admin_Parent_id')->all());
+
+            $rows = $people->map(function ($p) use ($date, $today, $now, $tz, $rosterToday, $weekRostered, $weekPresent, $punchToday, $attStatusToday, $leaves, $pictures, $hm) {
+                $r          = $rosterToday[$p->id] ?? null;
+                $punch      = $punchToday[$p->id] ?? null;
+                $leave      = $leaves[$p->id] ?? null;
+                $attStatus  = $attStatusToday[$p->id] ?? [];
+                $shiftStart = $r ? $hm($r->StartTime) : null;
+                $shiftEnd   = $r ? $hm($r->EndTime) : null;
+
+                if ($leave || ($r && $r->Status === 'FullDayLeave') || in_array('FullDayLeave', $attStatus, true)) {
+                    $status = 'on_leave';
+                } elseif ($punch) {
+                    $status = 'present';
+                } elseif (($r && $r->Status === 'DayOff') || in_array('DayOff', $attStatus, true)) {
+                    $status = 'day_off';
+                } elseif (array_intersect(['Absent', 'Absant'], $attStatus) || $date < $today) {
+                    $status = 'absent';
+                } elseif ($date === $today && $shiftStart && $shiftEnd) {
+                    $end = Carbon::parse($date . ' ' . $shiftEnd, $tz);
+                    if ($end->lessThanOrEqualTo(Carbon::parse($date . ' ' . $shiftStart, $tz))) {
+                        $end->addDay();   // overnight shift
+                    }
+                    $status = $now->lessThan($end) ? 'not_in_yet' : 'absent';
+                } else {
+                    $status = 'not_in_yet';
+                }
+
+                return [
+                    'user_id'            => (int) $p->Admin_Parent_id,
+                    'employee_id'        => (int) $p->id,
+                    'emp_code'           => $p->Emp_id,
+                    'name'               => trim(($p->first_name ?? '') . ' ' . ($p->last_name ?? '')),
+                    'gender'             => $p->gender,
+                    'department'         => $p->department,
+                    'profile_picture'    => $pictures[$p->Admin_Parent_id] ?? Common::getResortUserPicture(null),
+                    'status'             => $status,
+                    'rostered'           => (bool) $r,
+                    'check_in'           => $punch ? $hm($punch->CheckingTime) : null,
+                    'shift_start'        => $shiftStart,
+                    'shift_end'          => $shiftEnd,
+                    'leave_until'        => $leave ? Carbon::parse($leave->to_date)->toDateString() : null,
+                    'leave_type'         => $leave->leave_type ?? null,
+                    'week_present_days'  => (int) ($weekPresent[$p->id] ?? 0),
+                    'week_rostered_days' => (int) ($weekRostered[$p->id] ?? 0),
+                ];
+            })->values();
+
+            return response()->json([
+                'success' => true,
+                'status'  => true,
+                'message' => 'Day attendance by person',
+                'date'    => $date,
+                'total'   => $rows->count(),
+                'people'  => $rows,
+            ]);
+        } catch (\Exception $e) {
+            \Log::error('dayPeople: ' . $e->getMessage(), ['file' => $e->getFile(), 'line' => $e->getLine()]);
+            return response()->json(['success' => false, 'status' => false, 'message' => 'Server error'], 500);
+        }
+    }
+
     public function employeeCheckinCheckoutTime($date)
     {
         if (!Auth::guard('api')->check()) {
@@ -2577,10 +2781,13 @@ class TimeAndAttendanceController extends Controller
                                                                             ->whereNotNull('t3.CheckingTime')
                                                                             ->whereNotNull('t3.CheckingOutTime');
                                                                     })
+                                                                    ->leftJoin('resort_departments as rd', 'rd.id', '=', 'employees.Dept_id')
                                                                     ->where('t1.resort_id', $resort_id)
                                                                     ->whereIn('employees.id', $underEmp_id)
                                                                     ->select(
                                                                         'employees.id',
+                                                                        \DB::raw('MAX(rd.name) as department'),   // additive (mobile Dec-1)
+                                                                        \DB::raw('MAX(employees.Admin_Parent_id) as Admin_Parent_id'),
                                                                         't1.first_name',
                                                                         't1.last_name',
                                                                         \DB::raw("
@@ -2600,10 +2807,10 @@ class TimeAndAttendanceController extends Controller
                                                                     ->groupBy('employees.id', 't1.first_name', 't1.last_name', 't1.profile_picture') // Grouping by unique employee fields
                                                                     ->get();
 
-            $employeeAttendance                             =   $employeeAttendance->map(function ($item) {
-                if ($item->profile_picture === null) {
-                    $item->profile_picture                  =   Common::getResortUserPicture($item->Admin_Parent_id);
-                }
+            // profile_picture was the raw storage path whenever one was set — resolve every row to a URL.
+            $pictures                                       =   Common::getResortUserPicturesBatch($employeeAttendance->pluck('Admin_Parent_id')->all());
+            $employeeAttendance                             =   $employeeAttendance->map(function ($item) use ($pictures) {
+                $item->profile_picture                      =   $pictures[$item->Admin_Parent_id] ?? Common::getResortUserPicture(null);
                 return $item;
             })->toArray();
 
@@ -3743,37 +3950,49 @@ class TimeAndAttendanceController extends Controller
                 return response()->json(['success' => false, 'message' => 'You are not authorized to approve this overtime.'], 403);
             }
 
-            if ($parentAttendance) {
-                $shiftData                              =   ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();
-
-                // Convert "HH:mm" to total minutes function
-                function timeToMinutes($time)
-                {
-                    list($hours, $minutes)              = explode(':', $time);
-                    return ((int)$hours * 60) + (int)$minutes;
-                }
-
-                // Convert both times to minutes
-                $dayWiseTotalMinutes                    = timeToMinutes($parentAttendance->DayWiseTotalHours);
-                $shiftTotalMinutes                      = timeToMinutes($shiftData->TotalHours);
-
-                // Compare after normalization
-                if ($shiftData) {
-                    if ($request->ot_status == 'Approved') {
-                        if ($dayWiseTotalMinutes === $shiftTotalMinutes || $shiftTotalMinutes <= $dayWiseTotalMinutes) {
-                            $parentAttendance->OTApproved_By =   $emp_id;
-                            $parentAttendance->OTStatus      =   $request->ot_status;
-                            $parentAttendance->save();
-                        }
-                    } else {
-                        $parentAttendance->DayWiseTotalHours    =   $shiftData->TotalHours;
-                        $parentAttendance->OTApproved_By        =   $emp_id;
-                        $parentAttendance->note                 =   $request->note;
-                        $parentAttendance->OTStatus             =   $request->ot_status;
-                        $parentAttendance->save();
-                    }
-                }
+            if (!$parentAttendance) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Overtime record not found.'], 404);
             }
+
+            $shiftData                                  =   ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();
+            if (!$shiftData) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'No shift is set for this attendance, so the overtime cannot be decided.'], 422);
+            }
+
+            // Convert "HH:mm" to total minutes (a closure: a named function declared
+            // here fataled "cannot redeclare" on the second call in the same process).
+            $timeToMinutes                              =   function ($time) {
+                [$hours, $minutes]                      =   array_pad(explode(':', (string) $time), 2, 0);
+                return ((int)$hours * 60) + (int)$minutes;
+            };
+
+            // Convert both times to minutes
+            $dayWiseTotalMinutes                        =   $timeToMinutes($parentAttendance->DayWiseTotalHours);
+            $shiftTotalMinutes                          =   $timeToMinutes($shiftData->TotalHours);
+
+            if ($request->ot_status == 'Approved') {
+                if ($dayWiseTotalMinutes === $shiftTotalMinutes || $shiftTotalMinutes <= $dayWiseTotalMinutes) {
+                    $parentAttendance->OTApproved_By     =   $emp_id;
+                    $parentAttendance->OTStatus          =   $request->ot_status;
+                    $parentAttendance->save();
+                } else {
+                    // Used to save nothing and still answer "Over time is Approved".
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Overtime cannot be approved: the hours worked are less than the shift length.'], 422);
+                }
+            } else {
+                $parentAttendance->DayWiseTotalHours    =   $shiftData->TotalHours;
+                $parentAttendance->OTApproved_By        =   $emp_id;
+                $parentAttendance->note                 =   $request->note;
+                $parentAttendance->OTStatus             =   $request->ot_status;
+                $parentAttendance->save();
+            }
+
+            // The T&A overtime screens read employee_overtimes — carry the decision there too.
+            Common::mirrorAttendanceOvertimeDecision($parentAttendance->id, $request->ot_status, $user->id, $request->note);
+            $parentAttendance->refresh();
 
             DB::commit(); // Commit transaction
 

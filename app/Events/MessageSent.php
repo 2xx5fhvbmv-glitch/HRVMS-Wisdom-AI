@@ -2,6 +2,9 @@
 namespace App\Events;
 
 use App\Models\Conversation;
+use App\Models\ResortAdmin;
+use App\Helpers\StorageHelper;
+use App\Http\Controllers\API\ChatBoat\ConversationController;
 use Illuminate\Broadcasting\Channel;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PresenceChannel; 
@@ -39,13 +42,22 @@ class MessageSent implements ShouldBroadcastNow
 
     public function broadcastWith()
     {
+        // Same shape as a chat view message: attachment is the signed URL (the raw storage path used to go out,
+        // which no client can open), plus message_type / attachment_name / file_size and the sender's name.
+        $path = $this->message->attachment;
+        $meta = $path ? (ConversationController::attachmentMeta($this->message->resort_id, [$path])[$path] ?? []) : [];
+
         return [
             'id' => $this->message->id,
             'sender_id' => $this->message->sender_id,
+            'sender_name' => optional(ResortAdmin::where('resort_id', $this->message->resort_id)->find($this->message->sender_id))->full_name,
             'message' => $this->message->message,
             'type' => $this->message->type,
             'type_id' => $this->message->type_id,
-            'attachment' => $this->message->attachment,
+            'attachment' => $path ? StorageHelper::temporaryUrl($path) : $path,
+            'message_type' => ConversationController::messageType($path),
+            'attachment_name' => $path ? ($meta['name'] ?? basename($path)) : null,
+            'file_size' => $meta['size'] ?? null,
             'created_at' => $this->message->created_at->toDateTimeString(),
         ];
     }

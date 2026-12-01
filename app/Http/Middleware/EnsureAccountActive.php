@@ -35,6 +35,9 @@ class EnsureAccountActive
         }
 
         if (!$user || $this->isAllowed($user)) {
+            if ($user instanceof \App\Models\ResortAdmin && !($request->hasSession() && $request->session()->has('impersonated_by'))) {
+                $this->touchLastSeen($user);
+            }
             return $next($request);
         }
 
@@ -51,6 +54,18 @@ class EnsureAccountActive
         $request->session()->invalidate();
         $request->session()->regenerateToken();
         return redirect()->route('resort.loginindex')->with('error', 'Your account is deactivated.');
+    }
+
+    /** Chat "last seen": resort_admins.last_seen_at, written at most once a minute per user; never fails the request. */
+    private function touchLastSeen($user): void
+    {
+        try {
+            if (\Cache::add('last_seen_at:' . $user->id, 1, 60)) {
+                \DB::table('resort_admins')->where('id', $user->id)->update(['last_seen_at' => now()]);
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('EnsureAccountActive: last_seen_at update failed: ' . $e->getMessage());
+        }
     }
 
     /**

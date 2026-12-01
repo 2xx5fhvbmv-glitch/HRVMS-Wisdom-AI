@@ -46,7 +46,7 @@ class ChatController extends Controller
                     $lastMessage = Conversation::where('resort_id', $resort->resort_id)
                          ->where('type', 'individual')
                          ->where('type_id', $employee->id)
-                         ->latest('created_at')
+                         ->latest('created_at')->latest('id')
                          ->first();
 
                     return [
@@ -68,7 +68,7 @@ class ChatController extends Controller
                     $lastMessage = Conversation::where('resort_id', $resort->resort_id)
                          ->where('type', 'group')
                          ->where('type_id', $group->id)
-                         ->latest('created_at')
+                         ->latest('created_at')->latest('id')
                          ->first();
 
                     return [
@@ -81,7 +81,7 @@ class ChatController extends Controller
                     ];
                });
 
-          $chats = $chatWithEmp->merge($chatInGroups);
+          $chats = $chatWithEmp->toBase()->merge($chatInGroups);
 
           return view('resorts.chat.index', compact('page_title', 'resort', 'chats'));
      }

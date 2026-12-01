@@ -82,6 +82,7 @@ return [
     // Rows keyed by a demo login (resort_admins.id): table => [column, optional extra where].
     'admin_columns' => [
         'admin_notification_dismissals' => ['resort_admin_id'],
+        'deactivated_repo_password_accounts' => ['resort_admin_id'],
         'oauth_access_tokens'           => ['user_id'],
         'oauth_auth_codes'              => ['user_id'],
         'personal_access_tokens'        => ['tokenable_id', ['tokenable_type', 'App\\Models\\ResortAdmin']],

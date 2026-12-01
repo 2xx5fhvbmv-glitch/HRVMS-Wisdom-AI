@@ -205,7 +205,19 @@ class ProfileController extends Controller
           unset($profileArray['get_employee']['allowance']);
         }
 
-        return response()->json(['success' => true, 'profile' => $profileArray,]);
+        // Info-update requests still waiting on HR, so the app can mark those sections "pending approval".
+        $employeeId = optional($profile->GetEmployee)->id;
+        $pendingChanges = $employeeId
+          ? EmployeeInfoUpdateRequest::where('resort_id', $this->resort_id)->where('employee_id', $employeeId)
+              ->where('status', 'Pending')->orderByDesc('id')->get(['title', 'created_at'])
+              ->map(fn ($r) => ['section' => $r->title, 'requested_at' => optional($r->created_at)->toIso8601String()])->values()
+          : collect();
+
+        // Every active employee owns a categorized root folder (My Drive) — say so from the folder itself.
+        $hasMyDrive = $employeeId && \App\Models\FilemangementSystem::where('resort_id', $this->resort_id)
+          ->where('Folder_Name', $profile->GetEmployee->Emp_id)->where('Folder_Type', 'categorized')->where('UnderON', 0)->exists();
+
+        return response()->json(['success' => true, 'profile' => $profileArray, 'pending_changes' => $pendingChanges, 'has_my_drive' => (bool) $hasMyDrive]);
       }
 
       if (!$profile) {
@@ -241,7 +253,12 @@ class ProfileController extends Controller
           $fail('Enter the phone number with its country code, e.g. +960 7654321.');
         }
       }],
+      // Optional — same HR-approval flow as the fields above (InfoUpdateController writes them onto employees).
+      'passport_number'                             => ['nullable', 'string', 'max:20', 'regex:/^[A-Za-z0-9]+$/'],
+      'present_address'                             => ['nullable', 'string', 'max:500', 'regex:/^[^<>]*$/'],
     ], [
+      'passport_number.regex' => 'A passport number can only contain letters and digits.',
+      'present_address.regex' => 'The address cannot contain < or > characters.',
       'first_name.regex'  => 'A name can only contain letters, spaces, dots and hyphens.',
       'middle_name.regex' => 'A name can only contain letters, spaces, dots and hyphens.',
       'last_name.regex'   => 'A name can only contain letters, spaces, dots and hyphens.',
@@ -263,7 +280,7 @@ class ProfileController extends Controller
       // approval side (resortAdminFields + the dob date-normalize branch)
       // and show_details.blade.php already special-case for this request
       // type.
-      $personalInfoFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'dob', 'address_line_1', 'address_line_2'];
+      $personalInfoFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'dob', 'address_line_1', 'address_line_2', 'passport_number', 'present_address'];
 
       EmployeeInfoUpdateRequest::create([
         'resort_id'                                   => $this->resort_id,
@@ -358,20 +375,23 @@ class ProfileController extends Controller
   public function changePassword(Request $request)
   {
     // `success` (like the other endpoints) plus `status` for app builds that still read it.
-    $reply = fn (bool $ok, string $message) => response()->json(['success' => $ok, 'status' => $ok, 'message' => $message]);
+    // Failures may also carry a machine `code` the app can branch on; `message` stays the human text.
+    $reply = fn (bool $ok, string $message, ?string $code = null) => response()->json(
+      ['success' => $ok, 'status' => $ok, 'message' => $message] + ($code ? ['code' => $code] : [])
+    );
     try {
       $employee = Auth::guard('api')->user();
 
       // The current password first, under the same lockout as login: a stolen app token must not allow unlimited
       // guesses at it (mobile QA #17). Locked accounts are refused before any password is checked.
       if (Common::isAccountLocked($employee)) {
-        return $reply(false, 'Too many wrong passwords. Please try again in a few minutes.');
+        return $reply(false, 'Too many wrong passwords. Please try again in a few minutes.', 'account_locked');
       }
       if (!$request->filled('old_password') || !Hash::check((string) $request->old_password, $employee->password)) {
         Common::registerFailedLogin($employee);
-        return $reply(false, Common::isAccountLocked($employee)
-          ? 'Too many wrong passwords. Please try again in a few minutes.'
-          : 'Old password is incorrect');
+        return Common::isAccountLocked($employee)
+          ? $reply(false, 'Too many wrong passwords. Please try again in a few minutes.', 'account_locked')
+          : $reply(false, 'Old password is incorrect', 'current_password_wrong');
       }
       Common::registerSuccessfulLogin($employee);
 
@@ -385,13 +405,24 @@ class ProfileController extends Controller
         return $reply(false, 'Confirm password does not match');
       }
 
+      // No password history is kept — the only reuse we can detect is the current password itself.
+      if (Hash::check((string) $request->password, $employee->password)) {
+        return $reply(false, 'The new password must be different from your current password.', 'password_reused');
+      }
       // Same policy as the web reset flows — this writes the same
       // resort_admins.password the web login checks.
+      // Strength first, then the breach check separately, so each gets its own code.
       $validator = \Validator::make($request->only('password'), [
-        'password' => [PasswordRule::min(12)->mixedCase()->numbers()->uncompromised()],
+        'password' => [PasswordRule::min(12)->mixedCase()->numbers()],
       ]);
       if ($validator->fails()) {
-        return $reply(false, $validator->errors()->first('password'));
+        return $reply(false, $validator->errors()->first('password'), 'password_too_weak');
+      }
+      $validator = \Validator::make($request->only('password'), [
+        'password' => [PasswordRule::min(12)->uncompromised()],
+      ]);
+      if ($validator->fails()) {
+        return $reply(false, $validator->errors()->first('password'), 'password_breached');
       }
 
       if (\App\Models\ResortAdmin::isSharedDemoLogin($employee->email)) {
@@ -659,17 +690,32 @@ class ProfileController extends Controller
       try {
         // signature_img is encrypted at rest — decrypt to a short-lived
         // plaintext temp object before presigning, same pattern as
-        // FileManageController::ShareFile().
-        $decrypted = Common::decryptFileBytes(StorageHelper::get($resortAdmin->signature_img));
-        $viewPath = 'temp/sig_view_' . $resortAdmin->id . '_' . time() . '.png';
-        StorageHelper::put($viewPath, $decrypted);
-        $signatureUrl = StorageHelper::temporaryUrl($viewPath, 30);
+        // FileManageController::ShareFile(). One copy per signature file,
+        // reused 25 min (URL lives 30); it used to write a new file on every
+        // call. The decrypted_ prefix lets filemanagement:cleanup-temp-files
+        // delete it after an hour.
+        $sigPath = $resortAdmin->signature_img;
+        $signatureUrl = \Cache::remember('sig_view_url_' . md5($sigPath), now()->addMinutes(25), function () use ($sigPath, $resortAdmin) {
+          $viewPath = 'temp/decrypted_sig_view_' . $resortAdmin->id . '_' . md5($sigPath) . '.png';
+          StorageHelper::put($viewPath, Common::decryptFileBytes(StorageHelper::get($sigPath)));
+          return StorageHelper::temporaryUrl($viewPath, 30);
+        });
       } catch (\Exception $e) {
         \Log::warning('getSignature: failed to decrypt signature for admin ' . $resortAdmin->id . ': ' . $e->getMessage());
       }
     }
 
-    return response()->json(['success' => true, 'signature_url' => $signatureUrl]);
+    // When the signature file was last saved (no column of its own — resort_admins.updated_at moves on any profile edit).
+    $updatedAt = null;
+    if ($signatureUrl) {
+      try {
+        $updatedAt = \Carbon\Carbon::createFromTimestamp(StorageHelper::disk()->lastModified($resortAdmin->signature_img))->toIso8601String();
+      } catch (\Throwable $e) {
+        $updatedAt = null;
+      }
+    }
+
+    return response()->json(['success' => true, 'signature_url' => $signatureUrl, 'updated_at' => $updatedAt]);
   }
 
   public function getVisaCategory()
@@ -686,6 +732,9 @@ class ProfileController extends Controller
       // Which categories have a document, so the app needn't call visa-data per category (mobile QA #11).
       $filed = VisaEmployeeExpiryData::where('employee_id', Auth::guard('api')->user()->GetEmployee->id)->pluck('DocumentName')->all();
       $response['has_data']                             = collect($visaCategories)->map(fn ($label, $key) => in_array($key, $filed, true));
+      $employee                                         = Auth::guard('api')->user()->GetEmployee;
+      $response['dates']                                = collect($visaCategories)->map(fn ($label, $key) => $this->visaDates($employee, $key));
+      $response['hr_contact']                           = $this->visaHrContact($employee);
 
       return response()->json($response);
     } catch (\Exception $e) {
@@ -708,10 +757,13 @@ class ProfileController extends Controller
                                                               ->where('DocumentName', $categoryType)
                                                               ->first();
       if (!$VisaEmployeeExpiryData) {
-        return response()->json(['success' => false, 'message' => 'No visa data found for this category'], 200);
+        return response()->json(['success' => false, 'message' => 'No visa data found for this category', 'hr_contact' => $this->visaHrContact($user->GetEmployee)], 200);
       }
 
       $VisaEmployeeExpiryData->file_url                 = Common::GetAWSFile($VisaEmployeeExpiryData->File_child_id,$user->GetEmployee->resort_id);
+      $dates                                            = $this->visaDates($user->GetEmployee, $categoryType);
+      $VisaEmployeeExpiryData->issue_date               = $dates['issue_date'];
+      $VisaEmployeeExpiryData->expiry_date              = $dates['expiry_date'];
 
       // Decode Ai_extracted_data JSON string to array
       if (!empty($VisaEmployeeExpiryData->Ai_extracted_data)) {
@@ -742,7 +794,8 @@ class ProfileController extends Controller
       return response()->json([
                 'success'                               => true,
                 'message'                               => 'Visa data fetched successfully',
-                'visa_data'                             => $VisaEmployeeExpiryData
+                'visa_data'                             => $VisaEmployeeExpiryData,
+                'hr_contact'                            => $this->visaHrContact($user->GetEmployee),
             ]);
     } catch (\Exception $e) {
       \Log::emergency("File: " . $e->getFile());
@@ -750,6 +803,107 @@ class ProfileController extends Controller
       \Log::error($e->getMessage());
       return response()->json(['success' => false, 'message' => 'Server error'], 500);
     }
+  }
+
+  /**
+   * Who the employee should contact about visa documents: the resort's HR Manager. From the resort's HR
+   * people (Common::getResortHrEmployeeIds), prefer a position titled "HR / Human Resources Manager", then
+   * the most senior rank (1 EXCOM, 2 HOD, 3 HR), then the oldest record. Never the employee themselves.
+   */
+  private function visaHrContact($employee): ?array
+  {
+    if (!$employee) {
+      return null;
+    }
+    $isManagerTitle = fn ($e) => (bool) preg_match('/\b(hr|human\s+resources?)\s+manager\b/i', optional($e->position)->position_title ?? '');
+    $rankOrder = ['1' => 0, '2' => 1, '3' => 2];
+    $hr = Employee::with(['resortAdmin', 'position'])
+      ->where('resort_id', $employee->resort_id)
+      ->whereIn('id', Common::getResortHrEmployeeIds($employee->resort_id))
+      ->where('id', '!=', $employee->id)
+      ->get()
+      ->filter(fn ($e) => $e->resortAdmin)
+      ->sortBy([
+        fn ($a, $b) => (int) $isManagerTitle($b) <=> (int) $isManagerTitle($a),
+        fn ($a, $b) => ($rankOrder[(string) $a->rank] ?? 9) <=> ($rankOrder[(string) $b->rank] ?? 9),
+        ['id', 'asc'],
+      ])
+      ->first();
+    if (!$hr) {
+      return null;
+    }
+    return [
+      'user_id'         => $hr->resortAdmin->id,
+      'name'            => trim($hr->resortAdmin->first_name . ' ' . $hr->resortAdmin->last_name),
+      'profile_picture' => Common::getResortUserPicture($hr->resortAdmin->id),
+    ];
+  }
+
+  /**
+   * issue_date / expiry_date (Y-m-d or null) for one visa category. Structured columns first — the same
+   * ones the web visa screens read (employee_insurances, work_permit_medical_renewals via
+   * Common::visaNextDue; employees.visa_expiry_date / work_permit_expiry_date) — and the AI-extracted
+   * document fields only where no column exists (passport, entry pass, visa issue date).
+   */
+  private function visaDates($employee, string $category): array
+  {
+    $out = ['issue_date' => null, 'expiry_date' => null];
+    if (!$employee) {
+      return $out;
+    }
+    $rid = $employee->resort_id;
+    $eid = $employee->id;
+    $day = function ($v) {
+      $v = trim((string) $v);
+      if ($v === '' || str_starts_with($v, '0000') || in_array(strtolower($v), ['unavailable', 'n/a', 'na', 'not available', 'none', '-', '--'], true)) {
+        return null;
+      }
+      try {
+        return \Carbon\Carbon::parse($v)->toDateString();
+      } catch (\Throwable $e) {
+        return null;
+      }
+    };
+    $ocr = function (string $doc, array $keys) use ($rid, $eid) {
+      $raw = VisaEmployeeExpiryData::where('resort_id', $rid)->where('employee_id', $eid)->where('DocumentName', $doc)->latest('id')->value('Ai_extracted_data');
+      $fields = (is_array($raw) ? $raw : (json_decode((string) $raw, true) ?: []))['extracted_fields'] ?? [];
+      $fields = collect(is_array($fields) ? $fields : [])->mapWithKeys(fn ($v, $k) => [strtolower(rtrim(trim((string) $k), ': ')) => $v]);
+      foreach ($keys as $k) {
+        if (!empty($fields[strtolower($k)])) {
+          return $fields[strtolower($k)];
+        }
+      }
+      return null;
+    };
+    $renewal = function (string $model, string $start, string $end) use ($rid, $eid) {
+      $expiry = Common::visaNextDue($model, $rid, $eid, $end, 'desc');
+      $issue = $expiry ? $model::where('resort_id', $rid)->where('employee_id', $eid)->where($end, $expiry)->value($start) : null;
+      return [$issue, $expiry];
+    };
+
+    switch ($category) {
+      case 'Insurance':
+        [$issue, $expiry] = $renewal(\App\Models\EmployeeInsurance::class, 'insurance_start_date', 'insurance_end_date');
+        $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry ?: $ocr('Other', ['Insurance Expiry Date']))];
+        break;
+      case 'Medical_Report':
+        [$issue, $expiry] = $renewal(\App\Models\WorkPermitMedicalRenewal::class, 'start_date', 'end_date');
+        $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry)];
+        break;
+      case 'Visa':
+        $out = ['issue_date' => $day($ocr('Other', ['Visa Issued Date'])), 'expiry_date' => $day($employee->visa_expiry_date ?: $ocr('Other', ['Visa Expiry Date']))];
+        break;
+      case 'Work_Permit_Card':
+        $out = ['issue_date' => null, 'expiry_date' => $day($employee->work_permit_expiry_date ?: $ocr('Other', ['Work Permit Expiry Date (Expiry On)']))];
+        break;
+      case 'Passport_Copy':
+        $out = ['issue_date' => $day($ocr('Passport_Copy', ['Date of Issue'])), 'expiry_date' => $day($ocr('Passport_Copy', ['Date of Expiry', 'Passport Expiry Date']))];
+        break;
+      case 'Work_Permit_Entry_Pass':
+        $out = ['issue_date' => $day($ocr('Work_Permit_Entry_Pass', ['Entry Pass Issued Date'])), 'expiry_date' => $day($ocr('Work_Permit_Entry_Pass', ['Last Entry Allowed']))];
+        break;
+    }
+    return $out;
   }
 
 }

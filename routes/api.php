@@ -216,6 +216,9 @@ use Illuminate\Support\Facades\Route;
 		//HR Middleware (HR, GM, and HOD/EXCOM for HR department access)
 		Route::middleware(['auth:api', 'check.rank:HR,GM,HOD,EXCOM'])->group(function () {
 
+			// Due soon: document expiries, contract/probation ends, payroll close (HR/GM resort-wide, HOD/EXCOM own dept)
+			Route::get('hr/due-soon', [App\Http\Controllers\API\DueSoonController::class, 'index']);
+
 			//Leave for HR
 			Route::get('resort/leave-dashboard-hr', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboardHR']);
 			Route::get('resort/who-is-on-leave', [App\Http\Controllers\API\LeaveController::class, 'whoIsOnLeave']);
@@ -226,6 +229,7 @@ use Illuminate\Support\Facades\Route;
 			Route::get('timeandattendance/employee-attendance-summary', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummary']);
 			Route::get('timeandattendance/employee-attendance-summary-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummaryList']);
 			Route::post('timeandattendance/hr-time-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hrTimeAttendance']);
+			Route::get('timeandattendance/day-people', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'dayPeople']);
 			//Accommodation HR
 			Route::get('accommodation/accommodation-hr-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'HR_Dashobard']);
 			Route::post('accommodation/get-building-wise-employee', [App\Http\Controllers\API\AccommodationController::class, 'getBuildingWiseEmployee']);
@@ -681,6 +685,7 @@ use Illuminate\Support\Facades\Route;
 		Route::get('notification/active-list', [App\Http\Controllers\API\InAppNotificationController::class, 'activeNotifications']);
 		Route::get('notification/inactive-list', [App\Http\Controllers\API\InAppNotificationController::class, 'inactiveNotifications']);
 		Route::post('notification/mark-read', [App\Http\Controllers\API\InAppNotificationController::class, 'markRead']);
+		Route::post('notifications/{id}/dismiss', [App\Http\Controllers\API\InAppNotificationController::class, 'dismiss'])->whereNumber('id');
 
 
 

@@ -10,6 +10,7 @@ use App\Helpers\Common;
 use App\Helpers\StorageHelper;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Validator;
 
 /**
@@ -35,7 +36,8 @@ class JobDescriptionController extends Controller
         $records = JobDescriptionEmployeeRecord::where('employee_id', $employee->id)
             ->orderBy('id', 'DESC')
             ->with('jobDescription:id,Position_id,Department_id')
-            ->get(['id', 'job_description_id', 'status', 'sent_at', 'signed_at', 'decline_reason'])
+            ->get(['id', 'job_description_id', 'status', 'sent_at', 'signed_at', 'decline_reason', 'created_at',
+                'employer_signatory_name', 'employer_signatory_designation', 'employer_name', 'employer_signature_path', 'employee_signature_path'])
             ->map(fn ($r) => [
                 'id'             => $r->id,
                 'job_title'      => optional(ResortPosition::find(optional($r->jobDescription)->Position_id))->position_title,
@@ -45,7 +47,7 @@ class JobDescriptionController extends Controller
                 'sent_at'        => $r->sent_at,
                 'signed_at'      => $r->signed_at,
                 'decline_reason' => $r->decline_reason,
-            ]);
+            ] + $this->signatures($r));
 
         return response()->json(['success' => true, 'data' => $records]);
     }
@@ -75,7 +77,7 @@ class JobDescriptionController extends Controller
             'signed_at'       => $record->signed_at,
             'decline_reason'  => $record->decline_reason,
             'job_description' => ['jobdescription' => optional($jd)->jobdescription],   // same shape the app already reads
-        ];
+        ] + $this->signatures($record);
 
         return response()->json([
             'success' => true,
@@ -109,6 +111,50 @@ class JobDescriptionController extends Controller
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => 'inline; filename="Job Description.pdf"',
         ]);
+    }
+
+    /**
+     * employer_signer: the HR signatory frozen on the record at issue (name/designation columns), signed when
+     * the record was created — the employer signature is snapshotted then and resend doesn't re-sign.
+     * employee_signature_url: the copy snapshotted at consent (Common::snapshotSignature), not the live
+     * profile signature. Both files are encrypted at rest, so each is served as a short-lived decrypted copy.
+     */
+    private function signatures(JobDescriptionEmployeeRecord $r): array
+    {
+        return [
+            'employer_signer' => [
+                'name'          => $r->employer_signatory_name ?: $r->employer_name,
+                'role'          => $r->employer_signatory_designation,
+                'signed_at'     => $r->employer_signature_path ? optional($r->created_at)->toIso8601String() : null,
+                'signature_url' => $this->signatureUrl($r->employer_signature_path),
+            ],
+            'employee_signature_url' => $this->signatureUrl($r->employee_signature_path),
+        ];
+    }
+
+    private function signatureUrl(?string $path): ?string
+    {
+        if (empty($path)) {
+            return null;
+        }
+        // One decrypted copy per signature file, reused for 25 min (the URL lives 30) so a list doesn't write files per call.
+        return Cache::remember('jd_sig_url_' . md5($path), now()->addMinutes(25), function () use ($path) {
+            try {
+                if (!StorageHelper::exists($path)) {
+                    return null;
+                }
+                $bytes = Common::decryptFileBytes(StorageHelper::get($path));
+                if (@getimagesizefromstring($bytes) === false) {
+                    return null;
+                }
+                $viewPath = 'temp/decrypted_jd_sig_' . md5($path) . '.png';   // decrypted_: removed by the hourly temp cleanup
+                StorageHelper::put($viewPath, $bytes);
+                return StorageHelper::temporaryUrl($viewPath, 30);
+            } catch (\Throwable $e) {
+                \Log::warning('JobDescription signatureUrl failed for ' . $path . ': ' . $e->getMessage());
+                return null;
+            }
+        });
     }
 
     // True only when the profile signature actually decrypts to an image,

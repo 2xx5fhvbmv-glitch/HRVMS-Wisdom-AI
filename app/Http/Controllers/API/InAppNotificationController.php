@@ -76,10 +76,13 @@ class InAppNotificationController extends Controller
     }
 
     try {
-        $notifications                                  = $this->ownNotifications()
+        $rows                                           = $this->ownNotifications()
                                                             ->whereIn('status', $statuses)
                                                             ->orderBy('created_at', 'desc')
-                                                            ->get()->map(function ($notification) {
+                                                            ->get();
+        $extras                                         = $this->notificationExtras($rows);
+        $notifications                                  = $rows->filter(fn ($n) => isset($extras[$n->id]))
+                                                            ->map(function ($notification) use ($extras) {
                                                                 if($notification->module == 'Birthday') {
                                                                   $user = Employee::find($notification->request_id);
                                                                   if($notification->request_id != null){
@@ -98,6 +101,7 @@ class InAppNotificationController extends Controller
                                                                   'page_id'         => $notification->page_id ?? null,
                                                                   'type'            => $notification->type ?? null,
                                                                   'request_id'      => $notification->request_id ?? null,
+                                                                ] + $extras[$notification->id] + [
                                                                   // getCreatedAtAttribute() already formats this into the
                                                                   // resort's display format (e.g. "29/06/2026 23:24") —
                                                                   // re-parsing that with Carbon::parse() below crashed the
@@ -128,13 +132,21 @@ class InAppNotificationController extends Controller
                                                                   'page_id'         => 'announcement-detail',
                                                                   'type'            => 'You have a new message',
                                                                   'request_id'      => null,
+                                                                  'category'        => 'update',
+                                                                  'due_date'        => null,
+                                                                  'record'          => null,
+                                                                  'actor'           => null,
+                                                                  'resolved'        => null,
                                                                   '_sort_key'       => $announcement->getRawOriginal('created_at'),
                                                                 ];
-                                                              });
+                                                              })
+                                                              // Same 30-day rule as updates above (announcement wishes are updates).
+                                                              ->filter(fn ($a) => $a['_sort_key'] >= now()->subDays(self::UPDATE_TTL_DAYS)->toDateTimeString())
+                                                              ->values();
 
         // Merge both collections and sort by created_at in descending order
 
-        $merged                                         = collect(array_merge($notifications->all(), $Announcement->all()))
+        $merged                                         = collect(array_merge($notifications->values()->all(), $Announcement->all()))
                                                           ->sortByDesc(function ($item) {
                                                           return \Carbon\Carbon::parse($item['_sort_key']);
                                                           })->values()
@@ -159,6 +171,126 @@ class InAppNotificationController extends Controller
       \Log::error($e->getMessage());
       return response()->json(['success' => false, 'message' => 'Server error'], 500);
     }
+  }
+
+  /** category=update rows older than this drop out of the lists (never deleted). */
+  const UPDATE_TTL_DAYS = 30;
+
+  /** module => [record.module, table, status column or null]. Only modules whose request_id was verified to be that table's id. */
+  const RECORD_MODULES = [
+    'Leave'            => ['leave', 'employees_leaves', 'status'],
+    'Boarding Pass'    => ['boarding_pass', 'employee_travel_passes', 'status'],
+    'Payroll Approval' => ['payroll', 'payroll', null],
+  ];
+
+  /**
+   * Per-row additive fields, batched (one query per linked table + one for actors):
+   * category, due_date, record {module,id}, actor {user_id,name,gender,profile_picture}, resolved.
+   * Rows left out of the result are hidden (category=update older than UPDATE_TTL_DAYS).
+   */
+  private function notificationExtras($rows): array
+  {
+    $cutoff = now()->subDays(self::UPDATE_TTL_DAYS)->toDateTimeString();
+
+    // Record ids per linked table, then one lookup each (resort-scoped) for status.
+    $recordOf = function ($n) {
+      $id = (int) $n->request_id;
+      if ($id <= 0) return null;
+      if (isset(self::RECORD_MODULES[$n->module])) return self::RECORD_MODULES[$n->module][0];
+      // Overtime decisions: request_id = parent_attendaces.id (TimeAndAttendanceController overtime-* page ids).
+      if ($n->module === 'Attendance' && str_starts_with((string) $n->page_id, 'overtime-')) return 'attendance';
+      return null;
+    };
+    $statusByRecord = [];
+    foreach (self::RECORD_MODULES as $module => [$key, $table, $col]) {
+      $ids = $rows->filter(fn ($n) => $recordOf($n) === $key)->pluck('request_id')->unique()->all();
+      if ($col && $ids) {
+        $found = \DB::table($table)->where('resort_id', $this->resort_id)->whereIn('id', $ids)->pluck($col, 'id');
+        foreach ($ids as $id) {
+          // A deleted request has nothing left to act on.
+          $statusByRecord[$key][$id] = isset($found[$id]) ? $found[$id] : null;
+        }
+      }
+    }
+
+    // created_by is the resort_admins.id of whoever was logged in when the row was written (model boot).
+    $actorIds = $rows->map(fn ($n) => (int) $n->getRawOriginal('created_by'))->filter()->unique()->values()->all();
+    $actors = $actorIds
+      ? \App\Models\ResortAdmin::where('resort_id', $this->resort_id)->whereIn('id', $actorIds)->get(['id', 'first_name', 'last_name', 'gender'])->keyBy('id')
+      : collect();
+    $pictures = $actors->isNotEmpty() ? Common::getResortUserPicturesBatch($actors->keys()->all()) : [];
+
+    $out = [];
+    foreach ($rows as $n) {
+      $category = Common::notificationCategory($n->module, $n->page_id, $n->type);
+      $created  = (string) $n->getRawOriginal('created_at');
+      if ($category === 'update' && $created < $cutoff) continue;
+
+      $key    = $recordOf($n);
+      $record = $key ? ['module' => $key, 'id' => (int) $n->request_id] : null;
+      $resolved = null;
+      if ($key && array_key_exists((int) $n->request_id, $statusByRecord[$key] ?? [])) {
+        $status   = $statusByRecord[$key][(int) $n->request_id];
+        $resolved = $status === null || $status !== 'Pending';
+      }
+
+      $a = $actors[(int) $n->getRawOriginal('created_by')] ?? null;
+      $out[$n->id] = [
+        'category' => $category,
+        'due_date' => self::dueDateFromMessage($n->type, $n->message, $created),
+        'record'   => $record,
+        'actor'    => $a ? [
+          'user_id'         => $a->id,
+          'name'            => trim($a->first_name . ' ' . $a->last_name),
+          'gender'          => $a->gender,
+          'profile_picture' => $pictures[$a->id] ?? url(config('settings.default_picture')),
+        ] : null,
+        'resolved' => $resolved,
+      ];
+    }
+    return $out;
+  }
+
+  /**
+   * Only structured-enough formats: the visa expiry reminders
+   * (CheckVisaExpiryReminders: title "<Doc> Expiry Reminder", message "... (N days remaining)").
+   * Due = the day the reminder was written + N — independent of the resort's display date format.
+   */
+  public static function dueDateFromMessage($title, $message, $createdAtRaw): ?string
+  {
+    if (!str_ends_with((string) $title, 'Expiry Reminder') || !$createdAtRaw) return null;
+    if (!preg_match('/\((\d+) days remaining\)/', (string) $message, $m)) return null;
+    return \Carbon\Carbon::parse($createdAtRaw)->addDays((int) $m[1])->toDateString();
+  }
+
+  /**
+   * POST notifications/{id}/dismiss — soft-hide one of the caller's own
+   * notifications (status=deleted, the same value delete_all uses; the row
+   * stays). Pass module="Announcement Wish" to dismiss an announcement item
+   * (its id comes from the announcement_notification table). Someone else's
+   * id, or another resort's, is a 404.
+   */
+  public function dismiss(Request $request, $id)
+  {
+    if (!Auth::guard('api')->check()) {
+      return response()->json(['success' => false, 'status' => false, 'message' => 'Unauthorized'], 401);
+    }
+
+    $row = $request->input('module') === 'Announcement Wish'
+      // The list shows a wish to the announced employee (announcement.employee_id);
+      // announcement_notification.employee_id is the congratulator.
+      ? AnnouncementNotification::where('id', $id)->where('resort_id', $this->resort_id)
+          ->whereIn('announcement_id', Announcement::where('resort_id', $this->resort_id)->where('employee_id', $this->user->GetEmployee->id)->select('id'))
+          ->first()
+      : $this->ownNotifications()->where('id', $id)->first();
+
+    if (!$row) {
+      return response()->json(['success' => false, 'status' => false, 'message' => 'Notification not found'], 404);
+    }
+    $row->status = 'deleted';
+    $row->save();
+
+    return response()->json(['success' => true, 'status' => true, 'message' => 'Notification dismissed']);
   }
 
   /**

@@ -1,30 +1,18 @@
 <html>
 
 <head>
+    <meta charset="utf-8">
     <title>Pdf</title>
     <style>
-        @font-face {
-            font-family: Poppins;
-            src: url('../fonts/Poppins-Bold.eot');
-            src: url('../fonts/Poppins-Bold.eot?#iefix') format('embedded-opentype'), url('../fonts/Poppins-Bold.woff2') format('woff2'), url('../fonts/Poppins-Bold.woff') format('woff'), url('../fonts/Poppins-Bold.ttf') format('truetype'), url('../fonts/Poppins-Bold.svg#Poppins-Bold') format('svg');
-            font-weight: 700;
-            font-style: normal;
-            font-display: swap
-        }
-
-        @font-face {
-            font-family: Poppins;
-            src: url('../fonts/Poppins-Regular.eot');
-            src: url('../fonts/Poppins-Regular.eot?#iefix') format('embedded-opentype'), url('../fonts/Poppins-Regular.woff2') format('woff2'), url('../fonts/Poppins-Regular.woff') format('woff'), url('../fonts/Poppins-Regular.ttf') format('truetype'), url('../fonts/Poppins-Regular.svg#Poppins-Regular') format('svg');
-            font-weight: 400;
-            font-style: normal;
-            font-display: swap
-        }
-
         table {
             font-size: 14px;
             font-weight: 400;
             border-collapse: collapse;
+        }
+
+        /* DejaVu Sans ships with DomPDF and covers accented / non-Latin characters that Poppins rendered as "?". */
+        body, table, td, div {
+            font-family: 'DejaVu Sans', sans-serif;
         }
 
         body {
@@ -60,13 +48,13 @@
         .jd-body {
             padding: 12px 15px;
             font-size: 13px;
-            font-family: 'Poppins', sans-serif;
+            font-family: 'DejaVu Sans', sans-serif;
         }
 
         .jd-sign-wrap {
             page-break-inside: avoid;
             padding: 12px 15px;
-            font-family: 'Poppins', sans-serif;
+            font-family: 'DejaVu Sans', sans-serif;
         }
 
         .jd-sign-table {
@@ -121,7 +109,7 @@
 
     <div class="pdf-container">
         <table id="tablePrint"
-            style="width: 100%;font-family: 'Poppins', sans-serif;    border-spacing: 0;background-color: hsla(190, 98%, 16%, 0.05);">
+            style="width: 100%;font-family: 'DejaVu Sans', sans-serif;    border-spacing: 0;background-color: hsla(190, 98%, 16%, 0.05);">
             <tr>
                 <td style="background-color: #014653;padding: 0;">
                     <table style="width: 100%;    border-spacing: 0;">
@@ -158,15 +146,15 @@
                         </tr>
                         <tr>
                             <td class="jd-label">Address</td>
-                            <td>{{ $record->employer_address ?? '-' }}</td>
+                            <td>{{ $record->employer_address ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Nationality</td>
-                            <td>{{ $record->employer_nationality ?? '-' }}</td>
+                            <td>{{ $record->employer_nationality ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Type of Work</td>
-                            <td>{{ $record->employer_type_of_work ?? '-' }}</td>
+                            <td>{{ $record->employer_type_of_work ?? '' }}</td>
                         </tr>
                     </table>
                 </td>
@@ -185,23 +173,23 @@
                         </tr>
                         <tr>
                             <td class="jd-label">Permanent Address</td>
-                            <td>{{ $record->employee_permanent_address ?? '-' }}</td>
+                            <td>{{ $record->employee_permanent_address ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Current Address</td>
-                            <td>{{ $record->employee_current_address ?? '-' }}</td>
+                            <td>{{ $record->employee_current_address ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Identity Card Number</td>
-                            <td>{{ $record->employee_id_card_number ?? '-' }}</td>
+                            <td>{{ $record->employee_id_card_number ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Date of Birth</td>
-                            <td>{{ optional($record->employee_dob)->format('d M Y') ?? '-' }}</td>
+                            <td>{{ optional($record->employee_dob)->format('d M Y') ?? '' }}</td>
                         </tr>
                         <tr>
                             <td class="jd-label">Nationality</td>
-                            <td>{{ $record->employee_nationality ?? '-' }}</td>
+                            <td>{{ $record->employee_nationality ?? '' }}</td>
                         </tr>
                     </table>
                 </td>
@@ -232,8 +220,8 @@
                             <div class="jd-sign-line"></div>
                         @endif
                         <div class="jd-sign-row">Name: {{ $employerName }}</div>
-                        <div class="jd-sign-row">ID Card Number: {{ $record->employer_signatory_id_card_number ?: '-' }}</div>
-                        <div class="jd-sign-row">Designation: {{ $record->employer_signatory_designation ?: '-' }}, {{ $record->employer_name }}</div>
+                        <div class="jd-sign-row">ID Card Number: {{ $record->employer_signatory_id_card_number ?: '' }}</div>
+                        <div class="jd-sign-row">Designation: {{ collect([$record->employer_signatory_designation, $record->employer_name])->filter()->implode(', ') }}</div>
                         <div class="jd-sign-row">Date: {{ $employerSigUri && $record->sent_at ? $record->sent_at->format('d M Y, h:i A') : '' }}</div>
                         @if ($employerSigUri)
                             <div class="jd-sign-caption">Electronically signed</div>
@@ -248,8 +236,8 @@
                             <div class="jd-sign-line"></div>
                         @endif
                         <div class="jd-sign-row">Name: {{ $record->employee_full_name }}</div>
-                        <div class="jd-sign-row">ID Card Number: {{ $record->employee_id_card_number ?: '-' }}</div>
-                        <div class="jd-sign-row">Permanent Address: {{ $record->employee_permanent_address ?: '-' }}</div>
+                        <div class="jd-sign-row">ID Card Number: {{ $record->employee_id_card_number ?: '' }}</div>
+                        <div class="jd-sign-row">Permanent Address: {{ $record->employee_permanent_address ?: '' }}</div>
                         <div class="jd-sign-row">Date: {{ $employeeSigUri && $record->signed_at ? $record->signed_at->format('d M Y, h:i A') : '' }}</div>
                         @if ($employeeSigUri)
                             <div class="jd-sign-caption">Electronically signed</div>
@@ -260,7 +248,7 @@
             <div class="jd-sign-caption" style="margin-top:10px;">Every page of this document must be signed; the last page must also be fingerprinted / stamped.</div>
         </div>
 
-        <table style="width:100%;border-spacing:0;font-family:'Poppins',sans-serif;">
+        <table style="width:100%;border-spacing:0;font-family:'DejaVu Sans',sans-serif;">
             <tr>
                 <td style="background-color:    #014653;color: #fff;font-size: 14px;font-weight: 400; line-height: 21px;padding:10px 15px 10px 15px ;"> {!! \Mews\Purifier\Facades\Purifier::clean((string) ($sitesettings->Footer ?? ''), 'richtext') !!}</td>
             </tr>

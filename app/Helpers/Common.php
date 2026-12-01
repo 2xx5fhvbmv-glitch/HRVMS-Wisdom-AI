@@ -1672,7 +1672,7 @@ class Common
         return $out;
     }
 
-    public static function nofitication($resortid,$type,$Msgid= 0,$Budget_id=0,$other='',$sendto='',$moduleName="",$pageId=null)
+    public static function nofitication($resortid,$type,$Msgid= 0,$Budget_id=0,$other='',$sendto='',$moduleName="",$pageId=null, array $pushData = [])
     {
         if($type==1)
         {
@@ -1784,7 +1784,12 @@ class Common
                 try {
                     $recipient = Employee::find($sendto);
                     if ($recipient && !empty($recipient->device_token)) {
-                        self::sendPushNotificationForMobile([$recipient->device_token], $name, $message, $moduleName, null, null, null, null);
+                        self::sendPushNotificationForMobile([$recipient->device_token], $name, $message, $moduleName, null, null, null, null, array_merge([
+                            'notification_id' => $message1->id,
+                            'category'        => self::notificationCategory($moduleName, $pageId, $name),
+                            'request_id'      => $request_id,
+                            'page_id'         => $pageId,
+                        ], $pushData));
                     }
                 } catch (\Exception $e) {
                     \Log::warning('nofitication() type=10 push failed: ' . $e->getMessage());
@@ -5249,12 +5254,41 @@ class Common
     }
 
     /**
+     * Mobile notification category — approval | deadline | follow_up | update —
+     * derived only from module + page_id + title (the notification's `type`),
+     * never the free-text message. Rules run in order, first match wins:
+     *   1. module Chat / Birthday / Announcement Wish / People - Announcement / Calendar / DutyRoster -> update
+     *   2. reminder | overdue | expir | deadline                                   -> deadline
+     *   3. statement required | scheduled | assigned | assignment | invitation | forwarded |
+     *      survey request | kpi(s) created | manning request | ...case | appeal filed |
+     *      task delegation | self review completed                                  -> follow_up
+     *   4. approved | rejected | cancel | completed | finalized | confirm | accepted |
+     *      paid | denied | on hold | progress | update(d) (not "update request")    -> update
+     *   5. request | approval required | awaiting | needs | response received |
+     *      re-submitted | exactly "Resignation"                                   -> approval
+     *   6. anything else                                                           -> update
+     * Shared by the in-app list (InAppNotificationController) and the FCM data payload.
+     */
+    public static function notificationCategory($module, $pageId = null, $title = null): string
+    {
+        if (in_array(trim((string) $module), ['Chat', 'Birthday', 'Announcement Wish', 'People - Announcement', 'Calendar', 'DutyRoster'], true)) {
+            return 'update';
+        }
+        $s = strtolower(trim($title . ' ' . $pageId));
+        if (preg_match('/reminder|overdue|expir|deadline/', $s)) return 'deadline';
+        if (preg_match('/statement required|scheduled|sceduled|assigned|assignment|invitation|forwarded|survey request|kpis? created|manning request|case\b|appeal filed|task delegation|self review completed/', $s)) return 'follow_up';
+        if (preg_match('/approved|rejected|cancel|completed|finalized|confirm|accepted|paid|denied|on hold|progress|updated?(?![ -]request)/', $s)) return 'update';
+        if (preg_match('/request|approval required|awaiting|needs|response received|re-submitted|^resignation$/', $s)) return 'approval';
+        return 'update';
+    }
+
+    /**
      * Fan-out a notification to a list of employee IDs. One resort_notifications row per
      * recipient (so the notification bell's user_id filter resolves it correctly) plus a
      * single mobile push to the whole list. Each DB write is isolated so one failure doesn't
      * block the rest. `$requestId` is the entity id (cycle id, KPI id, etc.) for deep-linking.
      */
-    public static function notifyEmployees($resortId, array $empIds, $title, $message, $module = 'Performance', $requestId = null, $pageId = null)
+    public static function notifyEmployees($resortId, array $empIds, $title, $message, $module = 'Performance', $requestId = null, $pageId = null, array $pushData = [])
     {
         $empIds = array_values(array_unique(array_filter($empIds)));
         if (empty($empIds)) return;
@@ -5277,7 +5311,7 @@ class Common
         foreach ($empIds as $empId) {
             try {
                 event(new \App\Events\ResortNotificationEvent(
-                    self::nofitication($resortId, 10, $title, $message, $requestId, $empId, $module, $pageId)
+                    self::nofitication($resortId, 10, $title, $message, $requestId, $empId, $module, $pageId, $pushData)
                 ));
             } catch (\Exception $e) {
                 \Log::warning("notifyEmployees emp {$empId} failed: " . $e->getMessage());
@@ -5286,7 +5320,9 @@ class Common
 
         try {
             // Pass skipDbInsert=true — Common::nofitication() above already wrote one
-            // row per recipient; sendMobileNotification would otherwise duplicate them.
+            // row per recipient AND sent its FCM push; with skipDbInsert
+            // sendMobileNotification no longer pushes again (it used to: every
+            // notifyEmployees recipient got the same push twice).
             self::sendMobileNotification($resortId, 2, null, null, $title, $message, $module, $empIds, $requestId, true, $pageId);
         } catch (\Exception $e) {
             \Log::warning('notifyEmployees mobile push failed: ' . $e->getMessage());
@@ -10148,7 +10184,7 @@ class Common
         return $letters . $numbers;
     }
 
-    public static function sendMobileNotification($resortId,$type,$feedbackFormId,$trainingId,$title,$message,$module,$sendto,$request_id = null, $skipDbInsert = false, $pageId = null)
+    public static function sendMobileNotification($resortId,$type,$feedbackFormId,$trainingId,$title,$message,$module,$sendto,$request_id = null, $skipDbInsert = false, $pageId = null, array $pushData = [])
     {
         // $sendto must be employees.id. Passing a resort_admins.id (or any
         // other id-domain) here fails completely silently downstream — no
@@ -10174,6 +10210,7 @@ class Common
 
         // Only store in ResortNotification if type is NOT 3, AND the caller didn't
         // already insert via Common::nofitication() (which would double the DB rows).
+        $rowIdByEmp                     =   [];   // employees.id => resort_notifications.id, for the push's notification_id
         if ($type != 3 && !$skipDbInsert) {
             $ids                        =   [];
             $statusData                 =   [];
@@ -10192,6 +10229,7 @@ class Common
                 ]);
 
                 $ids[]                  =   $resNotification->id;
+                $rowIdByEmp[$send]      =   $resNotification->id;
                 $statusData[]           =   $resNotification->status;
                 $time[]                 =   $resNotification->created_at;
             }
@@ -10353,13 +10391,19 @@ class Common
         // hits FCM directly and IS configured (FCM_PROJECT_ID etc. are set)
         // — already used by SOS/Announcement/Maintenance and confirmed
         // working there, so route every caller's push through it too.
+        //
+        // skipDbInsert=true means the caller already ran nofitication(type 10),
+        // which wrote the rows AND sent the FCM push — pushing here too
+        // delivered every such notification twice (notifyEmployees + the KPI
+        // callers). One push per device per notification.
         try {
-            // sendPushNotificationForMobile() decodes/flattens each raw
-            // device_token value itself now (one employee can have several
-            // devices) — no need to do it twice here.
-            $deviceTokens = Employee::whereIn('id', (array) $sendto)->pluck('device_token')->filter();
-            if ($deviceTokens->isNotEmpty()) {
-                self::sendPushNotificationForMobile($deviceTokens, $title, $message, $module, null, null, null, null);
+            if (!$skipDbInsert) {
+                $base = ['category' => self::notificationCategory($module, $pageId, $title), 'request_id' => $request_id, 'page_id' => $pageId];
+                // One send per recipient so each phone gets its own in-app row id.
+                foreach (Employee::whereIn('id', (array) $sendto)->whereNotNull('device_token')->get(['id', 'device_token']) as $emp) {
+                    self::sendPushNotificationForMobile([$emp->device_token], $title, $message, $module, null, null, null, null,
+                        array_merge($base, ['notification_id' => $rowIdByEmp[$emp->id] ?? null], $pushData));
+                }
             }
         } catch (\Throwable $e) {
             \Log::warning('sendMobileNotification FCM push failed: ' . $e->getMessage());
@@ -11813,7 +11857,39 @@ class Common
         return $decoded['access_token'];
     }
 
-     public static function sendPushNotificationForMobile($deviceTokens, $title, $body, $module, $status, $sound,$custom_sound_channel,$mass)
+    /**
+     * FCM v1 `data` must be a map of strings. Every value is cast: null -> '',
+     * arrays -> JSON. `$extra` keys (notification_id, category, request_id,
+     * page_id, chat keys, ...) are added on top of the base keys.
+     */
+    public static function fcmDataPayload(array $base, array $extra = []): array
+    {
+        return array_map(
+            fn ($v) => is_array($v) ? json_encode($v) : (is_bool($v) ? ($v ? 'true' : 'false') : (string) ($v ?? '')),
+            array_merge($base, $extra)
+        );
+    }
+
+    /**
+     * True when FCM v1 says the token itself is dead: errorCode UNREGISTERED
+     * (404), or INVALID_ARGUMENT whose message is about the registration
+     * token (a malformed payload is also INVALID_ARGUMENT — never prune for that).
+     */
+    public static function isDeadFcmTokenResponse(int $httpCode, ?array $response): bool
+    {
+        $error = $response['error'] ?? null;
+        if (!is_array($error)) {
+            return false;
+        }
+        $codes = collect($error['details'] ?? [])->pluck('errorCode')->filter()->all();
+        if (in_array('UNREGISTERED', $codes, true) || in_array($error['message'] ?? '', ['NotRegistered', 'InvalidRegistration'], true)) {
+            return true;
+        }
+        $invalid = in_array('INVALID_ARGUMENT', $codes, true) || ($error['status'] ?? null) === 'INVALID_ARGUMENT';
+        return $invalid && stripos((string) ($error['message'] ?? ''), 'registration token') !== false;
+    }
+
+     public static function sendPushNotificationForMobile($deviceTokens, $title, $body, $module, $status, $sound,$custom_sound_channel,$mass, array $extra = [])
     {
         // Convert to array if it's a collection
         $tokens = is_array($deviceTokens) ? $deviceTokens : $deviceTokens->toArray();
@@ -11883,7 +11959,7 @@ class Common
                             ],
                         ],
                     ],
-                    'data' => [
+                    'data' => self::fcmDataPayload([
                         'title'  => $title,
                         'module' => $module,
                         'body'   => $body,
@@ -11891,7 +11967,7 @@ class Common
                         'sound'  => $sound,
                         'type'  => $mass,
                         'channel_id' => $custom_sound_channel,
-                    ],
+                    ], $extra),
                 ],
             ];
 
@@ -11932,14 +12008,18 @@ class Common
                 $errorMsg = isset($response_arr['error']['message']) ? $response_arr['error']['message'] : $response;
                 \Log::error('FCM Error: ' . $errorMsg);
 
-                // FCM confirming NotRegistered/InvalidRegistration means this
+                // FCM confirming the token is dead (v1: UNREGISTERED, or
+                // INVALID_ARGUMENT about the registration token — the old
+                // check compared the legacy-API strings NotRegistered/
+                // InvalidRegistration against v1's error.message, which never
+                // matched, so nothing was ever pruned) means this
                 // token is permanently dead (app uninstalled/reinstalled,
                 // logged out) — every future push to whichever employee owns
                 // it, from ANY module, would keep silently failing forever
                 // otherwise. Prune it now. Wrapped defensively so a lookup
                 // failure here never breaks sending to the other tokens in
                 // this same batch.
-                if (in_array($errorMsg, ['NotRegistered', 'InvalidRegistration'], true)) {
+                if (self::isDeadFcmTokenResponse((int) $http_code, is_array($response_arr) ? $response_arr : null)) {
                     try {
                         \App\Models\Employee::where('device_token', $deviceToken)
                             ->orWhereJsonContains('device_token', $deviceToken)
@@ -14222,6 +14302,26 @@ class Common
         }
 
         return $createdEntries;
+    }
+
+    /**
+     * Reverse of syncAttendanceOvertime(): a decision taken on the attendance
+     * row (mobile approve-reject-ot, web OTStatusUpdate) is copied onto that
+     * punch's still-pending employee_overtimes entries — the T&A overtime
+     * screens read those — then synced back so both tables agree.
+     * $status = 'Approved' | 'Rejected'; $approverAdminId = resort_admins.id.
+     */
+    public static function mirrorAttendanceOvertimeDecision($parentAttendanceId, string $status, $approverAdminId, $note = null): void
+    {
+        $update = ['status' => strtolower($status)];
+        if ($status === 'Approved') {
+            $update += ['approved_by' => $approverAdminId, 'approved_at' => now()];
+        } else {
+            $update['rejection_reason'] = $note;
+        }
+        if (\App\Models\EmployeeOvertime::where('parent_attendance_id', $parentAttendanceId)->where('status', 'pending')->update($update)) {
+            self::syncAttendanceOvertime($parentAttendanceId, $approverAdminId);
+        }
     }
 
     /**
