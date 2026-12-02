@@ -295,4 +295,34 @@ class SecurityWave2WebTest extends TestCase
         $this->as('manager')->postJson(route('resort.Updateuser.profile'), ['first_name' => '<b>x</b>', 'last_name' => 'Ok'])->assertStatus(422);
         $this->assertNotSame('<b>x</b>', $this->emp('manager')->resortAdmin->fresh()->first_name);
     }
+
+    // Maintenance: HR raises for anyone, an HOD for their own department, everyone else only for themselves.
+    public function test_maintenance_request_is_raised_only_for_people_you_may_act_for()
+    {
+        $building = DB::table('building_models')->insertGetId(['resort_id' => $this->resortId, 'BuildingName' => 'B-W2', 'created_at' => now(), 'updated_at' => now()]);
+        $store = fn ($raisedBy) => $this->postJson(route('resort.accommodation.StoreMaintenanceRequest'),
+            ['raised_by' => $raisedBy, 'building_id' => $building, 'descriptionIssues' => 'Tap leaking', 'priority' => 'Low']);
+        $count = fn () => DB::table('maintanace_requests')->where('resort_id', $this->resortId)->where('descriptionIssues', 'Tap leaking')->count();
+
+        $employee = $this->emp('employee');
+        $otherDept = Employee::where('resort_id', $this->resortId)->where('Dept_id', '!=', $employee->Dept_id)->where('status', 'Active')->firstOrFail();
+
+        $this->as('employee');
+        $store($otherDept->id)->assertForbidden();
+        $this->getJson(route('resort.accommodation.getEmployeeAccommodation', ['emp_id' => $otherDept->id]))->assertForbidden();
+        $this->assertSame(0, $count());
+        $store($employee->id)->assertJson(['success' => true]);
+        $this->assertSame(1, $count());
+
+        $hod = $this->emp('hod.kitchen');
+        $sameDept = Employee::where('resort_id', $this->resortId)->where('Dept_id', $hod->Dept_id)->where('id', '!=', $hod->id)->where('status', 'Active')->first();
+        $this->as('hod.kitchen');
+        $store($employee->Dept_id === $hod->Dept_id ? $otherDept->id : $employee->id)->assertForbidden();
+        if ($sameDept) {
+            $store($sameDept->id)->assertJson(['success' => true]);
+        }
+
+        $this->as('hr');
+        $store($otherDept->id)->assertJson(['success' => true]);
+    }
 }

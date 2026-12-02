@@ -32,10 +32,7 @@
                         <span class="mr-lb" id="mrWhoLb">Raised by <em>*</em></span>
                         @php
                             $me = Auth::guard('resort-admin')->user();
-                            $employees = \App\Models\Employee::with('resortAdmin')
-                                ->where('resort_id', $me->resort_id)
-                                ->where('status', 'Active')
-                                ->get();
+                            // $employees: only the people this user may raise a request for (controller raisersQuery()).
                             // One call for every photo (never one per employee).
                             $photos = \App\Helpers\Common::getResortUserPicturesBatch($employees->pluck('Admin_Parent_id')->all());
                         @endphp

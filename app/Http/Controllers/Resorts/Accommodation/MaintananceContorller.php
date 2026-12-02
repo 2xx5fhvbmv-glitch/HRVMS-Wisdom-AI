@@ -85,6 +85,32 @@ class MaintananceContorller extends Controller
 
     }
 
+    /**
+     * Who the current user may raise a maintenance request for (or look up the room of): HR / master admin anyone in
+     * the resort, an HOD/EXCOM (rank 2/1) their own department(s), everyone else only themselves.
+     */
+    private function raisersQuery()
+    {
+        $q = Employee::where('resort_id', $this->resort->resort_id);
+        if (Common::canManageEmployeeRecords()) {
+            return $q;
+        }
+        $me = $this->resort->GetEmployee;
+        if (!$me) {
+            return $q->whereRaw('1 = 0');
+        }
+        $scoped = Common::getScopedDepartmentIds();
+        if (in_array((int) $me->rank, [1, 2], true) && is_array($scoped) && $scoped) {
+            return $q->where(fn ($w) => $w->where('id', $me->id)->orWhereIn('Dept_id', $scoped));
+        }
+        return $q->where('id', $me->id);
+    }
+
+    private function mayRaiseFor($empId): bool
+    {
+        return (int) $empId > 0 && $this->raisersQuery()->where('id', (int) $empId)->exists();
+    }
+
     public function CreateMaintenance()
     {
         if(Common::checkRouteWisePermission('resort.accommodation.CreateMaintenanceRequest',config('settings.resort_permissions.create')) == false){
@@ -93,15 +119,18 @@ class MaintananceContorller extends Controller
         $page_title = 'Create Maintenance Request';
         $InventoryItems= InventoryModule::where('resort_id',$this->resort->resort_id)->get();
         $Building= BuildingModel::where('resort_id',$this->resort->resort_id)->get();
+        $employees = $this->raisersQuery()->with('resortAdmin')->where('status', 'Active')->get();
 
-
-        return view('resorts.Accommodation.Maintanance.CreateMaintenance',compact('page_title','Building','InventoryItems'));
+        return view('resorts.Accommodation.Maintanance.CreateMaintenance',compact('page_title','Building','InventoryItems','employees'));
     }
 
     public function getEmployeeAccommodation(Request $request)
     {
         $empId = $request->emp_id;
         $resortId = $this->resort->resort_id;
+        if (!$this->mayRaiseFor($empId)) {
+            return response()->json(['success' => false, 'message' => 'You cannot raise a request for this employee.'], 403);
+        }
 
         $data = DB::table('assing_accommodations as aa')
             ->join('available_accommodation_models as a', 'a.id', '=', 'aa.available_a_id')
@@ -153,8 +182,16 @@ class MaintananceContorller extends Controller
             'date'=>$date,
             'start_time' => $request->start_time,
             'end_time' => $request->end_time,
-            'Raised_By' => $request->raised_by ?? Auth::guard('resort-admin')->user()->GetEmployee->id,
+            'Raised_By' => $request->raised_by ?: optional(Auth::guard('resort-admin')->user()->GetEmployee)->id,
         ];
+        // HR anyone in the resort, HOD/EXCOM their own department, everyone else only themselves.
+        if (!$this->mayRaiseFor($collection['Raised_By'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'You can only raise a maintenance request for yourself' . (Common::canManageEmployeeRecords() ? '.' : ' or your own department.'),
+                'errors'  => ['raised_by' => ['You cannot raise a request for this employee.']],
+            ], 403);
+        }
 
         $validator = Validator::make($request->all(), [
                 'Video' => 'nullable|file|mimes:mp4,mov|max:7168',

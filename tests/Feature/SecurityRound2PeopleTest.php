@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Helpers\Common;
 use App\Models\Employee;
 use App\Models\ResortAdmin;
 use Illuminate\Foundation\Http\Middleware\VerifyCsrfToken;
@@ -68,7 +69,7 @@ class SecurityRound2PeopleTest extends TestCase
         $position = DB::table('resort_positions')->where('resort_id', $this->resortId)->where('dept_id', $dept)->first();
         $hrDept = DB::table('resort_departments')->where('resort_id', $this->resortId)->where('name', 'like', '%Human%')->value('id');
         $vacancy = DB::table('vacancies')->insertGetId(['Resort_id' => $this->resortId, 'department' => $dept, 'position' => $position->id,
-            'division' => DB::table('resort_departments')->where('id', $dept)->value('division_id'), 'rank' => 6, 'reporting_to' => 0,
+            'division' => DB::table('resort_departments')->where('id', $dept)->value('division_id'), 'rank' => 1, 'reporting_to' => 0,   // the vacancy's own rank is never trusted (W2-2)
             'employee_type' => 'Full-Time', 'budgeted' => 'yes', 'required_starting_date' => now()->toDateString(), 'Total_position_required' => 3,
             'salary' => 500, 'budgeted_salary' => 500, 'propsed_salary' => 500, 'created_at' => now(), 'updated_at' => now()]);
         $form = [
@@ -86,13 +87,21 @@ class SecurityRound2PeopleTest extends TestCase
         $this->post(route('people.employees.store'), $form, ['Accept' => 'application/json'])->assertForbidden();
         $this->assertNull(ResortAdmin::where('email', 'test.hire@demo.thewisdom.ai')->first());
 
+        // W2-2: even HR cannot hire against a vacancy that has not finished its approval chain.
         $this->as('hr');
+        $this->post(route('people.employees.store'), $form, ['Accept' => 'application/json'])->assertJson(['success' => false]);
+        $this->assertNull(ResortAdmin::where('email', 'test.hire@demo.thewisdom.ai')->first());
+
+        $tap = DB::table('t_anotification_parents')->insertGetId(['Resort_id' => $this->resortId, 'V_id' => $vacancy, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('t_anotification_children')->insert(['Parent_ta_id' => $tap, 'Approved_By' => Common::TaFinalApproval($this->resortId),
+            'status' => 'ForwardedToNext', 'created_at' => now(), 'updated_at' => now()]);
         $this->post(route('people.employees.store'), $form, ['Accept' => 'application/json'])->assertOk()->assertJson(['success' => true]);
         $admin = ResortAdmin::where('email', 'test.hire@demo.thewisdom.ai')->firstOrFail();
         $employee = Employee::where('Admin_Parent_id', $admin->id)->firstOrFail();
         $this->assertSame('sub', $admin->type, 'never a full-access super account');
         $this->assertSame(1, (int) $admin->is_employee);
-        $this->assertSame([6, (int) $dept, (int) $position->id], [(int) $employee->rank, (int) $employee->Dept_id, (int) $employee->Position_id]);
+        $this->assertNotSame(3, (int) $employee->rank);   // the tampered rank
+        $this->assertSame([(int) $position->Rank, (int) $dept, (int) $position->id], [(int) $employee->rank, (int) $employee->Dept_id, (int) $employee->Position_id]);
     }
 
     public function test_h3_a_login_created_without_a_type_is_an_ordinary_account()
