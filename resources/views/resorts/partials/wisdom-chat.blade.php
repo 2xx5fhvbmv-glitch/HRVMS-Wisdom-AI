@@ -120,6 +120,7 @@
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
                 </button>
             </div>
+            <div class="ha-att" id="haAtt" hidden></div>
             <div class="ha-rr">
                 <input type="text" class="ha-input" id="haInput" placeholder="Reply">
                 <button type="button" class="ha-send" id="haSend" aria-label="Send">
@@ -297,6 +298,10 @@
     color: rgba(255,255,255,.5); cursor: pointer; display: flex; align-items: center; justify-content: center;
 }
 .ha-x:hover { background: rgba(255,255,255,.1); color: #fff; }
+.ha-att { padding: 0 14px 10px 61px; }
+.ha-att img { display: block; max-width: 100%; max-height: 150px; border-radius: 10px; cursor: pointer; background: rgba(255,255,255,.08); }
+.ha-att a { display: inline-flex; align-items: center; gap: 7px; color: #fff; font-size: 12px; text-decoration: none; background: rgba(255,255,255,.1); border-radius: 10px; padding: 8px 12px; }
+.ha-att a:hover { background: rgba(255,255,255,.16); color: #fff; }
 .ha-wrap.notif .ha-reply { display: none; }
 .ha-rr { display: none; align-items: center; gap: 9px; padding: 2px 10px 10px 14px; }
 .ha-wrap.replying .ha-reply { display: none; }
@@ -924,6 +929,8 @@
     var haName = document.getElementById('haName');
     var haMsg = document.getElementById('haMsg');
     var haAv = document.getElementById('haAv');
+    var haAtt = document.getElementById('haAtt');
+    var haTok = 0;
     var haInput = document.getElementById('haInput');
     var haReplyBtn = document.getElementById('haReplyBtn');
     var haSend = document.getElementById('haSend');
@@ -944,9 +951,32 @@
         haWrap.classList.remove('replying');
         haWrap.classList.toggle('notif', mode === 'notif');
         haReplyCtx = replyCtx || null;
+        haAtt.hidden = true; haAtt.textContent = ''; haTok++;
         haWrap.classList.add('show');
         clearTimeout(haHideTimer);
         haHideTimer = setTimeout(hideAct, 6000);
+    }
+    // An attachment-only message: show the picture (or a file link) in the pop-up. Called with the URL the thread endpoint resolved
+    // (the socket payload only has the raw path). tok guards against a newer pop-up having replaced this one while the fetch ran.
+    function showActAttachment(url, tok) {
+        if (!url || tok !== haTok || !haWrap.classList.contains('show')) return;
+        haAtt.textContent = '';
+        var el;
+        if (isImageAttachment(url)) {
+            el = document.createElement('img'); el.src = url; el.alt = 'Attachment'; el.addEventListener('click', function () { window.open(url, '_blank', 'noopener'); });
+        } else {
+            el = document.createElement('a'); el.href = url; el.target = '_blank'; el.rel = 'noopener';
+            el.innerHTML = '<i class="fa-solid fa-paperclip"></i> Open attachment';
+        }
+        haAtt.appendChild(el); haAtt.hidden = false;
+        clearTimeout(haHideTimer); haHideTimer = setTimeout(hideAct, 9000); // a little longer so it can be looked at
+    }
+    function lastAttachment(messages, senderId) {
+        for (var i = (messages || []).length - 1; i >= 0; i--) {
+            var m = messages[i];
+            if (m.attachment && (senderId == null || parseInt(m.sender_id, 10) === parseInt(senderId, 10))) return m.attachment;
+        }
+        return '';
     }
     function hideAct() {
         haWrap.classList.remove('show');
@@ -1018,6 +1048,7 @@
                         showAct('chat', senderName, ucAvatarInner(sender ? sender.profile : null, senderName),
                             groupName + ' · ' + (data.message || 'Sent an attachment'),
                             { type: 'group', type_id: data.type_id, label: groupName });
+                        if (!data.message) showActAttachment(lastAttachment(res && res.messages, data.sender_id), haTok);
                     })
                     .catch(function () {
                         showAct('chat', groupName, '<i class="fa-solid fa-user-group"></i>', data.message || 'Sent an attachment',
@@ -1032,6 +1063,13 @@
                 var name = convo ? convo.name : 'Someone';
                 showAct('chat', name, ucAvatarInner(convo ? convo.profile : null, name), data.message || 'Sent an attachment',
                     { type: 'individual', type_id: data.sender_id });
+                if (!data.message) {
+                    var tok = haTok;
+                    fetch(viewUrl('individual', data.sender_id), { headers: { 'X-Requested-With': 'XMLHttpRequest' } })
+                        .then(function (r) { return r.json(); })
+                        .then(function (res) { if (res && res.success) showActAttachment(lastAttachment(res.messages, data.sender_id), tok); })
+                        .catch(function () {});
+                }
             }
         }
         // Always refresh in the background (updates the Island/panel unread
