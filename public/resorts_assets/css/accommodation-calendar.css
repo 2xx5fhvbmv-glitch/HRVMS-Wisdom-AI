@@ -1,0 +1,179 @@
+/* Accommodation › Calendar and its Create Task modal. Loaded only by resorts/Accommodation/Event/index.blade.php.
+   .acal-* prefix: Bootstrap owns .card/.modal/.badge, FullCalendar owns .fc-*. */
+.acal-wrap, #createTask-modal { --ink:#14232A; --g1:#3A4145; --g2:#5F686D; --g3:#8E979B; --g4:#C9CFD1; --hair:#E5EAEB; --hair-2:#F0F3F3; --soft:#F3F7F7; --ease:cubic-bezier(.16,1,.3,1); }
+
+/* priority: one tint + ink per level; unknown stays teal-soft, never guessed */
+.acal-wrap [class*="acal-p-"], #createTask-modal [class*="acal-p-"] { --b:#F3F7F7; --c:#014653; }
+.acal-wrap .acal-p-high, #createTask-modal .acal-p-high, .acal-key .acal-p-high { --b:#FCEEEB; --c:#C2402B; }
+.acal-wrap .acal-p-medium, #createTask-modal .acal-p-medium, .acal-key .acal-p-medium { --b:#FBF3E3; --c:#B5761A; }
+.acal-wrap .acal-p-low, #createTask-modal .acal-p-low, .acal-key .acal-p-low { --b:#EEF3F5; --c:#56707A; }
+
+/* ---------- layout ---------- */
+.acal-wrap { --acal-h:620px; display:grid; grid-template-columns:minmax(0,1fr) 360px; gap:16px; align-items:start; }
+.acal-card { background:#fff; border:1px solid var(--hair); border-radius:18px; box-shadow:0 1px 2px rgba(1,70,83,.04), 0 12px 28px rgba(1,70,83,.06); min-width:0; }
+.acal-main { overflow:hidden; min-height:var(--acal-h); }
+.acal-side { position:sticky; top:16px; display:flex; flex-direction:column; height:var(--acal-h); }
+@media (max-width:1080px) { .acal-wrap { grid-template-columns:minmax(0,1fr); } .acal-side { position:static; height:auto; } }
+
+/* ---------- toolbar ---------- */
+#calendar .fc-toolbar { position:relative; display:flex; align-items:center; gap:10px; margin:0; padding:14px 18px; border-bottom:1px solid var(--hair); }
+#calendar .fc-toolbar .fc-clear { display:none; }
+#calendar .fc-toolbar .fc-center { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none; white-space:nowrap; }
+#calendar .fc-toolbar .fc-center h2 { float:none; margin:0; font-size:17px; font-weight:600; color:var(--ink); }
+#calendar .fc-toolbar .fc-right { margin-left:auto; }
+#calendar .fc-toolbar .fc-button { background:#fff; background-image:none; box-shadow:none; text-shadow:none; height:34px; margin:0; outline:0; transition:background .15s, color .15s, border-color .15s; }
+#calendar .fc-toolbar .fc-button:focus-visible { outline:2px solid #014653; outline-offset:2px; }
+#calendar .fc-toolbar .fc-left .fc-button { width:34px; padding:0; margin-right:4px; border:1px solid var(--hair); border-radius:10px; color:var(--g1); }
+#calendar .fc-toolbar .fc-left .fc-button:hover { border-color:#014653; color:#014653; }
+#calendar .fc-toolbar .fc-right .fc-button-group { border:1px solid #014653; border-radius:10px; padding:2px; display:flex; }
+#calendar .fc-toolbar .fc-right .fc-button { height:28px; padding:0 12px; border:0; border-radius:8px; font-size:12px; font-weight:500; color:#014653; }
+#calendar .fc-toolbar .fc-right .fc-button.fc-state-active { background:#014653; color:#fff; }
+@media (max-width:760px) { #calendar .fc-toolbar { flex-wrap:wrap; } #calendar .fc-toolbar .fc-center { position:static; transform:none; order:-1; width:100%; text-align:center; } }
+
+/* ---------- grid ---------- */
+#calendar .fc-view > table { border-style:hidden; }
+#calendar td, #calendar th { border-color:var(--hair-2); }
+#calendar .fc-widget-header, #calendar .fc-widget-content { background:transparent; }
+#calendar .fc-widget-header { border-right:0 !important; margin-right:0 !important; }
+#calendar th.fc-day-header { border-width:0; padding:10px 12px 8px; text-align:left; font-size:11.5px; font-weight:500; color:var(--g3); text-transform:none; }
+#calendar .fc-scroller { overflow-x:hidden !important; }
+#calendar .fc-day { cursor:pointer; transition:background .15s; }
+#calendar .fc-bg .fc-today, #calendar .fc-list-table .fc-today { background:transparent; }
+#calendar .fc-bg td.acal-sel { background:var(--soft); }
+#calendar .fc-highlight { background:transparent; }
+#calendar .fc-day-top { opacity:1; }
+#calendar .fc-day-top .fc-day-number { float:left; display:inline-block; text-align:center; min-width:26px; width:auto; height:26px; line-height:26px; margin:6px 0 4px 8px; padding:0 6px; border-radius:13px; font-size:12.5px; font-weight:500; color:var(--g1); }
+#calendar .fc-day-top.fc-other-month { opacity:1; }
+#calendar .fc-day-top.fc-other-month .fc-day-number { color:var(--g4); }
+#calendar .fc-day-top.fc-today .fc-day-number { background:#014653; color:#fff; }
+
+/* ---------- events ---------- */
+#calendar a.fc-event { display:block; margin:0 6px 3px; padding:4px 7px; border:0; border-radius:7px; background:var(--b); color:var(--ink); font-size:11.5px; line-height:16px; text-align:left; cursor:pointer; transition:filter .15s, transform .2s var(--ease); }
+#calendar a.fc-event:hover { filter:brightness(.97); color:var(--ink); }
+#calendar a.fc-event:active { transform:scale(.98); }
+#calendar a.fc-event .fc-bg, #calendar a.fc-event .fc-resizer { display:none; }
+#calendar a.fc-event .fc-content { display:flex; align-items:center; gap:6px; min-width:0; }
+#calendar .acal-t { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+#calendar .acal-tm { flex:none; font-size:10.5px; color:var(--g3); font-weight:400; }
+#calendar .acal-rm { font-size:10.5px; color:var(--g2); white-space:normal; }
+#calendar a.fc-more { display:inline-block; margin:0 6px; padding:2px 7px; font-size:11.5px; font-weight:500; color:#014653; background:none; }
+#calendar a.fc-more:hover { text-decoration:underline; }
+
+/* week: tall columns */
+#calendar .fc-basicWeek-view a.fc-event { padding:7px 8px; }
+#calendar .fc-basicWeek-view a.fc-event .fc-content { flex-direction:column; align-items:flex-start; gap:1px; white-space:normal; }
+#calendar .fc-basicWeek-view .acal-t { flex:none; white-space:normal; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+
+/* day: plain list rows */
+#calendar .fc-basicDay-view thead.fc-head { display:none; }
+#calendar .fc-basicDay-view a.fc-event { margin:0 18px; padding:12px 0; border-radius:0; background:transparent; border-bottom:1px solid var(--hair-2); filter:none; }
+#calendar .fc-basicDay-view a.fc-event .fc-content { display:grid; grid-template-columns:76px minmax(0,1fr) auto; gap:14px; white-space:normal; }
+#calendar .fc-basicDay-view .acal-tm { font-size:12.5px; color:var(--g2); }
+#calendar .fc-basicDay-view .acal-t { font-size:13px; white-space:normal; overflow-wrap:anywhere; }
+#calendar .fc-basicDay-view .acal-t small { display:block; font-size:12px; font-weight:400; color:var(--g3); }
+#calendar .acal-pr { font-size:12px; font-weight:600; color:var(--c); white-space:nowrap; }
+.acal-none { padding:40px 0; text-align:center; color:var(--g3); font-size:12.5px; }
+
+/* phone: the task name matters more than the time in a narrow month cell */
+@media (max-width:575.98px) {
+    #calendar .fc-month-view a.fc-event { margin:0 2px 3px; padding:3px 4px; }
+    #calendar .fc-month-view .acal-tm { display:none; }
+}
+
+/* motion: transform / opacity only */
+#calendar .acal-rv { animation:acal-up .35s var(--ease, ease) var(--d, 0ms) both; }
+#calendar .fc-view-container.acal-fwd { animation:acal-fwd .35s cubic-bezier(.16,1,.3,1); }
+#calendar .fc-view-container.acal-back { animation:acal-back .35s cubic-bezier(.16,1,.3,1); }
+#calendar a.fc-event.acal-new { animation:acal-pop .6s cubic-bezier(.34,1.56,.64,1); }
+@keyframes acal-up { from { opacity:0; transform:translate3d(0,6px,0); } }
+@keyframes acal-fwd { from { opacity:0; transform:translate3d(14px,0,0); } }
+@keyframes acal-back { from { opacity:0; transform:translate3d(-14px,0,0); } }
+@keyframes acal-pop { from { opacity:0; transform:scale(.6); } }
+
+/* ---------- request list ---------- */
+.acal-sh { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px; padding:16px 18px 12px; border-bottom:1px solid var(--hair); }
+.acal-sh h3 { margin:0; font-size:14.5px; font-weight:600; color:var(--ink); }
+.acal-count { font-size:12px; color:var(--g3); }
+.acal-all { margin-left:auto; border:0; background:none; padding:0; font-size:12px; font-weight:600; color:#014653; }
+.acal-key { flex-basis:100%; display:flex; gap:14px; margin-top:8px; font-size:11px; color:var(--g2); }
+.acal-key span { display:inline-flex; align-items:center; gap:5px; }
+.acal-key span::before { content:""; width:12px; height:12px; border-radius:4px; background:var(--b); box-shadow:0 0 0 1px var(--c) inset; }
+.acal-list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; display:flex; flex-direction:column; gap:10px; padding:14px 18px 18px; }
+.acal-it { flex:none; display:grid; grid-template-columns:56px minmax(0,1fr); gap:12px; padding:8px; border:1px solid var(--hair); border-radius:16px; background:#fff; transition:border-color .2s, background .3s; }
+.acal-it:hover { border-color:#D3DDDF; }
+.acal-it.acal-flash { border-color:#014653; background:var(--soft); }
+.acal-dt { display:flex; flex-direction:column; align-items:center; justify-content:center; padding:7px 0 6px; border-radius:11px; background:var(--b); }
+.acal-dt small { font-size:10px; font-weight:500; color:var(--g3); text-transform:uppercase; letter-spacing:.6px; }
+.acal-dt b { font-size:20px; font-weight:600; line-height:1.15; color:var(--ink); font-variant-numeric:tabular-nums; }
+.acal-today .acal-dt { box-shadow:0 0 0 1.5px #014653 inset; }
+.acal-today .acal-dt b { color:#014653; }
+.acal-bd { min-width:0; padding:4px 6px 4px 0; overflow-wrap:anywhere; }
+.acal-issue { font-size:13px; font-weight:500; line-height:18px; color:var(--ink); }
+.acal-where { font-size:12px; color:var(--g2); margin-top:2px; }
+.acal-ft { display:flex; align-items:center; gap:7px; margin-top:9px; padding-top:8px; border-top:1px solid var(--hair-2); font-size:12px; color:var(--g1); min-width:0; }
+.acal-ft .wav { width:20px; height:20px; }
+.acal-nm { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.acal-ft .acal-time { margin-left:auto; flex:none; font-size:11.5px; color:var(--g3); }
+.acal-empty { padding:40px 0; text-align:center; color:var(--g3); font-size:12.5px; }
+.acal-list.acal-fade { animation:acal-up .3s cubic-bezier(.16,1,.3,1); }
+
+/* ---------- Create Task modal ---------- */
+#createTask-modal { background:rgba(1,30,36,.42); -webkit-backdrop-filter:blur(6px); backdrop-filter:blur(6px); }
+body:has(#createTask-modal.show) .modal-backdrop { opacity:0; }
+#createTask-modal .modal-dialog { max-width:580px; }
+#createTask-modal.fade .modal-dialog { transform:translate3d(0,14px,0) scale(.98); transition:transform .4s cubic-bezier(.16,1,.3,1); }
+#createTask-modal.show .modal-dialog { transform:none; }
+#createTask-modal .modal-content { background:rgba(255,255,255,.95); border:1px solid rgba(255,255,255,.6); border-radius:22px; padding:0; box-shadow:inset 0 1px 0 rgba(255,255,255,.9), 0 26px 74px rgba(0,0,0,.34); }
+#createTask-modal .modal-content.acal-shake { animation:acal-shake .35s ease; }
+@keyframes acal-shake { 20%,60% { transform:translate3d(-5px,0,0); } 40%,80% { transform:translate3d(5px,0,0); } }
+#createTask-modal .acal-mh { position:relative; padding:24px 60px 4px 26px; }
+#createTask-modal .acal-mh h5 { margin:0; font-size:19px; font-weight:600; color:var(--ink); }
+#createTask-modal .acal-mh p { margin:3px 0 0; font-size:12.5px; color:var(--g2); }
+#createTask-modal .acal-mh .btn-close { position:absolute; top:18px; right:18px; width:12px; height:12px; padding:10px; margin:0; border-radius:50%; }
+#createTask-modal .acal-mh .btn-close:hover { background-color:var(--hair-2); }
+#createTask-modal .modal-body { display:flex; flex-direction:column; gap:18px; padding:14px 26px 6px; }
+#createTask-modal h6 { margin:0 0 9px; font-size:12px; font-weight:600; color:var(--ink); }
+#createTask-modal .acal-g3 { display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:10px; align-items:start; }
+#createTask-modal .acal-g2 { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; margin-top:10px; }
+@media (max-width:575.98px) { #createTask-modal .acal-g3 { grid-template-columns:1fr 1fr; } #createTask-modal .acal-g3 > :first-child { grid-column:1 / -1; } }
+#createTask-modal .acal-f { position:relative; min-width:0; }
+#createTask-modal .acal-lb { display:block; margin-bottom:5px; font-size:10.5px; font-weight:600; letter-spacing:.5px; text-transform:uppercase; color:var(--g3); }
+#createTask-modal .acal-lb em { font-style:normal; font-weight:500; text-transform:none; letter-spacing:0; margin-left:4px; }
+#createTask-modal .form-control, #createTask-modal .dd-trigger { height:42px; border:1px solid var(--g4); border-radius:11px; padding:0 12px; font-size:13px; background:#fff; color:var(--ink); }
+#createTask-modal .form-control:focus { border-color:#014653; box-shadow:0 0 0 3px rgba(1,70,83,.1); }
+#createTask-modal .dd-trigger:disabled { background:var(--hair-2); border-color:var(--hair); }
+#createTask-modal .dd-scroll { max-height:232px; overscroll-behavior:contain; }
+#createTask-modal .dd-panel { z-index:5; }
+#createTask-modal .acal-end .dd-panel, #createTask-modal .acal-room .dd-panel { left:auto; right:0; }
+#createTask-modal .acal-hint { display:block; margin-top:5px; font-size:11.5px; color:var(--g3); }
+
+/* building tiles and priority are plain radios, so name/value submit exactly as before */
+#createTask-modal .acal-radios { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+#createTask-modal .acal-radios input { position:absolute; opacity:0; width:1px; height:1px; }
+#createTask-modal .acal-radios label { display:block; height:100%; margin:0; padding:10px 12px; border:1px solid var(--g4); border-radius:11px; background:#fff; font-size:12.5px; font-weight:500; color:var(--g1); cursor:pointer; overflow-wrap:anywhere; transition:border-color .15s, background .15s, color .15s; }
+#createTask-modal .acal-radios label:hover { border-color:#014653; }
+#createTask-modal .acal-radios input:focus-visible + label { outline:2px solid #014653; outline-offset:2px; }
+#createTask-modal .acal-radios input:checked + label { border-color:#014653; background:var(--soft); color:#014653; box-shadow:0 0 0 1px #014653 inset; }
+#createTask-modal .acal-prio label { text-align:center; }
+#createTask-modal .acal-prio label:hover { border-color:var(--c); }
+#createTask-modal .acal-prio input:checked + label { border-color:var(--c); background:var(--b); color:var(--c); font-weight:600; box-shadow:none; }
+@media (max-width:575.98px) { #createTask-modal .acal-bld { grid-template-columns:1fr 1fr; } }
+
+#createTask-modal textarea.form-control { height:auto; min-height:92px; padding:10px 12px 22px; line-height:1.5; resize:vertical; }
+#createTask-modal .acal-cc { position:absolute; right:10px; bottom:8px; font-size:11px; color:var(--g3); pointer-events:none; }
+#createTask-modal label.error { display:block; margin:5px 0 0; font-size:11.5px; font-weight:400; text-transform:none; letter-spacing:0; color:#C2402B; }
+#createTask-modal .acal-er .form-control, #createTask-modal .acal-er .dd-trigger, #createTask-modal .acal-er .acal-radios label { border-color:#C2402B; }
+#createTask-modal .modal-footer { gap:10px; flex-wrap:nowrap; padding:16px 26px 20px; margin-top:10px; border-top:1px solid var(--hair); }
+#createTask-modal .modal-footer > * { margin:0; text-transform:none; }
+#createTask-modal .acal-sum { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px; color:var(--g2); }
+#createTask-modal .acal-sum b { font-weight:500; color:var(--ink); }
+@media (max-width:575.98px) { #createTask-modal .acal-sum { visibility:hidden; } }
+
+/* date picker opened from this modal: today teal, selected pale mint */
+.flatpickr-calendar.acal-fp .flatpickr-day.selected:not(.today) { background:#d3ebe6; border-color:#d3ebe6; color:#14232A; font-weight:600; }
+.flatpickr-calendar.acal-fp .flatpickr-day.selected.today { box-shadow:0 0 0 2px #7FBEC6 inset; }
+
+@media (prefers-reduced-transparency:reduce) { #createTask-modal { -webkit-backdrop-filter:none; backdrop-filter:none; } #createTask-modal .modal-content { background:#fff; } }
+@media (prefers-reduced-motion:reduce) {
+    .acal-wrap *, #createTask-modal, #createTask-modal * { animation:none !important; transition:none !important; }
+}
