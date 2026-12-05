@@ -43,14 +43,18 @@ class UpdateLearningStatus extends Command
     {
         $today = Carbon::today()->toDateString();
 
-        LearningRequest::where('start_date', $today)
-            ->where('status', 'Scheduled')
+        // Was LearningRequest (never imported, so this crashed every night, and its statuses are
+        // Pending/Approved/Denied/On Hold anyway): trainings never moved past 'Scheduled', so the feedback
+        // and evaluation screens, which list Completed trainings, stayed empty. Catches up on missed days too.
+        $ongoing = TrainingSchedule::where('status', 'Scheduled')
+            ->whereDate('start_date', '<=', $today)->whereDate('end_date', '>=', $today)
             ->update(['status' => 'Ongoing']);
 
-        LearningRequest::where('end_date', $today)
-            ->where('status', 'Ongoing')
+        $completed = TrainingSchedule::whereIn('status', ['Scheduled', 'Ongoing'])
+            ->whereDate('end_date', '<', $today)
             ->update(['status' => 'Completed']);
 
-        $this->info('Learning request statuses updated successfully.');
+        $this->info("Training statuses updated: {$ongoing} ongoing, {$completed} completed.");
+        return self::SUCCESS;
     }
 }
