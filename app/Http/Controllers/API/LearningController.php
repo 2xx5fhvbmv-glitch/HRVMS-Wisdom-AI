@@ -232,6 +232,8 @@ class LearningController extends Controller
                 'trainer_first_name'                =>  optional(optional($trainerData)->resortAdmin)->first_name,
                 'trainer_last_name'                 =>  optional(optional($trainerData)->resortAdmin)->last_name,
                 'trainer_profile'                   =>  optional($trainerData)->profile,
+                'trainer_gender'                    =>  self::genderOrNull(optional(optional($trainerData)->resortAdmin)->gender),
+                'hours_per_session'                 =>  self::hoursPerSession($sessions->learningProgram),
             ];
 
             // Current employee's own feedback/evaluation form state for this
@@ -261,6 +263,9 @@ class LearningController extends Controller
                 'form_id'       => optional($myParticipant)->train_feedback_form_id,
                 'submitted'     => (bool) $feedbackResponse,
                 'form_res_id'   => optional($feedbackResponse)->id,
+                'feedback_due_date' => optional($myParticipant)->train_feedback_form_id
+                    ? Common::trainingFeedbackDueDate((int) $resort_id, $sessions->end_date)
+                    : null,
             ];
             $data['evaluation_form'] = [
                 'assigned'      => (bool) optional($myParticipant)->train_evaluation_form_id,
@@ -269,6 +274,17 @@ class LearningController extends Controller
                 'form_res_id'   => optional($evaluationResponse)->id,
             ];
 
+            // Present + Late only (Absent/Pending rows used to count as attended).
+            $attendanceCounts = Common::trainingAttendanceCounts((int) $resort_id, (int) $sessions->id, $sessions->participants->pluck('employee_id')->all());
+            $noAttendance = ['sessions_attended' => 0, 'sessions_total' => 0, 'attendance_marked' => false, 'sessions' => []];
+
+            $mine = $myParticipant ? ($attendanceCounts[$myEmployeeId] ?? $noAttendance) : null;
+            $data['my_attendance'] = $mine ? [
+                'sessions_attended' => $mine['sessions_attended'],
+                'sessions_total'    => $mine['sessions_total'],
+                'attendance_marked' => $mine['attendance_marked'],
+            ] : null;
+
             $data['participants'] = [];
             foreach ($sessions->participants as $participant) {
 
@@ -276,16 +292,10 @@ class LearningController extends Controller
                 if ($employee) {
                     $position                       =   ResortPosition::where('id', $employee->Position_id)->first();
 
-                    // Fetch attendance count for this employee in this training session
-                    $total_present_days             =   TrainingAttendance::where('training_schedule_id', $sessions->id)
-                                                        ->where('employee_id', $employee->id)
-                                                        ->count();
+                    $counts                         =   $attendanceCounts[$employee->id] ?? $noAttendance;
 
-                    // Calculate total training days
-                    $total_training_days            =   (int) \Carbon\Carbon::parse($sessions->start_date)->diffInDays(\Carbon\Carbon::parse($sessions->end_date), true) + 1; // +1 to include start date
-
-                    // Format attendance as Present/Total
-                    $attendance_status              =   "{$total_present_days}/{$total_training_days}";
+                    // Format attendance as Attended/Total
+                    $attendance_status              =   "{$counts['sessions_attended']}/{$counts['sessions_total']}";
 
 
                     $employeeRank                   =   $employee->rank ?? null;
@@ -300,6 +310,12 @@ class LearningController extends Controller
                         'position'                  =>  $position->position_title ?? 'N/A',
                         'attendance'                =>  $attendance_status,
                         'rank'                      =>  $rankName,
+                        'sessions_attended'         =>  $counts['sessions_attended'],
+                        'sessions_total'            =>  $counts['sessions_total'],
+                        'attendance_marked'         =>  $counts['attendance_marked'],
+                        'sessions'                  =>  $counts['sessions'],
+                        'gender'                    =>  self::genderOrNull(optional($employee->resortAdmin)->gender),
+                        'is_me'                     =>  $myEmployeeId !== null && (int) $employee->id === (int) $myEmployeeId,
                     ];
                 }
             }
@@ -652,6 +668,7 @@ class LearningController extends Controller
                     'end_time'                      =>  date('h:i A', strtotime($session->end_time)),
                     'description'                   =>  $session->learningProgram->description,
                     'status'                        =>  $session->status,
+                    'hours_per_session'             =>  self::hoursPerSession($session->learningProgram),
                 ];
 
                 $events[]                           =   $sessionData;
@@ -687,6 +704,7 @@ class LearningController extends Controller
                     'end_time'                      =>  '05:00 PM', // Adjust if necessary
                     'description'                   =>  $request->learning->description,
                     'status'                        =>  $request->status,
+                    'hours_per_session'             =>  self::hoursPerSession($request->learning),
                 ];
 
                 $events[]                           =   $requestData;
@@ -706,6 +724,7 @@ class LearningController extends Controller
             $dashboardArr['completed_trainings']    =   $completedSessions->map(function ($session) {
                                                             return [
                                                                 'id'            =>  $session->id,
+                                                                'training_schedule_id' => $session->id,
                                                                 'title'         =>  $session->learningProgram->name ?? null,
                                                                 'session_date'  =>  $session->start_date,
                                                                 'end_date'      =>  $session->end_date,
@@ -713,6 +732,7 @@ class LearningController extends Controller
                                                                 'end_time'      =>  date('h:i A', strtotime($session->end_time)),
                                                                 'description'   =>  $session->learningProgram->description ?? null,
                                                                 'status'        =>  $session->status,
+                                                                'hours_per_session' => self::hoursPerSession($session->learningProgram),
                                                             ];
                                                         })->values();
 
@@ -736,6 +756,9 @@ class LearningController extends Controller
                                                                 'feedback_form_id'     =>  $feedbackFormId,
                                                                 'title'                =>  $session->learningProgram->name ?? null,
                                                                 'session_date'         =>  $session->start_date,
+                                                                'end_date'             =>  $session->end_date,
+                                                                'feedback_due_date'    =>  Common::trainingFeedbackDueDate((int) $this->resort_id, $session->end_date),
+                                                                'hours_per_session'    =>  self::hoursPerSession($session->learningProgram),
                                                             ];
                                                         })->values();
             }
@@ -773,6 +796,21 @@ class LearningController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /** resort_admins.gender → 'male' / 'female', anything else (unrecorded, 'other') → null. */
+    private static function genderOrNull($gender): ?string
+    {
+        $g = strtolower(trim((string) $gender));
+        return in_array($g, ['male', 'female'], true) ? $g : null;
+    }
+
+    /** learning_programs.hours ÷ days when both > 0, else null. */
+    private static function hoursPerSession($program): ?float
+    {
+        $hours = (float) optional($program)->hours;
+        $days = (int) optional($program)->days;
+        return $hours > 0 && $days > 0 ? round($hours / $days, 2) : null;
     }
 
     private function isAssignedTrainingForm($scheduleId, $formId, string $formColumn): bool

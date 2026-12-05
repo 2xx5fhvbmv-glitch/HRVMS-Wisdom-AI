@@ -14730,6 +14730,69 @@ class Common
         return $result;
     }
 
+    /**
+     * Last day an employee may submit a training's feedback form: the
+     * training's end date + the resort's "Feedback form expiry" setting
+     * (Learning Configuration, attendance_parameters.feedback_expiry_days),
+     * 7 days when unset. Null when the training has no end date.
+     */
+    public static function trainingFeedbackDueDate(int $resortId, $endDate): ?string
+    {
+        if (empty($endDate)) {
+            return null;
+        }
+        $days = (int) (\App\Models\AttendanceParameters::where('resort_id', $resortId)->value('feedback_expiry_days') ?: 7);
+        return Carbon::parse($endDate)->addDays($days)->format('Y-m-d');
+    }
+
+    /**
+     * Training attendance per employee for one schedule. Only Present and
+     * Late count as attended (Absent/Pending don't). sessions_total = the
+     * training's days, start..end inclusive. attendance_marked = any
+     * non-Pending row exists. sessions = each training day with present
+     * true/false, or null when that day isn't marked.
+     * Returns [] when the schedule isn't in this resort.
+     */
+    public static function trainingAttendanceCounts(int $resortId, int $scheduleId, array $employeeIds): array
+    {
+        $schedule = \App\Models\TrainingSchedule::where('resort_id', $resortId)->find($scheduleId, ['id', 'start_date', 'end_date']);
+        if (!$schedule || empty($employeeIds)) {
+            return [];
+        }
+
+        $days = [];
+        if ($schedule->start_date && $schedule->end_date) {
+            $day = Carbon::parse($schedule->start_date)->startOfDay();
+            $end = Carbon::parse($schedule->end_date)->startOfDay();
+            for (; $day->lte($end); $day->addDay()) {
+                $days[] = $day->format('Y-m-d');
+            }
+        }
+
+        $rows = \App\Models\TrainingAttendance::where('training_schedule_id', $schedule->id)
+            ->whereIn('employee_id', $employeeIds)
+            ->get(['employee_id', 'attendance_date', 'status'])
+            ->groupBy('employee_id');
+
+        $result = [];
+        foreach ($employeeIds as $empId) {
+            $byDate = [];
+            foreach ($rows->get($empId, collect()) as $row) {
+                $byDate[Carbon::parse($row->attendance_date)->format('Y-m-d')] = $row->status;
+            }
+            $result[$empId] = [
+                'sessions_attended' => count(array_filter($byDate, fn ($s) => in_array($s, ['Present', 'Late'], true))),
+                'sessions_total' => count($days),
+                'attendance_marked' => count(array_filter($byDate, fn ($s) => $s !== 'Pending')) > 0,
+                'sessions' => array_map(fn ($d) => [
+                    'date' => $d,
+                    'present' => !isset($byDate[$d]) || $byDate[$d] === 'Pending' ? null : in_array($byDate[$d], ['Present', 'Late'], true),
+                ], $days),
+            ];
+        }
+        return $result;
+    }
+
 }
 
 ?>

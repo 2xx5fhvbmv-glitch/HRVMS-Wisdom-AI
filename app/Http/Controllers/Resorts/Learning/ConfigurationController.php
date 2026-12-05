@@ -469,13 +469,19 @@ class ConfigurationController extends Controller
         $request->validate([
             'threshold_percentage' => 'nullable|integer|min:0|max:100',
             'auto_notifications' => 'nullable',
+            'feedback_expiry_days' => 'nullable|integer|min:1|max:365',
+        ], [
+            'feedback_expiry_days.min' => 'Feedback form expiry must be between 1 and 365 days.',
+            'feedback_expiry_days.max' => 'Feedback form expiry must be between 1 and 365 days.',
         ]);
 
         AttendanceParameters::updateOrCreate(
-            ['resort_id' => auth()->user()->resort_id],
+            ['resort_id' => $this->resort->resort_id],
             [
                 'threshold_percentage' => $request->threshold_percentage,
                 'auto_notifications' => $request->has('auto_notifications'),
+                // Blank = default 7 days (Common::trainingFeedbackDueDate).
+                'feedback_expiry_days' => $request->filled('feedback_expiry_days') ? (int) $request->feedback_expiry_days : null,
             ]
         );
 

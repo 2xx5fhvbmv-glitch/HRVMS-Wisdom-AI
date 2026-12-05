@@ -563,6 +563,10 @@
                                     <label class="form-label small text-muted mb-1">Minimum Attendance %</label>
                                     <input type="number" class="form-control" name="threshold_percentage" id="threshold_percentage" placeholder="e.g. 70" min="0" max="100" value="{{ $attenndanceParameters->threshold_percentage ?? '' }}">
                                 </div>
+                                <div class="col-xxl-6">
+                                    <label class="form-label small text-muted mb-1" for="feedback_expiry_days">Feedback Form Expiry (days after the training's last day)</label>
+                                    <input type="number" class="form-control" name="feedback_expiry_days" id="feedback_expiry_days" placeholder="Default 7" min="1" max="365" step="1" value="{{ $attenndanceParameters->feedback_expiry_days ?? '' }}">
+                                </div>
                                 {{-- "Auto-Notifications To Employees" toggle hidden 2026-04-26: column is saved but
                                      never read anywhere in the codebase, so the switch was a no-op. Re-enable when
                                      a consumer is wired to honour $attenndanceParameters->auto_notifications.
@@ -1254,6 +1258,11 @@
                     min: 0,
                     max: 100,
                     number: true
+                },
+                feedback_expiry_days: {
+                    digits: true,
+                    min: 1,
+                    max: 365
                 }
             },
             messages: {
@@ -1262,6 +1271,11 @@
                     min: "Percentage must be at least 0.",
                     max: "Percentage cannot be more than 100.",
                     number: "Please enter a valid number."
+                },
+                feedback_expiry_days: {
+                    digits: "Please enter whole days.",
+                    min: "Feedback form expiry must be between 1 and 365 days.",
+                    max: "Feedback form expiry must be between 1 and 365 days."
                 }
             },
             submitHandler: function (form) {
@@ -1281,7 +1295,7 @@
                             toastr.success(response.message, "Success", {
                                 positionClass: 'toast-bottom-right'
                             });
-                            $('#attendance_parameters').get(0).reset();
+                            // No reset(): it reverted the inputs to the page-load values, hiding what was just saved.
                             $('#categoryTable').DataTable().ajax.reload();
                         } else {
                             toastr.error(response.message, "Error", {

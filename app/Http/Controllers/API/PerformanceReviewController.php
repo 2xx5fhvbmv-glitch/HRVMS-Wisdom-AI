@@ -152,6 +152,10 @@ class PerformanceReviewController extends Controller
                 'template'              => $template,
                 'existing_data'         => $role === 'manager' ? $managerData : $selfData,
                 'self_review_data'      => $selfData,
+                // The form the employee answered, so a manager can label self_review_data (ratings and comments).
+                'self_template'         => $role === 'manager'
+                    ? $this->applyRoleGatingToTemplate($this->getTemplate($childCycle->template_id ?: ($childCycle->Self_Review_Templete ?? null)), 'Self')
+                    : null,
                 'self_review_status'    => $childCycle->self_review_status,
                 'manager_review_status' => $childCycle->manager_review_status,
                 'window'                => $window,

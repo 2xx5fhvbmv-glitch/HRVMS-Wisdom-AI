@@ -71,21 +71,24 @@ class AttendanceController extends Controller
         if ($request->searchTerm) {
             $searchTerm = $request->searchTerm;
         
-            $query->whereHas('learningProgram', function ($q) use ($searchTerm) {
-                $q->where('name', 'LIKE', "%{$searchTerm}%")
-                  ->orWhere('delivery_mode', 'LIKE', "%{$searchTerm}%");
-            })
-            ->orWhere('status', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('start_date', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('end_date', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('start_time', 'LIKE', "%{$searchTerm}%")
-            ->orWhere('end_time', 'LIKE', "%{$searchTerm}%");
-        
-            // Separate whereHas for employee search
-            $query->orWhereHas('participants.employee.resortAdmin', function ($q) use ($searchTerm) {
-                $q->whereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$searchTerm}%"])
-                  ->orWhere('first_name', 'LIKE', "%{$searchTerm}%")
-                  ->orWhere('last_name', 'LIKE', "%{$searchTerm}%");
+            // Grouped: ungrouped orWhere()s here bypassed the resort, department
+            // and schedule filters (another resort's schedules matched a search).
+            $query->where(function ($w) use ($searchTerm) {
+                $w->whereHas('learningProgram', function ($q) use ($searchTerm) {
+                    $q->where('name', 'LIKE', "%{$searchTerm}%")
+                      ->orWhere('delivery_mode', 'LIKE', "%{$searchTerm}%");
+                })
+                ->orWhere('status', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('start_date', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('end_date', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('start_time', 'LIKE', "%{$searchTerm}%")
+                ->orWhere('end_time', 'LIKE', "%{$searchTerm}%")
+                // Separate whereHas for employee search
+                ->orWhereHas('participants.employee.resortAdmin', function ($q) use ($searchTerm) {
+                    $q->whereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$searchTerm}%"])
+                      ->orWhere('first_name', 'LIKE', "%{$searchTerm}%")
+                      ->orWhere('last_name', 'LIKE', "%{$searchTerm}%");
+                });
             });
         }
         
@@ -104,22 +107,15 @@ class AttendanceController extends Controller
         $data = [];
 
         foreach ($sessions as $session) {
+            // Present + Late only (Absent/Pending rows used to count as attended).
+            $counts = Common::trainingAttendanceCounts($resort_id, $session->id, $session->participants->pluck('employee_id')->all());
             foreach ($session->participants as $participant) {
                 $employee = $participant->employee;
                 if ($employee) {
                     $position = ResortPosition::where('id', $employee->Position_id)->first();
 
-                    // Fetch attendance count for this employee in this training session
-                    $total_present_days = TrainingAttendance::where('training_schedule_id', $session->id)
-                        ->where('employee_id', $employee->id)
-                        ->count();
-
-                    // Calculate total training days
-                    $total_training_days = (int) \Carbon\Carbon::parse($session->start_date)
-                        ->diffInDays(\Carbon\Carbon::parse($session->end_date), true) + 1; // +1 to include start date
-
-                    // Format attendance as Present/Total
-                    $attendance_status = "{$total_present_days}/{$total_training_days}";
+                    // Format attendance as Attended/Total
+                    $attendance_status = ($counts[$employee->id]['sessions_attended'] ?? 0) . '/' . ($counts[$employee->id]['sessions_total'] ?? 0);
 
                     // Fix: Add training_schedule_id to the history URL
                     $historyUrl = route('attendance.history.page', [
@@ -138,8 +134,8 @@ class AttendanceController extends Controller
                         'gender' => $employee->resortAdmin->gender ?? null,
                         'checkbox' => '<input type="checkbox" class="attendance-checkbox" data-employee-id="'.$employee->id.'" data-training-id="'.$session->id.'">',
                         'employee_name' => '<div class="tableUser-block">
-                            <div class="img-circle"><img src="'.Common::getResortUserPicture($employee->Admin_Parent_id).'" alt="user"></div>
-                            <span class="userReviewTasks-btn">'.$employee->resortAdmin->first_name.' '.$employee->resortAdmin->last_name.'</span>
+                            <div class="img-circle"><img src="'.e(Common::getResortUserPicture($employee->Admin_Parent_id)).'" alt="user"></div>
+                            <span class="userReviewTasks-btn">'.e($employee->resortAdmin->first_name.' '.$employee->resortAdmin->last_name).'</span>
                         </div>',
                         'position' => $position->position_title ?? 'N/A',
                         'training_name' => $session->learningProgram->name,
@@ -182,10 +178,23 @@ class AttendanceController extends Controller
             return response()->json(['success' => false, 'message' => 'You are not authorized to mark attendance for this training.'], 403);
         }
 
-        // Backfill is allowed: no longer reject submissions whose current date sits
-        // outside [start_date, end_date]. Persist against the schedule's start_date
-        // so the record falls inside the training window for downstream reports.
-        $attendanceDate = $trainingSchedule->start_date;
+        // The bulk screen has no date input. Mark today's session while the training
+        // is running; otherwise (backfill / not started) the start_date, so the row
+        // stays inside the training window. Always start_date made multi-day
+        // trainings stuck at 1 attended session.
+        $today = Carbon::today()->format('Y-m-d');
+        $attendanceDate = ($trainingSchedule->start_date && $trainingSchedule->end_date
+            && $today >= Carbon::parse($trainingSchedule->start_date)->format('Y-m-d')
+            && $today <= Carbon::parse($trainingSchedule->end_date)->format('Y-m-d'))
+            ? $today
+            : $trainingSchedule->start_date;
+
+        // Only this training's participants can be marked (the mobile endpoint already checks this).
+        $participantIds = TrainingParticipant::where('training_schedule_id', $trainingSchedule->id)->pluck('employee_id')->map(fn ($id) => (int) $id)->all();
+        $outsiders = collect($request->employees)->pluck('employee_id')->map(fn ($id) => (int) $id)->diff($participantIds);
+        if ($outsiders->isNotEmpty()) {
+            return response()->json(['success' => false, 'message' => 'Only participants of this training can be marked.'], 422);
+        }
 
         foreach ($request->employees as $employeeData) {
             TrainingAttendance::updateOrCreate(
@@ -240,8 +249,9 @@ class AttendanceController extends Controller
         }
 
         if ($request->date) {
-            $query->Where('attendance_date', $request->date)
-            ->orWhere('attendance_date', $request->date);
+            // Was ->Where(date)->orWhere(date) ungrouped: the orWhere bypassed the
+            // employee + resort conditions and returned other resorts' rows.
+            $query->where('attendance_date', $request->date);
         }
 
         // Apply status filter
@@ -259,7 +269,7 @@ class AttendanceController extends Controller
         $request->validate([
             'training_schedule_id' => ['required', Rule::exists('training_schedules', 'id')->where('resort_id', $this->resort->resort_id)],
             'employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
-            'attendance_date' => 'required|date',
+            'attendance_date' => 'required|string|max:20', // d/m/Y or Y-m-d, parsed below
             'status' => 'required|in:Present,Absent,Late',
             'notes' => 'nullable|string|max:500',
         ]);
@@ -271,11 +281,30 @@ class AttendanceController extends Controller
             return response()->json(['success' => false, 'message' => 'You are not authorized to mark attendance for this training.'], 403);
         }
 
+        // The history modal's date picker sends d/m/Y (Carbon::parse read 05/12 as
+        // 12 May); the edit button pre-fills Y-m-d. The day must be a training day.
+        $raw = trim($request->attendance_date);
+        try {
+            $attendanceDate = (preg_match('#^\d{1,2}/\d{1,2}/\d{4}$#', $raw)
+                ? Carbon::createFromFormat('!d/m/Y', $raw)
+                : Carbon::parse($raw))->format('Y-m-d');
+        } catch (\Throwable $e) {
+            $attendanceDate = null;
+        }
+        if (!$attendanceDate
+            || (($trainingSchedule->start_date && $attendanceDate < Carbon::parse($trainingSchedule->start_date)->format('Y-m-d'))
+            || ($trainingSchedule->end_date && $attendanceDate > Carbon::parse($trainingSchedule->end_date)->format('Y-m-d')))) {
+            return response()->json([
+                'message' => 'The attendance date must be within the training dates.',
+                'errors' => ['attendance_date' => ['The attendance date must be within the training dates.']],
+            ], 422);
+        }
+
         $attendance = TrainingAttendance::updateOrCreate(
             [
                 'training_schedule_id' => $request->training_schedule_id,
                 'employee_id' => $request->employee_id,
-                'attendance_date' => Carbon::parse($request->attendance_date)->format('Y-m-d'),
+                'attendance_date' => $attendanceDate,
             ],
             [
                 'status' => $request->status,

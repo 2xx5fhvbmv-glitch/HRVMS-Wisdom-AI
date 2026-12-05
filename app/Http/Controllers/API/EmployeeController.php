@@ -49,6 +49,10 @@ class EmployeeController extends Controller
                                         ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
                                         ->join('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
                                         ->join('resort_departments as rd', 'rd.id', '=', 'e.Dept_id')
+                                        // Left join: an employee with no / a missing division still lists.
+                                        ->leftJoin('resort_divisions as rdv', function ($j) {
+                                            $j->on('rdv.id', '=', 'e.division_id')->on('rdv.resort_id', '=', 'e.resort_id');
+                                        })
                                         ->where('e.resort_id', $resortId);
                 $employeesAndLeaveData = $employeesAndLeaveData->where('e.deleted_at', null)
                 ->select(
@@ -74,6 +78,8 @@ class EmployeeController extends Controller
                     'ra.gender',
                     'rp.position_title as position',
                     'rd.name as department',
+                    'rdv.name as division',
+                    'e.nationality',
                 )->get();
 
                 // This year's approved leave days per employee and category, one query for the whole list
@@ -96,8 +102,16 @@ class EmployeeController extends Controller
 
                     $value->employee_profile_picture = Common::getResortUserPicture($value->id);
 
+                    // Mobile 5 Dec: gender is "male"/"female" or null; local = Maldivian nationality.
+                    $g = strtolower(trim((string) $value->gender));
+                    $value->gender = in_array($g, ['male', 'female'], true) ? $g : null;
+                    $nat = trim((string) $value->nationality);
+                    $value->nationality = $nat === '' ? null : $value->nationality;
+                    $value->is_local = $nat === '' ? null : strcasecmp(preg_replace('/\s+/', '', $nat), 'Maldivian') === 0;
+
                     if ($visibleIds !== null && !in_array((int) $value->emp_id, $visibleIds, true)) {
-                        foreach (['rank', 'religion', 'benefit_grid_level', 'joining_date', 'gender'] as $field) {
+                        // division stays (org fact, like department/position); nationality is personal.
+                        foreach (['rank', 'religion', 'benefit_grid_level', 'joining_date', 'gender', 'nationality', 'is_local'] as $field) {
                             $value->$field = null;
                         }
                         $value->rank_type = null;
@@ -182,6 +196,7 @@ class EmployeeController extends Controller
                         ];
                 }
 
+            $response['success']            =   true;
             $response['status']             =   true;
             $response['message']            =   'Employee list fetched successfully';
             $response['employee_data']       =   $leaveData;

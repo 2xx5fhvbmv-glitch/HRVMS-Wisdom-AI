@@ -418,6 +418,8 @@ use Illuminate\Support\Facades\Route;
 		Route::get('learning/training-details/{schedule_id}', [App\Http\Controllers\API\LearningController::class, 'trainingDetails']);
 		Route::post('learning/employee-training-calendar', [App\Http\Controllers\API\LearningController::class, 'employeeTrainingCalendar']);
 		Route::get('learning/employee-learning-dashboard', [App\Http\Controllers\API\LearningController::class, 'employeeLearningDashbaord']);
+		// Mobile 5 Dec: my direct reports and their trainings (empty team = not a manager).
+		Route::get('learning/team-overview', [App\Http\Controllers\API\LearningTeamController::class, 'teamOverview']);
 
 		// Mobile-audit P2: empLT (legacy) alias — training-calendar and
 		// training-details already match the spec's expected route names exactly.
