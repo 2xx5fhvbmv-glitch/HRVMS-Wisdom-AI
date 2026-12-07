@@ -25,7 +25,7 @@ use App\Models\ResortNotification;
 use App\Models\Payroll;
 use Maatwebsite\Excel\Facades\Excel;
 use App\Exports\PaymentsExport;
-use SimpleSoftwareIO\QrCode\Facades\QrCode;
+use F9WebLtd\QrCode\Facades\QrCode;
 class PaymentController extends Controller
 {
     public $shopkeeper;

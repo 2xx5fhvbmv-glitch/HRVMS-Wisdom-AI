@@ -15,7 +15,7 @@ use App\Helpers\Common;
 use App\Models\Product;
 use App\Models\Shopkeeper;
 use Illuminate\Support\Str;
-use SimpleSoftwareIO\QrCode\Facades\QrCode;
+use F9WebLtd\QrCode\Facades\QrCode;
 
 use Illuminate\Support\Facades\Storage;
 use DB;
