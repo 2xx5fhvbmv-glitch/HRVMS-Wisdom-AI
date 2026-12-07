@@ -26,12 +26,6 @@ return [
     'FileManage.StoreFilePermission' => ['FileManage.Permission', 'create'], // controller
     'FileManage.StoreFolderFiles' => ['Employees.Documents', 'create'], // controller
     'FileManagment.Admindashboard' => ['FileManagment.hr.dashboard', 'view'], // controller
-    'FileShare.departments' => ['FileManage.Permission', 'view'], // url-prefix
-    'FileShare.destroy' => ['FileManage.Permission', 'delete'], // url-prefix
-    'FileShare.employees' => ['FileManage.Permission', 'view'], // url-prefix
-    'FileShare.index' => ['FileManage.Permission', 'view'], // url-prefix
-    'FileShare.received' => ['FileManage.Permission', 'view'], // url-prefix
-    'FileShare.store' => ['FileManage.Permission', 'create'], // url-prefix
     'GrievanceAndDisciplinery.Admindashboard' => ['GrievanceAndDisciplinery.Hrdashboard', 'view'], // controller
     'GrievanceAndDisciplinery.Appeals.Decide' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
     'GrievanceAndDisciplinery.Appeals.Index' => ['GrievanceAndDisciplinery.Hrdashboard', 'view'], // url-prefix
@@ -151,7 +145,6 @@ return [
     'Performance.GetEmployeeDetailsMonthlyChecking' => ['Performance.MonltyCheckIn', 'view'], // controller
     'Performance.GetMonthlyCheckInDetails' => ['Performance.MonltyCheckIn', 'view'], // controller
     'Performance.HODdashboard' => ['Performance.employees', 'view'], // controller
-    'Performance.Meeting.GetPerformanceEmp' => ['Performance.Meeting.index', 'view'], // controller
     'Performance.Meeting.ScheduleMeetingEmp' => ['Performance.Meeting.index', 'edit'], // controller
     'Performance.Meeting.calendarData' => ['Performance.Meeting.index', 'view'], // controller
     'Performance.Meeting.list' => ['Performance.Meeting.index', 'view'], // controller

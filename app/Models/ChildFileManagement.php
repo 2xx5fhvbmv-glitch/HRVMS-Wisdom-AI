@@ -51,7 +51,7 @@ class ChildFileManagement extends Model
                 } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
                     $ip=  explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'])[0]; // Get first IP in case of multiple proxies
                 } else {
-                    $ip=  $_SERVER['REMOTE_ADDR'];
+                    $ip=  $_SERVER['REMOTE_ADDR'] ?? '';   // console/queue uploads have no client address
                 }
 
             
