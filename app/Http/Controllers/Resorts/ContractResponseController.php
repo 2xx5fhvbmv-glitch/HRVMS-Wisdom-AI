@@ -22,6 +22,7 @@ class ContractResponseController extends Controller
 {
     /** Thrown inside accept()'s transaction when the applicant's email already belongs to a live login. */
     private const EMAIL_IN_USE = 'contract_email_in_use';
+    private const NO_PLACEMENT = 'contract_no_approved_vacancy';
 
     public function show($token)
     {
@@ -121,6 +122,11 @@ class ContractResponseController extends Controller
                 ->with('success', 'Contract accepted successfully! Welcome aboard! You will receive your login credentials shortly.');
         } catch (\DomainException $e) {
             DB::rollBack();
+            if ($e->getMessage() === self::NO_PLACEMENT) {
+                $this->notifyHrNoPlacement($contract);
+                return redirect()->route('resort.contract.show', $token)
+                    ->with('error', 'We could not complete your acceptance right now. HR has been notified and will contact you.');
+            }
             if ($e->getMessage() !== self::EMAIL_IN_USE) {
                 \Log::emergency("Contract accept error: " . $e->getMessage() . " Line: " . $e->getLine());
                 return redirect()->route('resort.contract.show', $token)
@@ -203,13 +209,22 @@ class ContractResponseController extends Controller
             return null;
         }
 
-        $vacancy = Vacancies::join('resort_positions as t1', 't1.id', '=', 'vacancies.position')
-            ->leftJoin('resort_departments as t2', 't2.id', '=', 't1.dept_id')
-            ->where('vacancies.id', $applicant->Parent_v_id)
-            ->where('vacancies.Resort_id', $contract->resort_id)   // W2-2: this resort's vacancy and position only
-            ->where('t1.resort_id', $contract->resort_id)
-            ->selectRaw('t1.id as position_id, t1.Rank as position_rank, t2.id as dept_id, t2.division_id, vacancies.reporting_to')
-            ->first();
+        // Verify-2 L8: same rule as every other hire path — only a vacancy that finished its approval chain, rank
+        // and department from its position in this resort; Casual/Intern never carry a Permanent rank (WP1).
+        // No placement = no employee: refuse (logged, HR notified, the candidate is told HR will contact them).
+        $placement = Common::approvedVacancyPlacement($contract->resort_id, $applicant->Parent_v_id);
+        if (!$placement) {
+            \Log::warning('Contract accept: vacancy not approved or has no position/department in this resort', ['contract_id' => $contract->id, 'vacancy_id' => $applicant->Parent_v_id]);
+            throw new \DomainException(self::NO_PLACEMENT);
+        }
+        $hireRank = Common::manningCategoryForVacancy((string) ($placement['vacancy']->employee_type ?? 'Permanant')) !== 'Permanent' ? 0 : $placement['rank'];
+        $vacancy = (object) [
+            'position_id'   => $placement['position']->id,
+            'position_rank' => $hireRank,
+            'dept_id'       => $placement['dept_id'],
+            'division_id'   => DB::table('resort_departments')->where('id', $placement['dept_id'])->value('division_id'),
+            'reporting_to'  => $placement['vacancy']->reporting_to ?? null,
+        ];
 
         // Generate Employee ID (next sequential per resort, prefix-aware).
         $empId = Common::nextEmployeeId($contract->resort_id);
@@ -330,7 +345,7 @@ class ContractResponseController extends Controller
             'division_id' => $vacancy->division_id ?? null,
             'rank' => $vacancy->position_rank ?? null,
             'reporting_to' => $vacancy->reporting_to ?? null,
-            'benefit_grid_level' => $vacancy->position_rank ?? null,
+            'benefit_grid_level' => $vacancy->position_rank ?: null,   // Casual/Intern (rank 0) never reach a grid
             'nationality' => $countryName ?? $applicant->country,
             'dob' => $applicant->dob,
             'marital_status' => $applicant->marital_status,
@@ -523,6 +538,25 @@ class ContractResponseController extends Controller
             );
         } catch (\Throwable $e) {
             \Log::warning('Contract accept: HR email-in-use notice failed: ' . $e->getMessage());
+        }
+    }
+
+    /** Verify-2 L8: the acceptance was refused because the vacancy is not (or no longer) an approved one with a position. */
+    private function notifyHrNoPlacement($contract): void
+    {
+        try {
+            $applicant = Applicant_form_data::find($contract->applicant_id);
+            $name = trim(($applicant->first_name ?? '') . ' ' . ($applicant->last_name ?? '')) ?: 'A candidate';
+            Common::notifyEmployees(
+                $contract->resort_id,
+                Common::getResortHrEmployeeIds($contract->resort_id),
+                'Contract acceptance blocked',
+                $name . ' tried to accept their contract, but the vacancy is not approved or has no position/department, so no employee was created. Fix the vacancy and resend the contract.',
+                'Talent Acquisition',
+                $contract->id
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Contract accept: HR no-placement notice failed: ' . $e->getMessage());
         }
     }
 

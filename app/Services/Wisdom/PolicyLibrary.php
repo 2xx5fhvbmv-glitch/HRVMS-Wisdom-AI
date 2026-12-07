@@ -99,6 +99,7 @@ class PolicyLibrary
         // HR uploads only (a same-named upload by anyone else neither becomes a policy nor hides HR's). A re-upload
         // with the same name keeps the old row as a version; the newest HR-uploaded one is the policy.
         $hr = array_flip(self::hrUploaderIds($files->pluck('File_Upload_By')->all()));
+        $all = $files;
         $files = $files->filter(fn ($f) => isset($hr[$f->File_Upload_By]))
             ->unique(fn ($f) => $f->Parent_File_ID . '|' . mb_strtolower(trim($f->File_Name)));
         $indexed = collect(self::http()->get("/policies/{$resortId}")->throw()->json('documents') ?? [])->keyBy('file_id');
@@ -129,9 +130,16 @@ class PolicyLibrary
                 Log::warning("Company policy not indexed (resort {$resortId}, file {$f->id}): " . $e->getMessage());
             }
         }
+        $withdrawn = [];
         foreach ($indexed->keys()->diff($files->pluck('id')) as $fileId) {
             self::http()->delete("/policies/{$resortId}/{$fileId}")->throw();
             $result['removed']++;
+            $f = $all->firstWhere('id', $fileId);
+            $withdrawn[] = ($f->File_Name ?? $indexed[$fileId]['file_name'] ?? "file {$fileId}") . ' ('
+                . (!$f ? 'no longer in the policy folder' : (isset($hr[$f->File_Upload_By]) ? 'replaced by a newer upload' : 'uploaded by someone who is no longer HR — re-upload it as HR')) . ')';
+        }
+        if ($withdrawn) { // W2-5: tell HR which policies left the AI index and why
+            Log::info("Company policies withdrawn from Wisdom AI (resort {$resortId}): " . implode('; ', $withdrawn));
         }
         return $result;
     }

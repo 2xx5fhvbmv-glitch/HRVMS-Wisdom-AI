@@ -305,7 +305,8 @@ class ResortLoginController extends Controller
                 'last_name'   => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
             ]);
             if ($nameCheck->fails()) {
-                return response()->json(['success' => false, 'msg' => $nameCheck->errors()->first()], 422);
+                // 'errors' too: the profile form's error handler lists responseJSON.errors (Verify-2: the toast was empty).
+                return response()->json(['success' => false, 'msg' => $nameCheck->errors()->first(), 'errors' => $nameCheck->errors()], 422);
             }
 
             $resortAdmin = Auth::guard('resort-admin')->user();

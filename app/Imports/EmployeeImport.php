@@ -236,9 +236,13 @@ class EmployeeImport implements ToModel, WithHeadingRow
             return null;
         }
         // Placing someone in the HR department (new, or moved there) is for the HR head / master admin only.
-        $currentDeptId = $existingResortAdmin ? Employee::where('Admin_Parent_id', $existingResortAdmin->id)->value('Dept_id') : null;
-        if ((int) $currentDeptId !== (int) $department->id && !Common::canAssignToHrDepartment($department->id)) {
-            $this->addError($excelRowNumber, $row, 'Only the HR head or the master admin can place someone in the HR department.');
+        $current = $existingResortAdmin ? Employee::where('Admin_Parent_id', $existingResortAdmin->id)->first(['Dept_id', 'Position_id']) : null;
+        $currentDeptId = $current->Dept_id ?? null;
+        // Same for an HR-rights position (rank 3 / designated HR position), unless the person already holds it.
+        $positionChanged = $position && (int) ($current->Position_id ?? 0) !== (int) $position->id;
+        if (((int) $currentDeptId !== (int) $department->id && !Common::canAssignToHrDepartment($department->id))
+            || ($positionChanged && !Common::canAssignToPosition($position))) {
+            $this->addError($excelRowNumber, $row, 'Only the HR head or the master admin can place someone in the HR department or an HR role.');
             return null;
         }
 

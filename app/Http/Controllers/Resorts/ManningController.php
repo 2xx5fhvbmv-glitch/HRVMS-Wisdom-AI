@@ -1153,6 +1153,9 @@ class ManningController extends Controller
 
             // Return success message
             return response()->json(['success' => true, 'message' => 'Position added successfully.']);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            // Verify-2 M4: ResortPosition's saving hook refuses a privileged rank / HR department / HR title.
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch (\Exception $e) {
             // Log the detailed error message
             \Log::emergency("File: ".$e->getFile());
@@ -1299,7 +1302,10 @@ class ManningController extends Controller
                     'sectionName' => $sectionName ,// Return sectin name
                     'Rank'=>array_key_exists($request->input('Rank'), $Rank) ? $Rank[$request->input('Rank')] : $request->input('Rank'),
                 ]);
-            } catch( \Exception $e ) {
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+                // Verify-2 M4: ResortPosition's saving hook refuses a privileged rank / HR department / HR title.
+                return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
+} catch( \Exception $e ) {
                 \Log::emergency( "File: ".$e->getFile() );
                 \Log::emergency( "Line: ".$e->getLine() );
                 \Log::emergency( "Message: ".$e->getMessage() );

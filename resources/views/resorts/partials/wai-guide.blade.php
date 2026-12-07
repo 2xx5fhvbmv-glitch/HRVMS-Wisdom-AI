@@ -39,6 +39,10 @@
         // The view ticks come from Common::allowedRouteNames(): the same rule as checkRouteWisePermission(), 2 queries cached
         // per resort + position, and the cache is cleared when HR saves Page Permissions (no 5-minute wait).
         $wgAllowed = array_values(array_intersect(array_keys($wgMenu), \App\Helpers\Common::allowedRouteNames(array_keys($wgMenu))));
+        // M6: the maintenance calendar is HR / Engineering leaders only, whatever the page tick says (as the sidebar).
+        if (!\App\Http\Controllers\Resorts\Accommodation\EventController::mayViewCalendar($wgUser)) {
+            $wgAllowed = array_values(array_diff($wgAllowed, ['resort.accommodation.event']));
+        }
     }
 @endphp
 <link rel="stylesheet" href="{{ URL::asset('resorts_assets/css/wai-guide.css') }}?v={{ @filemtime(public_path('resorts_assets/css/wai-guide.css')) }}">

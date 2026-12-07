@@ -1468,7 +1468,7 @@ class VacancyController extends Controller
             if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                 || stripos($userPositionTitle, 'Finance') !== false) {
                 $rank = 7;
-            } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+            } elseif (Common::isHRDepartment($employee->Dept_id)) {
                 $rank = 3;
             }
         }
@@ -1627,7 +1627,7 @@ class VacancyController extends Controller
             if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                 || stripos($userPositionTitle, 'Finance') !== false) {
                 $rank = 7;
-            } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+            } elseif (Common::isHRDepartment($employee->Dept_id)) {
                 $rank = 3;
             }
         }
@@ -1887,7 +1887,7 @@ class VacancyController extends Controller
             $userDeptId = $employee ? $employee->Dept_id : null;
             $userDeptName = $userDeptId ? ResortDepartment::where('id', $userDeptId)->value('name') : '';
             $employeeRank = $employee ? $employee->rank : null;
-            $isHrUser = stripos($userDeptName ?? '', 'Human Resources') !== false;
+            $isHrUser = Common::isHRDepartment($userDeptId);
             $isGM = (int)$employeeRank === 8;
             $canSeeAllDepts = $isHrUser || $isGM;
 
@@ -1975,7 +1975,7 @@ class VacancyController extends Controller
             $filterPositions = ResortPosition::where('resort_id', $resort_id)->get();
         } elseif ($isHrUser) {
             $showDeptFilter = false;
-            $hrDeptId = $ResortDepartment->first(function($d) { return stripos($d->name, 'Human Resources') !== false; });
+            $hrDeptId = $ResortDepartment->first(fn ($d) => Common::isHRDepartment($d->id));
             $filterPositions = $hrDeptId ? ResortPosition::where('dept_id', $hrDeptId->id)->get() : collect();
         } else {
             $showDeptFilter = false;
@@ -2124,7 +2124,7 @@ class VacancyController extends Controller
         $userDeptId = $employee ? $employee->Dept_id : null;
         $userDeptName = $userDeptId ? ResortDepartment::where('id', $userDeptId)->value('name') : '';
         $employeeRank = $employee ? $employee->rank : null;
-        $isHrUser = stripos($userDeptName ?? '', 'Human Resources') !== false;
+        $isHrUser = Common::isHRDepartment($userDeptId);
         $isGM = (int)$employeeRank === 8;
         $canSeeAllDepts = $isHrUser || $isGM;
 
@@ -2560,7 +2560,7 @@ class VacancyController extends Controller
         $effectiveRank = $rank;
         if ($employee) {
             $userDeptName = ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-            if (stripos($userDeptName, 'Human Resources') !== false) {
+            if (Common::isHRDepartment($employee->Dept_id)) {
                 $effectiveRank = 3;
             }
         }
@@ -2753,7 +2753,7 @@ class VacancyController extends Controller
                 $effectiveRank = $rank;
                 if ($employee) {
                     $userDeptName = ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-                    if (stripos($userDeptName, 'Human Resources') !== false) {
+                    if (Common::isHRDepartment($employee->Dept_id)) {
                         $effectiveRank = 3;
                     }
                 }
@@ -3149,7 +3149,7 @@ class VacancyController extends Controller
             $effectiveRank = $rank;
             if ($rank && !in_array($rank, [3, 7, 8])) {
                 $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                if (stripos($empDeptName ?? '', 'Human Resources') !== false) {
+                if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }

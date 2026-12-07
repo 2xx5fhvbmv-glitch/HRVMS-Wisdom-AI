@@ -40,10 +40,41 @@ class ConfigController extends Controller
         // T-05: recruitment settings had zero role checks — any portal
         // user could change fee/notification/job-advert config. Decided
         // policy: HR only (not even GM).
-        abort_unless(Common::hasFullDataAccess(optional($this->resort)->GetEmployee), 403, 'Unauthorized action.');
+        // Verify-2: the hiring-request approve/hold/reject actions also serve the Finance stage of the chain
+        // (HR -> Finance -> GM), and Finance is not hasFullDataAccess — let Finance approvers reach those three
+        // actions only; every config action stays HR/GM.
+        $approvalActions = ['TaHoldVcanciesNotification', 'TaRejectionVcanciesNotification', 'TaApprovedVcanciesNotification'];
+        $isApprovalAction = in_array(optional(request()->route())->getActionMethod(), $approvalActions, true);
+        abort_unless(
+            Common::hasFullDataAccess(optional($this->resort)->GetEmployee)
+                || ($isApprovalAction && self::isFinanceApprover(optional($this->resort)->GetEmployee)),
+            403, 'Unauthorized action.'
+        );
 
         $this->rank = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id:3;
 
+    }
+
+    /** Finance stage of the vacancy chain: rank 7 (Finance), or HOD/EXCOM of a Finance department. */
+    private static function isFinanceApprover($emp): bool
+    {
+        return $emp && ((int) $emp->rank === 7
+            || (in_array((int) $emp->rank, [1, 2], true) && Common::isFinanceDepartment($emp->Dept_id ?? null)));
+    }
+
+    /**
+     * Verify-2 M3: which rank ends the vacancy chain decides who may hire, so only the HR head / master admin
+     * may set it, and only to a rank of config('settings.final_rank') (3 HR, 7 Finance, 8 GM). Null = allowed.
+     */
+    private function refuseFinalApprovalChange(Request $request)
+    {
+        if (!Common::mayGrantHrRights()) {
+            return response()->json(['success' => false, 'msg' => 'Only the HR head or the master admin can change the final approval.', 'message' => 'Only the HR head or the master admin can change the final approval.'], 403);
+        }
+        if (!in_array((string) $request->FinalApproval, array_map('strval', array_keys(config('settings.final_rank', []))), true)) {
+            return response()->json(['success' => false, 'msg' => 'Invalid final approval rank.', 'message' => 'Invalid final approval rank.'], 422);
+        }
+        return null;
     }
 
     public function index()
@@ -442,10 +473,10 @@ class ConfigController extends Controller
             if (!in_array($rank, [3, 7, 8])) {
                 $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
                 $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
+                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                     || stripos($userPositionTitle, 'Finance') !== false) {
                     $effectiveRank = 7;
-                } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }
@@ -543,10 +574,10 @@ class ConfigController extends Controller
             if (!in_array($rank, [3, 7, 8])) {
                 $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
                 $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
+                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                     || stripos($userPositionTitle, 'Finance') !== false) {
                     $effectiveRank = 7;
-                } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }
@@ -624,10 +655,10 @@ class ConfigController extends Controller
             if (!in_array($rank, [3, 7, 8])) {
                 $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
                 $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
+                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                     || stripos($userPositionTitle, 'Finance') !== false) {
                     $effectiveRank = 7;
-                } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }
@@ -640,19 +671,24 @@ class ConfigController extends Controller
                 DB::rollBack();
                 return response()->json(['success' => false, 'msg' => 'Notification record not found.'], 404);
             }
-            $taupdaet = TAnotificationChild::where("Parent_ta_id", $request->ta_id)->where("Approved_By", $effectiveRank)->first();
+            // Verify-2 M3: the caller approves only their own stage — the chain row of this request whose
+            // Approved_By is their effective rank. No fallback to the posted row (that let any rank approve any
+            // stage), the posted Child_ta_id must belong to the same request, and whoever raised the vacancy
+            // never approves it.
+            $taupdaet = TAnotificationChild::where("Parent_ta_id", $parentNotification->id)->where("Approved_By", $effectiveRank)->first();
             $childstatus =  TAnotificationChild::where('id', $request->Child_ta_id)
-                ->whereIn('Parent_ta_id', TAnotificationParent::where('Resort_id', $this->resort->resort_id)->select('id'))
+                ->where('Parent_ta_id', $parentNotification->id)
                 ->first();
 
-            if(!$childstatus) {
+            if(!$childstatus || !$taupdaet) {
                 DB::rollBack();
-                return response()->json(['success' => false, 'msg' => 'No matching approval record found.'], 422);
+                return response()->json(['success' => false, 'msg' => 'No matching approval record found.', 'message' => 'No matching approval record found.'], 422);
             }
 
-            // If no child exists for current rank, use the child record from the request
-            if(!$taupdaet) {
-                $taupdaet = $childstatus;
+            $creatorAdminId = Vacancies::where('id', $parentNotification->V_id)->where('Resort_id', $this->resort->resort_id)->first()?->getRawOriginal('created_by');
+            if ($creatorAdminId && (int) $creatorAdminId === (int) $this->resort->id) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'msg' => 'You raised this hiring request, so someone else has to approve it.', 'message' => 'You raised this hiring request, so someone else has to approve it.'], 403);
             }
 
             // Child_ta_id is whatever row Common::GetTheFreshVacancies() joined
@@ -801,6 +837,9 @@ class ConfigController extends Controller
 
     public function FianlApproval(Request $request)
     {
+        if ($refused = $this->refuseFinalApprovalChange($request)) {
+            return $refused;
+        }
         // DB::beginTransaction();
         // try
         // {
@@ -856,6 +895,9 @@ class ConfigController extends Controller
         $request->validate([
             'FinalApproval' => 'required|string|max:255',
         ]);
+        if ($refused = $this->refuseFinalApprovalChange($request)) {
+            return $refused;
+        }
 
         $resort_id = Auth::guard('resort-admin')->user()->resort_id;
 

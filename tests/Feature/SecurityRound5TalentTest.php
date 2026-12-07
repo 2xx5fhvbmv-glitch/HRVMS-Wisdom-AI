@@ -245,6 +245,17 @@ class SecurityRound5TalentTest extends TestCase
     public function test_contract_accept_with_a_taken_email_tells_the_candidate_and_hr()
     {
         $applicant = $this->applicant($this->resortId, 'hr@demo.thewisdom.ai');   // a live login of this resort
+        // Verify-2 L8: acceptance needs an approved vacancy first, so the email check is what refuses this one.
+        $position = \App\Models\ResortPosition::where('resort_id', $this->resortId)->where('position_title', 'Room Attendant')->firstOrFail();
+        $vid = DB::table('vacancies')->insertGetId([
+            'Resort_id' => $this->resortId, 'budgeted' => 'Budgeted', 'department' => $position->dept_id, 'position' => $position->id, 'rank' => 1,
+            'required_starting_date' => now()->toDateString(), 'reporting_to' => 0, 'division' => 0, 'employee_type' => 'Permanant',
+            'budgeted_salary' => 0, 'propsed_salary' => 0, 'service_charge' => 'NO', 'uniform' => 'NO', 'recruitment' => '', 'status' => 'Active',
+            'Total_position_required' => 1, 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $tap = DB::table('t_anotification_parents')->insertGetId(['Resort_id' => $this->resortId, 'V_id' => $vid, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('t_anotification_children')->insert(['Parent_ta_id' => $tap, 'Approved_By' => Common::TaFinalApproval($this->resortId), 'status' => 'ForwardedToNext', 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('applicant_form_data')->where('id', $applicant)->update(['Parent_v_id' => $vid]);
         $statusId = $this->statusRow($applicant, 3, 'Contract Sent');
         $contract = $this->contract($applicant, $statusId);
         $employees = DB::table('employees')->where('resort_id', $this->resortId)->count();

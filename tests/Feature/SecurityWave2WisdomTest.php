@@ -258,6 +258,24 @@ class SecurityWave2WisdomTest extends TestCase
         ])->assertForbidden();
     }
 
+    // Verify round 2: promotion into an HR-rights position (rank 3) inside the same department also needs the HR head.
+    public function test_promotion_into_an_hr_role_needs_the_hr_head()
+    {
+        $kitchen = $this->emp('hod.kitchen');
+        $cook = \App\Models\Employee::where('resort_id', $this->resortId)->where('Dept_id', $kitchen->Dept_id)->where('id', '!=', $kitchen->id)->firstOrFail();
+        $rank3 = DB::table('resort_positions')->insertGetId(['resort_id' => $this->resortId, 'dept_id' => $kitchen->Dept_id, 'position_title' => 'Kitchen HR Officer',
+            'Rank' => 3, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);   // DB insert: the position hook itself is tested elsewhere
+        $before = DB::table('employee_promotions')->where('employee_id', $cook->id)->count();
+        $r = $this->as('hod.kitchen')->postJson(route('promotion.submit'), ['select_employee' => $cook->id, 'new_position' => $rank3,
+            'effective_date' => now()->addWeek()->format('d/m/Y'), 'new_salary' => 900]);
+        $this->assertFalse($r->isOk() && $r->json('success') === true);
+        $this->assertSame($before, DB::table('employee_promotions')->where('employee_id', $cook->id)->count());
+        $this->as('hod.kitchen');
+        $this->assertFalse(Common::canAssignToPosition($rank3));
+        $this->as('hr');
+        $this->assertTrue(Common::canAssignToPosition($rank3));
+    }
+
     // ---- W1-1 ------------------------------------------------------------------------------------------------------
 
     public function test_w1_1_employee_lookups_return_only_the_fields_the_forms_use()

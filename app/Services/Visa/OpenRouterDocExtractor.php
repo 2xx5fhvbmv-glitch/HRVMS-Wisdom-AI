@@ -76,14 +76,9 @@ class OpenRouterDocExtractor
             return ['status' => 'error', 'message' => 'OpenRouter credits are exhausted. Top up at openrouter.ai/settings/credits.'];
         }
         if (!$resp->successful()) {
-            $detail = trim((string) $resp->json('error.message', ''));
+            // L5: the provider's error text never reaches the browser (it can echo the request); log the status only.
             Log::error('Visa doc extract non-200', ['status' => $resp->status(), 'model' => $model, 'length' => strlen($resp->body())]); // no body: may echo the document
-            $msg = "The extraction model '{$model}' returned HTTP {$resp->status()}";
-            $msg .= $detail !== '' ? ": {$detail}" : '.';
-            if ($resp->status() === 404) {
-                $msg .= ' (Set OPENROUTER_VISION_MODEL in .env to a valid model id from openrouter.ai/models.)';
-            }
-            return ['status' => 'error', 'message' => $msg];
+            return ['status' => 'error', 'message' => 'The document could not be read right now. Please try again or enter the details by hand.'];
         }
 
         $content = (string) $resp->json('choices.0.message.content', '');

@@ -414,7 +414,7 @@ class RenewalController extends Controller
             
                 if($EmployeeInsurance)
                 {
-                    $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$employee->Emp_id);
+                    $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
               
                     if($aws['status'] == false)
                     {
@@ -505,7 +505,7 @@ class RenewalController extends Controller
                 else
                 {
                     // No existing insurance record — create the first one from the OCR data.
-                    $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id);
+                    $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
                     if ($aws['status'] == false) {
                         return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
                     }
@@ -559,7 +559,7 @@ class RenewalController extends Controller
                     {
                         DB::beginTransaction();
                         try{
-                                $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$employee->Emp_id);
+                                $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
 
                                 if($aws['status'] == false)
                                 {
@@ -625,7 +625,7 @@ class RenewalController extends Controller
                     else
                     {
                         // No existing medical record — create the first one from the OCR data.
-                        $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id);
+                        $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
                         if ($aws['status'] == false) {
                             return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
                         }
@@ -663,7 +663,7 @@ class RenewalController extends Controller
                 $VisaRenewal = VisaRenewal::where("resort_id",$this->resort->resort_id)->where("employee_id",$emp_id)->orderByDesc('id')->first();
                 if($VisaRenewal)
                 {  
-                        $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$employee->Emp_id);
+                        $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
                         
                         if($aws['status'] == false)
                         {

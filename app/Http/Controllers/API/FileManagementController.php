@@ -47,15 +47,16 @@ class FileManagementController extends Controller
      */
     private function ownRootFolder($resortId, Employee $emp)
     {
+        // Verify-2 L3: the ROOT folder only (UnderON = 0) — never a sub-folder someone named like this Emp_id.
         $folder = FilemangementSystem::firstOrCreate(
             [
                 'resort_id'   => $resortId,
                 'Folder_Name' => $emp->Emp_id,
                 'Folder_Type' => 'categorized',
+                'UnderON'     => 0,
             ],
             [
                 'Folder_unique_id' => substr(md5(uniqid($emp->Emp_id, true)), 0, 10),
-                'UnderON'          => 0,
             ]
         );
         if ($folder->wasRecentlyCreated) {
@@ -365,8 +366,12 @@ class FileManagementController extends Controller
         }
 
         $resortId = Auth::guard('api')->user()->resort_id;
-        $root = $this->ownRootFolder($resortId, $emp);
         $name = $request->Folder_Name;
+        // Verify-2 L3: a folder named like an employee code could be mistaken for that employee's personal root.
+        if (Employee::where('resort_id', $resortId)->where('Emp_id', trim($name))->exists()) {
+            return response()->json(['success' => false, 'message' => 'A folder cannot be named after an employee ID.'], 422);
+        }
+        $root = $this->ownRootFolder($resortId, $emp);
 
         $existing = FilemangementSystem::where('resort_id', $resortId)
             ->where('UnderON', $root->id)

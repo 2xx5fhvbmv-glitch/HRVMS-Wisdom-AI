@@ -197,7 +197,7 @@ class MaintananceContorller extends Controller
                 'Video' => 'nullable|file|mimes:mp4,mov|max:7168',
                 'Image' => 'nullable|file|mimes:jpg,jpeg,png,gif,svg,webp,heic,heif|max:1024',
                 'item_id' => 'nullable',
-                'building_id' => 'required',
+                'building_id' => ['required', \Illuminate\Validation\Rule::exists('building_models', 'id')->where('resort_id', $this->resort->resort_id)],
                 'descriptionIssues' => 'required',
                 'FloorNo' => 'nullable',
                 'RoomNo' => 'nullable',
@@ -210,6 +210,7 @@ class MaintananceContorller extends Controller
                 'Image.mimes' => 'The image must be a file of type: jpg, jpeg, png, gif, svg, webp, heic, heif.',
                 'descriptionIssues.required' => 'Please enter a description.',
                 'building_id.required' => 'Please select a building.',
+                'building_id.exists' => 'Please select a building.',
             ]);
 
             if ($validator->fails()) {
@@ -271,7 +272,7 @@ class MaintananceContorller extends Controller
 
             // Send push notification to employees in the building
             try {
-                $buildingName = \App\Models\BuildingModel::find($building_id)->BuildingName ?? 'Building';
+                $buildingName = \App\Models\BuildingModel::where('resort_id', $this->resort->resort_id)->find($building_id)->BuildingName ?? 'Building';
                 $title = 'Maintenance Event - ' . $buildingName;
                 $body = $descriptionIssues;
                 $moduleName = 'Accommodation';
@@ -296,7 +297,7 @@ class MaintananceContorller extends Controller
                 $buildingEmployeeIds = (clone $query)->pluck('e.id')->unique()->toArray();
 
                 // Create in-app notifications for building employees
-                $buildingModel = \App\Models\BuildingModel::find($building_id);
+                $buildingModel = \App\Models\BuildingModel::where('resort_id', $this->resort->resort_id)->find($building_id);
                 $locationText = $buildingModel ? $buildingModel->BuildingName : 'Building';
                 foreach ($buildingEmployeeIds as $empId) {
                     $this->createNotification($empId, 'Maintenance Event', 'New event in ' . $locationText . ': ' . $descriptionIssues, $m_id->id);
@@ -413,12 +414,8 @@ class MaintananceContorller extends Controller
               $currentEmployee2 = $this->resort->GetEmployee;
               $isHrOrAdmin2 = $this->resort->is_master_admin == 1;
               if ($currentEmployee2) {
-                  $empDept2 = \App\Models\ResortDepartment::find($currentEmployee2->Dept_id);
-                  if ($empDept2 && (
-                      stripos($empDept2->name, 'human') !== false ||
-                      stripos($empDept2->name, 'hr') !== false ||
-                      $currentEmployee2->rank == 3
-                  )) {
+                  // Verify-2 M5: exact HR aliases (Common::isHRDepartment), not any name containing "hr"/"human".
+                  if (\App\Helpers\Common::isHRDepartment($currentEmployee2->Dept_id) || $currentEmployee2->rank == 3) {
                       $isHrOrAdmin2 = true;
                   }
               }
@@ -549,12 +546,8 @@ class MaintananceContorller extends Controller
            $currentEmployee = $this->resort->GetEmployee;
            $isHrOrAdmin = $this->resort->is_master_admin == 1;
            if ($currentEmployee) {
-               $empDept = \App\Models\ResortDepartment::find($currentEmployee->Dept_id);
-               if ($empDept && (
-                   stripos($empDept->name, 'human') !== false ||
-                   stripos($empDept->name, 'hr') !== false ||
-                   $currentEmployee->rank == 3
-               )) {
+               // Verify-2 M5: exact HR aliases (Common::isHRDepartment), not any name containing "hr"/"human".
+               if (\App\Helpers\Common::isHRDepartment($currentEmployee->Dept_id) || $currentEmployee->rank == 3) {
                    $isHrOrAdmin = true;
                }
            }
@@ -1097,7 +1090,7 @@ class MaintananceContorller extends Controller
         $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
                 ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
                 ->join("resort_departments as t4","t4.id","t3.Dept_id")
-                ->join("building_models as t5","t5.id","maintanace_requests.building_id")
+                ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
                 ->where('maintanace_requests.resort_id', $this->resort->resort_id)
                 ->whereIn('maintanace_requests.Status', [ 'On-Hold']);
 
@@ -1392,7 +1385,7 @@ class MaintananceContorller extends Controller
         $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
                 ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
                 ->join("resort_departments as t4","t4.id","t3.Dept_id")
-                ->join("building_models as t5","t5.id","maintanace_requests.building_id")
+                ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
                 ->where('maintanace_requests.resort_id', $this->resort->resort_id)
                 ->whereIn('maintanace_requests.Status', [ 'On-Hold'])
                 ->where(function($q) use ($currentHodId) {
@@ -1497,7 +1490,7 @@ class MaintananceContorller extends Controller
             $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
                                         ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
                                         ->join("resort_departments as t4","t4.id","t3.Dept_id")
-                                        ->join('building_models as t5', 't5.id', 'maintanace_requests.building_id')
+                                        ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
                                         ->where(function($q) use ($currentHodId) {
                                             $q->whereIn('t3.id', $this->underEmp_id)
                                               ->orWhere('maintanace_requests.Assigned_To', $currentHodId);
@@ -1665,7 +1658,7 @@ class MaintananceContorller extends Controller
             $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
                                         ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
                                         ->join("resort_departments as t4","t4.id","t3.Dept_id")
-                                        ->join('building_models as t5', 't5.id', 'maintanace_requests.building_id')
+                                        ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
                                         ->join("employees as t6","t6.id","maintanace_requests.Assigned_To")
                                         ->join("resort_admins as t7","t7.id","t6.Admin_Parent_id")
                                         ->leftJoin("inventory_modules as t8","t8.id","maintanace_requests.Item_id")

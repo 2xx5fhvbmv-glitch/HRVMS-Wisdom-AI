@@ -86,7 +86,7 @@ class EnsureAccountActive
             || now()->getTimestamp() - $last > \App\Http\Middleware\AdminSecurity::IDLE_SECONDS
             || now()->getTimestamp() - $started > self::IMPERSONATION_MAX_SECONDS) {
             Auth::guard('resort-admin')->logout();
-            $session->forget(['impersonated_by', 'impersonation_last_activity', 'impersonation_started_at']);
+            $session->forget(['impersonated_by', 'impersonation_last_activity', 'impersonation_started_at', \App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY]);
             return $request->expectsJson()
                 ? response()->json(['success' => false, 'message' => 'The admin session for this resort has ended.'], 401)
                 : redirect()->route('admin.loginindex');

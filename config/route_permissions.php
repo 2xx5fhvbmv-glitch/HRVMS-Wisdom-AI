@@ -154,6 +154,19 @@ return [
         'resort.master.leader_roster'  => ['*', 'any_authenticated'],
         'resort.master.leader_request' => ['*', 'any_authenticated'],
 
+        // File sharing lives on the Employees Documents screen (the generated owner FileManage.Permission is a hidden,
+        // Inactive page). FileShareController::ownsShareable() still checks the item itself.
+        'FileShare.index'       => ['Employees.Documents', 'view'],
+        'FileShare.received'    => ['Employees.Documents', 'view'],
+        'FileShare.employees'   => ['Employees.Documents', 'view'],
+        'FileShare.departments' => ['Employees.Documents', 'view'],
+        'FileShare.store'       => ['Employees.Documents', 'create'],
+        'FileShare.destroy'     => ['Employees.Documents', 'delete'],
+
+        // Employee picker shared by Performance meetings and the Survey create screen; the method itself is resort- and
+        // department-scoped (Common::getScopedDepartmentIds) and returns only picker fields.
+        'Performance.Meeting.GetPerformanceEmp' => ['*', 'any_authenticated'],
+
     ]),
 
 ];

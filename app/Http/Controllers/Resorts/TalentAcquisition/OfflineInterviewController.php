@@ -861,6 +861,10 @@ class OfflineInterviewController extends Controller
         if (!$hirePosition || !$hirePosition->dept_id) {
             return ['success' => false, 'message' => 'The position for this hire was not found in this resort.', 'status' => 422];
         }
+        // Verify-2 M3: hiring into an HR-rights position is HR head / master admin only (covers finalize()).
+        if (!Common::canAssignToPosition($hirePosition)) {
+            return ['success' => false, 'message' => 'Only the HR head or the master admin can hire into this HR position.', 'status' => 403];
+        }
 
         $applicantName = trim($applicant->first_name . ' ' . $applicant->last_name);
         $email = $overrideEmail !== null && $overrideEmail !== ''

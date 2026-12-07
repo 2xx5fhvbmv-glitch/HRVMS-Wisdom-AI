@@ -46,11 +46,9 @@ class LeaveCalenadarController extends Controller
         $isHR = ($available_rank === "HR");
 
         // Treat Human Resources HOD like HR (whole-resort visibility)
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)
-            ->where('name', 'like', '%Human Resources%')
-            ->value('id');
         $loggedInEmployeeId = $loggedInEmployee->id ?? null;
-        $isHRDeptHOD = $isHOD && $loggedInEmployee && $hrDeptId && (int)$loggedInEmployee->Dept_id === (int)$hrDeptId;
+        // Verify-2 M5: exact HR aliases (Common::isHRDepartment), not name LIKE '%Human Resources%'.
+        $isHRDeptHOD = $isHOD && $loggedInEmployee && Common::isHRDepartment($loggedInEmployee->Dept_id ?? null, $this->resort->resort_id);
         if ($isHRDeptHOD) {
             $isHR = true;
             $isHOD = false;
@@ -138,11 +136,9 @@ class LeaveCalenadarController extends Controller
         $isHR = ($available_rank === "HR");
 
         // Treat Human Resources HOD like HR (whole-resort visibility)
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)
-            ->where('name', 'like', '%Human Resources%')
-            ->value('id');
         $loggedInEmployeeId = $loggedInEmployee->id ?? null;
-        $isHRDeptHOD = $isHOD && $loggedInEmployee && $hrDeptId && (int)$loggedInEmployee->Dept_id === (int)$hrDeptId;
+        // Verify-2 M5: exact HR aliases (Common::isHRDepartment), not name LIKE '%Human Resources%'.
+        $isHRDeptHOD = $isHOD && $loggedInEmployee && Common::isHRDepartment($loggedInEmployee->Dept_id ?? null, $this->resort->resort_id);
         if ($isHRDeptHOD) {
             $isHR = true;
             $isHOD = false;

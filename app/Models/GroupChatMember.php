@@ -18,7 +18,9 @@ class GroupChatMember extends Model
     use SoftDeletes;
     
     protected $table="chat_group_member";
-    protected $guarded = ['id'];
+    protected $guarded = ['id', 'live_key'];
+    /** Generated column behind the one-live-row unique index (migration 2026_12_07_100000); not API data. */
+    protected $hidden = ['live_key'];
 
     
 

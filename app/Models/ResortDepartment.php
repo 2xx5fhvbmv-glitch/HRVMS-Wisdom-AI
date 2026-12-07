@@ -39,6 +39,20 @@ class ResortDepartment extends Model
             if ($was !== self::isHrAlias($model->name, $model->short_name, $model->code) && !Common::mayGrantHrRights()) {
                 abort(403, 'Only the HR head or the master admin can make a department the HR department or change it.');
             }
+            // Verify-2 M5: a name merely CONTAINING an HR word ("Human Resources & Admin", "HR Ops") could still pass
+            // a name-based HR check somewhere, so naming one like that is also HR-head / master-admin only.
+            $named = array_filter(['name', 'short_name', 'code'], fn ($c) => !$model->exists || $model->isDirty($c));
+            if ($named && Common::containsHrWords(...array_map(fn ($c) => $model->{$c}, $named)) && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can give a department an HR name.');
+            }
+            // Engineering leaders see the whole resort's maintenance calendar (M6): same protection for those names.
+            if ($named && Common::isEngineeringName(...array_map(fn ($c) => $model->{$c}, $named)) && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can give a department an Engineering name.');
+            }
+            // A Finance department's HOD/EXCOM gets payroll (canAccessPayroll / isFinanceDepartment go by name).
+            if ($named && Common::isFinanceName(...array_map(fn ($c) => $model->{$c}, $named)) && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can give a department a Finance name.');
+            }
         });
     }
 

@@ -121,7 +121,8 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
          Route::get('payroll/dashboard/estimate-activity', 'Payroll\DashboardController@estimateActivityJson')->name('payroll.dashboard.estimate-activity');
          //Performance Module
          // (performance/hr-dashboard removed: an unused second URL for Performance.Hrdashboard that skipped its page check)
-         Route::get('performance/hod-dashboard', 'Performance\PerformanceDashboardController@Hod_dashboard')->name('Performance.HODdashboard');
+         // (performance/hod-dashboard: registered once, in the Performance block below — a second copy here was overwritten
+         //  by it and made the route name duplicate, which breaks route:cache)
          Route::get('performance/admin-dashboard', 'Performance\PerformanceDashboardController@Admin_dashboard')->name('Performance.admindashboard');
 
 

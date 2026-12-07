@@ -22,6 +22,8 @@ class Employee extends Model
     // 2026-09-26: On Leave / Onboarding / Offboarding keep access; Inactive,
     // Terminated, Resigned, Suspended do not.
     const LOGIN_ALLOWED_STATUSES = ['Active', 'On Leave', 'Onboarding', 'Offboarding'];
+    /** Statuses that mean the person has left: their device token and chat memberships are cleared (cutOffLeaver). */
+    const LEAVER_STATUSES = ['Inactive', 'Terminated'];
 
     use HasFactory,Notifiable;
     use SoftDeletes;
@@ -173,10 +175,13 @@ class Employee extends Model
         // Audit N2: someone who can no longer log in stops getting chat pushes and leaves every chat group. Done when
         // the request/command ends, so a final exit notice sent after the status change still reaches the phone.
         // ponytail: terminating() never fires inside a long-running queue worker; no deactivation runs there today.
+        // Verify-2: only a real leaver (Inactive / Terminated) — not Probationary, Resigned or Suspended — and keyed on
+        // the NEW status only, so a save from a partial select (no original status loaded) still runs it.
+        // Reinstating does NOT restore what was cleared: chat memberships stay removed (HR re-adds them to the
+        // groups), and the phone token comes back when the app logs in again (apiLogin stores device_token,
+        // add-device-token too) — the login tokens were revoked on deactivation, so a fresh login is needed anyway.
         self::updated(function ($model) {
-            if ($model->wasChanged('status')
-                && in_array($model->getOriginal('status'), self::LOGIN_ALLOWED_STATUSES, true)
-                && !in_array($model->status, self::LOGIN_ALLOWED_STATUSES, true)) {
+            if ($model->wasChanged('status') && in_array($model->status, self::LEAVER_STATUSES, true)) {
                 $id = $model->id;
                 app()->terminating(fn () => self::cutOffLeaver($id));
             }
@@ -188,7 +193,7 @@ class Employee extends Model
     {
         try {
             $emp = self::find($employeeId);
-            if (!$emp || in_array($emp->status, self::LOGIN_ALLOWED_STATUSES, true)) {
+            if (!$emp || !in_array($emp->status, self::LEAVER_STATUSES, true)) {
                 return; // reinstated in the meantime
             }
             DB::table('employees')->where('id', $emp->id)->update(['device_token' => null]);

@@ -122,8 +122,10 @@ class PromotionController extends Controller
             ->first();
         // A promotion can also move someone into the HR department: same rule as transfer (HR head / master admin only).
         $currentDeptId = Employee::where('id', $request->select_employee)->where('resort_id', $this->resort->resort_id)->value('Dept_id');
-        if ($newPosition && (int) $newPosition->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($newPosition->dept_id)) {
-            return $refuse('new_position', 'Only the HR head or the master admin can promote someone into the HR department.');
+        // ...and into an HR-rights position (HR department, rank 3 or the designated HR position) even within the same department.
+        if ($newPosition && (((int) $newPosition->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($newPosition->dept_id))
+                || !Common::canAssignToPosition($newPosition))) {
+            return $refuse('new_position', 'Only the HR head or the master admin can promote someone into an HR role.');
         }
         if ($newPosition) {
             $vacancy = $this->computePositionVacancy(
@@ -1498,8 +1500,9 @@ class PromotionController extends Controller
                 return response()->json(['success' => false, 'message' => 'Position not found.'], 422);
             }
             $currentDeptId = Employee::where('id', $promotion->employee_id)->value('Dept_id');
-            if ((int) $position->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($position->dept_id)) {
-                return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can promote someone into the HR department.'], 403);
+            if (((int) $position->dept_id !== (int) $currentDeptId && !Common::canAssignToHrDepartment($position->dept_id))
+                || !Common::canAssignToPosition($position)) {
+                return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can promote someone into an HR role.'], 403);
             }
 
             // Calculate increment amount and percent

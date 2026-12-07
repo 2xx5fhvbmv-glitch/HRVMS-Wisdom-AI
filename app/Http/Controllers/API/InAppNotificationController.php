@@ -176,6 +176,18 @@ class InAppNotificationController extends Controller
   /** category=update rows older than this drop out of the lists (never deleted). */
   const UPDATE_TTL_DAYS = 30;
 
+  /**
+   * Modules whose `actor` (created_by) may be shown. Allow-list, not deny-list: the creator of a
+   * grievance, disciplinary, survey, incident or resignation row can be the confidential/anonymous
+   * reporter (and a module named later may be too), so anything not listed gets actor = null.
+   */
+  const ACTOR_MODULES = [
+    'Leave', 'Boarding Pass', 'Payroll', 'Payroll Approval', 'Attendance', 'DutyRoster', 'Chat',
+    'Calendar', 'Accommodation', 'Maintenance', 'Learning', 'Visa', 'Request', 'Staff Shop',
+    'Workforce Planning', 'Talent Acquisition', 'Talent Acquisition (Hiring Request)', 'File Management',
+    'People', 'People - Announcement', 'Performance',
+  ];
+
   /** module => [record.module, table, status column or null]. Only modules whose request_id was verified to be that table's id. */
   const RECORD_MODULES = [
     'Leave'            => ['leave', 'employees_leaves', 'status'],
@@ -234,7 +246,7 @@ class InAppNotificationController extends Controller
         $resolved = $status === null || $status !== 'Pending';
       }
 
-      $a = $actors[(int) $n->getRawOriginal('created_by')] ?? null;
+      $a = in_array($n->module, self::ACTOR_MODULES, true) ? ($actors[(int) $n->getRawOriginal('created_by')] ?? null) : null;
       $out[$n->id] = [
         'category' => $category,
         'due_date' => self::dueDateFromMessage($n->type, $n->message, $created),

@@ -138,18 +138,41 @@ class GrivanceController extends Controller
                 $delete_class = 'd-none';
             }
 
-            return datatables()->of($GrivanceSubmissionModel)
+            // Verify-2 M2: the XHR carried the full model + GetEmployee (name, photo, ...) even when the column
+            // showed "Confidential". Send only these fields, and no identity for a confidential ('Yes') or
+            // anonymous ('No') submission unless this viewer is in Identity_Disclosed_To.
+            $rows = collect($GrivanceSubmissionModel ?? [])->map(function ($g) use ($assinged_id) {
+                $masked = in_array($g->Grivance_Submission_Type, ['Yes', 'No'], true)
+                    && !in_array($assinged_id, $g->Identity_Disclosed_To ?? []);
+                $admin = optional($g->GetEmployee)->resortAdmin;
+                return [
+                    'id'                     => $g->id,
+                    'Grievance_Id'           => $g->Grivance_id,
+                    'Grivance_CategoryName'  => $g->category->Category_Name ?? '',
+                    'Grivance_EmployeeName'  => $masked ? '<span class="text-muted">Confidential</span>'
+                                                 : ($admin ? e($admin->first_name . ' ' . $admin->last_name) : 'N/A'),
+                    'Confidentiality'        => $g->Grivance_Submission_Type === 'Yes' ? 'Confidential'
+                                                 : ($g->Grivance_Submission_Type === 'No' ? 'Anonymous' : 'NotApplicable'),
+                    'status'                 => $g->status,
+                    'SentToGM'               => $g->SentToGM,
+                    'Gm_Decision'            => $g->Gm_Decision,
+                    'created_at'             => $g->getRawOriginal('created_at'),
+                    'CreatedAt'              => $g->created_at ? $g->created_at->format('d M Y') : '—',
+                ];
+            });
+
+            return datatables()->of($rows)
             ->addColumn('Action', function ($row) use ($rankKey ,$edit_class, $delete_class) {
-                $id = base64_encode($row->id);
+                $id = base64_encode($row['id']);
 
                     $string='';
-                if($row->SentToGM =="Yes" &&  $rankKey =="GM")
+                if($row['SentToGM'] =="Yes" &&  $rankKey =="GM")
                 {
                     $string='<a target="_blank" href="'. route('GrievanceAndDisciplinery.config.Investigationinfo',$id) .'" class="btn-tableIcon btnIcon-blue me-1 edit-row-btn '.$edit_class.'" data-cat-id="' . e($id) . '">
                     <i class="fas fa-info"></i>
                     </a>';
                 }
-                elseif($row->SentToGM == "No")
+                elseif($row['SentToGM'] == "No")
                 {
                     $string='<a target="_blank" title="View Report" href="'. route('GrievanceAndDisciplinery.config.Investigationinfo',$id) .'" class="btn-tableIcon btnIcon-blue me-1 edit-row-btn '.$edit_class.'" data-cat-id="' . e($id) . '">
                     <i class="fas fa-info"></i>
@@ -163,14 +186,10 @@ class GrivanceController extends Controller
                     $string='<a target="_blank" href="javascript:Void(0)">Waiting for GM Response</a>';
 
                 }
-                if(isset($row->Gm_Decision))
+                if(isset($row['Gm_Decision']))
                 {
-                    $string.='<a target="_blank" href="javascript:Void(0)">GM Response : '.$row->Gm_Decision.'</a>';
+                    $string.='<a target="_blank" href="javascript:Void(0)">GM Response : '.e($row['Gm_Decision']).'</a>';
                 }
-               
-                 // <a href="javascript:void(0)" class="btn-tableIcon btnIcon-yellow me-1 edit-row-btn" data-cat-id="' . e($id) . '">
-                                //     <i class="fa-solid fa-pen-to-square"></i>
-                                // </a>
                         return '
                             <div  class="d-flex align-items-center">
                                 '.$string.'
@@ -180,65 +199,10 @@ class GrivanceController extends Controller
                                 </a>
                             </div>';
             })
-            ->addColumn('Grievance_Id', function ($row) {
-                return $row->Grivance_id;
-            })
-            ->addColumn('Grivance_CategoryName', function ($row) 
-            {
-                return $row->category->Category_Name;
-            })
-            ->addColumn('Grivance_EmployeeName', function ($row) use ($assinged_id)
-            {
-                // Confidential submission (Grivance_Submission_Type == "Yes")
-                // never showed anything but the real name here — this list
-                // was the actual leak the investigation page's own
-                // $canViewIdentity gate was built to prevent, just never
-                // applied to this column. Same rule: hidden unless this
-                // viewer's employee id is in Identity_Disclosed_To (granted
-                // via an approved identity-disclosure request).
-                $canViewIdentity = !in_array($row->Grivance_Submission_Type, ['Yes', 'No'], true) // confidential or anonymous
-                    || in_array($assinged_id, $row->Identity_Disclosed_To ?? []);
-
-                if (!$canViewIdentity) {
-                    return '<span class="text-muted">Confidential</span>';
-                }
-
-                $admin = optional($row->GetEmployee)->resortAdmin;
-                return $admin ? $admin->first_name.' '.$admin->last_name : 'N/A';
-            })
             ->addColumn('Status', function ($row) {
-                if($row->status == "pending")
-                {
-                    return ucfirst($row->status);
-                }
-                elseif($row->status == "in_review")
-                {
-                    return "In Review";
-                }
-                else
-                {
-                    return ucfirst($row->status);
-                }
+                return $row['status'] == "in_review" ? "In Review" : ucfirst((string) $row['status']);
             })
-            ->addColumn('Confidentiality', function ($row) {
-                if($row->Grivance_Submission_Type =="Yes")
-                {
-                    $Grivance_Submission_Type =  "Yes";
-                }
-                else if($row->Anonymous =="No")
-                {
-                    $Grivance_Submission_Type =  "No";
-                }
-                else
-                {
-                    $Grivance_Submission_Type =  "NotApplicable";
-                }
-                return $Grivance_Submission_Type;
-            })
-            ->addColumn('CreatedAt', function ($row) {
-                return $row->created_at ? $row->created_at->format('d M Y') : '—';
-            })
-            ->rawColumns(['Grivance_id','Category_Name','Grivance_EmployeeName','Confidentiality','Status','CreatedAt','Action'])
+            ->rawColumns(['Grivance_EmployeeName','Action'])
             ->make(true);
         }
         return view('resorts.GrievanceAndDisciplinery.grivance.index',compact('page_title'));
@@ -1032,20 +996,30 @@ class GrivanceController extends Controller
             ->where('grivance_submission_models.status', 'resolved')
             ->where('grivance_submission_models.resort_id', $this->resort->resort_id)
 
-            // Filter by employee ID if provided
+            // Verify-2 M2: a person/department/position search or the employee filter would single out a
+            // confidential ('Yes') or anonymous ('No') complainant (unmask oracle), so those match open
+            // submissions only — same rule as GrievanceReportController::grievanceQuery().
             ->when(!empty($emp), function ($query) use ($emp) {
-                $query->where('grivance_submission_models.Employee_id', $emp);
+                $query->where('grivance_submission_models.Employee_id', $emp)
+                      ->where(fn ($w) => $w->whereNull('grivance_submission_models.Grivance_Submission_Type')
+                                           ->orWhereNotIn('grivance_submission_models.Grivance_Submission_Type', ['Yes', 'No']));
             })
 
             // Filter by general search term
             ->when(!empty($search), function ($query) use ($search) {
                 $query->where(function ($q) use ($search) {
-                    $q->where('t2.first_name', 'like', "%{$search}%")
-                    ->orWhere('t2.last_name', 'like', "%{$search}%")
+                    $q->where(function ($id) use ($search) {
+                        $id->where(fn ($w) => $w->whereNull('grivance_submission_models.Grivance_Submission_Type')
+                                                ->orWhereNotIn('grivance_submission_models.Grivance_Submission_Type', ['Yes', 'No']))
+                           ->where(function ($m) use ($search) {
+                               $m->where('t2.first_name', 'like', "%{$search}%")
+                                 ->orWhere('t2.last_name', 'like', "%{$search}%")
+                                 ->orWhere('t3.name', 'like', "%{$search}%")
+                                 ->orWhere('t4.name', 'like', "%{$search}%")
+                                 ->orWhere('t5.position_title', 'like', "%{$search}%");
+                           });
+                    })
                     ->orWhere('grivance_submission_models.Grivance_id', 'like', "%{$search}%")
-                    ->orWhere('t3.name', 'like', "%{$search}%")
-                    ->orWhere('t4.name', 'like', "%{$search}%")
-                    ->orWhere('t5.position_title', 'like', "%{$search}%")
                     ->orWhere('t6.Category_Name', 'like', "%{$search}%")
                     ->orWhere('grivance_submission_models.Grivance_Eexplination_description', 'like', "%{$search}%");
                 });
@@ -1053,81 +1027,46 @@ class GrivanceController extends Controller
 
             ->get([
                 't2.first_name',
-                't2.last_name', // Avoid duplicate column names
+                't2.last_name',
                 't2.id as Admin_id',
                 't3.name as DepartmentName',
                 't4.name as SectionName',
                 't5.position_title as PositionName',
-                'grivance_submission_models.*',
-                
+                'grivance_submission_models.id',
+                'grivance_submission_models.Grivance_id',
+                'grivance_submission_models.Grivance_Submission_Type',
+                'grivance_submission_models.Identity_Disclosed_To',
+                'grivance_submission_models.Grivance_Eexplination_description',
+                'grivance_submission_models.status',
+                'grivance_submission_models.created_at',
                 't6.Category_Name'
-            ])
-            ->map(function($ak) {
-                $ak->profileImg = Common::getResortUserPicture($ak->Admin_id);
-                return $ak;
+            ]);
+
+            // Same identity gate as the investigation-detail views; the masked identity is never put in the
+            // JSON (explicit fields only), not just hidden by the column renderer.
+            $viewerId = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id : 0;
+            $rows = $GrivanceSubmissionModel->map(function ($row) use ($viewerId) {
+                $show = !in_array($row->Grivance_Submission_Type, ['Yes', 'No'], true)
+                    || in_array($viewerId, $row->Identity_Disclosed_To ?? []);
+                return [
+                    'ID'            => $row->Grivance_id,
+                    'Employee_Name' => $show
+                        ? '<div class="tableUser-block"><div class="img-circle"><img src="' . e(asset(Common::getResortUserPicture($row->Admin_id))) . '" alt="user"></div><span>' . e($row->first_name . ' ' . $row->last_name) . '</span></div>'
+                        : '<div class="tableUser-block"><span>Confidential</span></div>',
+                    'Department'    => $show ? $row->DepartmentName : '-',
+                    'Section'       => $show ? ($row->SectionName ?? '-') : '-',
+                    'Position'      => $show ? $row->PositionName : '-',
+                    'GrivanceName'  => $row->Category_Name,
+                    'Note'          => $row->Grivance_Eexplination_description,
+                    'Status'        => ucfirst((string) $row->status),
+                    'Action'        => '<a href="javascript:void(0)" class="btn btn-themeSuccess btn-xs">Resolved</a>',
+                    'created_at'    => $row->getRawOriginal('created_at'),
+                ];
             });
 
-            // Same identity gate as the investigation-detail views
-            // (InvestigationReport()/Investigationinfo()) — this listing
-            // showed every grievant's real name and photo unconditionally,
-            // including confidential submissions whose identity had never
-            // been disclosed to this viewer.
-            $viewerId = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id : 0;
-            $canViewIdentityFor = function ($row) use ($viewerId) {
-                $disclosedTo = is_array($row->Identity_Disclosed_To ?? null)
-                    ? $row->Identity_Disclosed_To
-                    : (json_decode($row->Identity_Disclosed_To ?? '[]', true) ?: []);
-                return !in_array($row->Grivance_Submission_Type, ['Yes', 'No'], true) || in_array($viewerId, $disclosedTo); // confidential or anonymous
-            };
-
-            return datatables()->of($GrivanceSubmissionModel)
-            ->addColumn('ID', function ($row) {
-                return $row->Grivance_id;
-            })
-            ->addColumn('Employee_Name', function ($row) use ($canViewIdentityFor) {
-                if (!$canViewIdentityFor($row)) {
-                    return '<div class="tableUser-block"><span>Confidential</span></div>';
-                }
-                $string = '<div class="tableUser-block">
-                                <div class="img-circle">
-                                    <img src="' . asset($row->profileImg) . '" alt="user">
-                                </div>
-                                <span>' . e($row->first_name . ' ' . $row->last_name) . '</span>
-                            </div>';
-                return $string;
-            })
-            ->addColumn('Department', function ($row) use ($canViewIdentityFor)
-            {
-                return $canViewIdentityFor($row) ? $row->DepartmentName : '-';
-            })
-            ->addColumn('Section', function ($row) use ($canViewIdentityFor) {
-                if (!$canViewIdentityFor($row)) return '-';
-                return isset($row->SectionName) ? $row->SectionName : '-';
-            })
-            ->addColumn('Position', function ($row) use ($canViewIdentityFor) {
-                return $canViewIdentityFor($row) ? $row->PositionName : '-';
-            })
-            ->addColumn('GrivanceName', function ($row)
-            {
-                return $row->Category_Name;
-            })
-
-            ->addColumn('Note', function ($row) {
-                return $row->Grivance_Eexplination_description;
-            })
-            ->addColumn('Status', function ($row) {
-                return ucfirst($row->status);
-            })
-            ->addColumn('Action', function ($row)
-            {
-
-                return $string='<a href="javascript:void(0)" class="btn btn-themeSuccess btn-xs">Resolved</a>';
-            })
-            // 'Note' is plain employee-written text (Grivance_Eexplination_description),
-            // not markup — it was in rawColumns, so DataTables sent it to the
-            // browser unescaped (stored XSS). Dropped from rawColumns; the
-            // datatables package HTML-escapes any column not listed here.
-            ->rawColumns(['ID','GrivanceName','Employee_Name','Department','Section','Status','Action'])
+            // Only Employee_Name/Action carry markup (built above with e()); everything else is escaped.
+            return datatables()->of($rows)
+            ->rawColumns(['Employee_Name','Action'])
             ->make(true);
         }
         $page_title="History And Logs";

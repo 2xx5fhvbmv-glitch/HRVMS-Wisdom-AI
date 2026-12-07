@@ -15,6 +15,9 @@ class ResortPosition extends Model
 {
     use HasFactory,HasSlug;
     protected $table = 'resort_positions';
+
+    /** EXCOM, HOD, HR, Finance, GM (config settings.Position_Rank). */
+    public const PRIVILEGED_RANKS = [1, 2, 3, 7, 8];
     protected $fillable = [
         'resort_id','dept_id','section_id','position_title','code','short_title','is_reserved','status','Rank','slug','benefit_grid_level','employee_category'
     ];
@@ -29,6 +32,18 @@ class ResortPosition extends Model
 
             if(Auth::guard('resort-admin')->check()) {
                 $model->modified_by = Auth::guard('resort-admin')->user()->id;
+            }
+
+            // Verify-2 M4: a position's rank and department decide who gets EXCOM/HOD, HR, Finance or GM rights
+            // (and the HR access position goes by title), so setting rank 1/2/3/7/8, moving a position into an HR
+            // department or giving it the designated HR title is HR head / master admin only.
+            if (!Common::mayGrantHrRights()) {
+                $dirty = fn ($c) => !$model->exists || $model->isDirty($c);
+                if (($dirty('Rank') && in_array((int) $model->Rank, self::PRIVILEGED_RANKS, true))
+                    || ($dirty('dept_id') && Common::isHRDepartment($model->dept_id, $model->resort_id))
+                    || ($dirty('position_title') && Common::isDesignatedHrPositionTitle($model->resort_id, $model->position_title))) {
+                    abort(403, 'Only the HR head or the master admin can create or change a position with this rank or department.');
+                }
             }
         });
     }

@@ -163,7 +163,7 @@ class LoginController extends Controller
   {
     if (session()->has('impersonated_by')) {
       Auth::guard('resort-admin')->logout();
-      session()->forget(['impersonated_by', 'impersonation_last_activity', 'impersonation_started_at']);
+      session()->forget(['impersonated_by', 'impersonation_last_activity', 'impersonation_started_at', \App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY]);
     }
     return redirect()->route('admin.resorts.index');
   }

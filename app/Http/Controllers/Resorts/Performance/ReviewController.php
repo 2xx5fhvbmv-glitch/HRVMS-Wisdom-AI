@@ -622,7 +622,7 @@ class ReviewController extends Controller
 
         // HR-dept members always map to "HR" regardless of numeric rank.
         $deptName = \App\Models\ResortDepartment::where('id', $emp->Dept_id)->value('name') ?? '';
-        if (stripos($deptName, 'Human Resources') !== false) return 'HR';
+        if (Common::isHRDepartment($emp->Dept_id)) return 'HR';
 
         $rankConfig = config('settings.Position_Rank');
         return $rankConfig[$emp->rank] ?? '';

@@ -30,8 +30,23 @@ class EventController extends Controller
         }
     }
 
+    /**
+     * M6 (founder decision 2026-12-07): the calendar of every maintenance request in the
+     * resort is for the master admin and for HR / Engineering at EXCOM (1), HOD (2) or
+     * Manager (4) rank. Also hides the menu entry (MasterDashboardController::getMenuData).
+     */
+    public static function mayViewCalendar($user): bool
+    {
+        if (!$user) return false;
+        if (($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)) return true;
+        $emp = $user->GetEmployee ?? null;
+        if (!$emp || !in_array((int) $emp->rank, [1, 2, 4], true)) return false;
+        return Common::isHRDepartment($emp->Dept_id) || Common::isEngineeringDepartment($emp->Dept_id);
+    }
+
     public function index(Request $request)
     {
+        abort_unless(self::mayViewCalendar($this->resort), 403);
         // Get the start and end date of the current month
        
 
@@ -44,6 +59,7 @@ class EventController extends Controller
     }
     public function getClanderData(Request $request)
     {
+        abort_unless(self::mayViewCalendar($this->resort), 403);
         if ($request->ajax()) {
             // Fetch the maintenance requests for the calendar
             $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
@@ -81,6 +97,7 @@ class EventController extends Controller
 
     public function Sidelist(Request $request)
     {
+        abort_unless(self::mayViewCalendar($this->resort), 403);
 
         $startOfMonth = Carbon::now()->day(1);
         $endOfMonth = Carbon::now()->endOfMonth();
@@ -88,7 +105,7 @@ class EventController extends Controller
         $CurrentMonthMaintanaceRequest =    MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
             ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
             ->join("resort_departments as t4","t4.id","t3.Dept_id")
-            ->join('building_models as t5', 't5.id', '=', 'maintanace_requests.building_id')
+            ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
             ->where('maintanace_requests.resort_id', $this->resort->resort_id)
             ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold'])
             ->whereBetween('maintanace_requests.date', [$startOfMonth, $endOfMonth])

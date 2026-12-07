@@ -285,8 +285,15 @@ class LearningController extends Controller
                 'attendance_marked' => $mine['attendance_marked'],
             ] : null;
 
+            // L9: the participant list (gender, per-day attendance) is for the participants themselves, their
+            // reporting managers, and L&D / HR / the trainer (canMarkLearningAttendance); others get the training only.
+            $me = $this->user->GetEmployee;
+            $mayListParticipants = $me && ($myParticipant
+                || $sessions->participants->contains(fn ($p) => (int) optional($p->employee)->reporting_to === (int) $me->id)
+                || Common::canMarkLearningAttendance($me, $sessions));
+
             $data['participants'] = [];
-            foreach ($sessions->participants as $participant) {
+            foreach (($mayListParticipants ? $sessions->participants : []) as $participant) {
 
                 $employee                           =   $participant->employee;
                 if ($employee) {

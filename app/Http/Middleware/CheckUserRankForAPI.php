@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Auth;
 use Illuminate\Support\Facades\Log;
 use App\Models\ResortDepartment;
+use App\Helpers\Common;
 
 class CheckUserRankForAPI
 {
@@ -57,11 +58,7 @@ class CheckUserRankForAPI
         // Routes that don't list HR (e.g. check.rank:EXCOM / check.rank:HOD) get no fallback, so HR-dept rank 3/4 can't pass them (run-5 P2).
         $allowsHRGroup = in_array('HR', $allowedRanks, true);
         if ($allowsHRGroup && in_array((int) ($employee->rank ?: $employee->main_rank), [1, 2, 3, 4], true)) {
-            $hrDeptId = ResortDepartment::where('resort_id', $user->resort_id)
-                ->where(function ($q) {
-                    $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-                })
-                ->value('id');
+            $hrDeptId = Common::isHRDepartment($employee->Dept_id ?? null, $user->resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
             if ($hrDeptId !== null && (int) $employee->Dept_id === (int) $hrDeptId) {
                 return $next($request);
             }

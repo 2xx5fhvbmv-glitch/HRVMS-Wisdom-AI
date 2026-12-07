@@ -948,7 +948,7 @@ class XpactEmployeeController extends Controller
 
         $employee    = Employee::where('resort_id',$this->resort->resort_id)->where("id",$employee_id)->first();
        
-        $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$employee->Emp_id); 
+        $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted 
         
         if($aws['status'] == true)
         {
@@ -1106,140 +1106,14 @@ class XpactEmployeeController extends Controller
             return response()->json(['success' => false, 'message' => 'You do not have permission to view this file.'], 403);
         }
 
-        if (isset($ChildFiles) && StorageHelper::disk()->exists($ChildFiles->File_Path))
-        {
-
-            $key = \App\Helpers\Common::fileEncryptionKey();
-            $encryptedData = StorageHelper::disk()->get($ChildFiles->File_Path);
-            if (empty($encryptedData) || strlen($encryptedData) < 16) 
-            {
-                throw new \Exception('Invalid or corrupted encrypted data');
-            }
-                $iv = substr($encryptedData, 0, 16);
-                $cipherText = substr($encryptedData, 16);
-                $decryptedData = openssl_decrypt(
-                    $cipherText,
-                    'aes-256-cbc',
-                    $key,
-                    OPENSSL_RAW_DATA,  // Critical for handling binary data properly
-                    $iv
-                );
-                
-                if ($decryptedData === false) {
-                    $error = openssl_error_string();
-                    throw new \Exception("Decryption failed: {$error}");
-                }
-                
-                $decryptedFileName = str_replace('.enc', '', basename($ChildFiles->File_Path));
-                $tempFilePath = "temp/decrypted_" . time() . "_{$decryptedFileName}";
-                $extension = strtolower(pathinfo($decryptedFileName, PATHINFO_EXTENSION));
-                $mimeTypes = [
-                    'pdf' => 'application/pdf',
-                    'doc' => 'application/msword',
-                    'docx' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-                    'xls' => 'application/vnd.ms-excel',
-                    'xlsx' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                    'ppt' => 'application/vnd.ms-powerpoint',
-                    'pptx' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-                    'txt' => 'text/plain',
-                    'csv' => 'text/csv',
-                    
-                    'jpg' => 'image/jpeg',
-                    'jpeg' => 'image/jpeg',
-                    'png' => 'image/png',
-                    'gif' => 'image/gif',
-                    'bmp' => 'image/bmp',
-                    'svg' => 'image/svg+xml',
-                    'webp' => 'image/webp',
-                    
-                    'mp3' => 'audio/mpeg',
-                    'wav' => 'audio/wav',
-                    'ogg' => 'audio/ogg',
-                    'flac' => 'audio/flac',
-                    'aac' => 'audio/aac',
-                    
-                    'mp4' => 'video/mp4',
-                    'mov' => 'video/quicktime',
-                    'avi' => 'video/x-msvideo',
-                    'mkv' => 'video/x-matroska',
-                    'webm' => 'video/webm',
-                    'wmv' => 'video/x-ms-wmv',
-                    'flv' => 'video/x-flv',
-                    
-                    'zip' => 'application/zip',
-                    'rar' => 'application/x-rar-compressed',
-                    'tar' => 'application/x-tar',
-                    'gz' => 'application/gzip',
-                    '7z' => 'application/x-7z-compressed',
-                    'html' => 'text/html',
-                    'css' => 'text/css',
-                    'js' => 'application/javascript',
-                    'json' => 'application/json',
-                    'xml' => 'application/xml'
-                ];
-                
-                // Set MIME type based on extension or detect if not in our map
-                if (isset($mimeTypes[$extension])) {
-                    $mimeType = $mimeTypes[$extension];
-        
-                } else {
-                    // Fallback to file detection - may not be accurate for all file types
-                    // but better than nothing for unknown extensions
-                    if (function_exists('mime_content_type')) {
-                        // Create a temporary file to use mime_content_type
-                        $tempFile = tempnam(sys_get_temp_dir(), 'file');
-                        file_put_contents($tempFile, $decryptedData);
-                        $mimeType = mime_content_type($tempFile);
-                        unlink($tempFile); // Clean up
-                    } else if (class_exists('finfo')) {
-                        $finfo = new \finfo(FILEINFO_MIME_TYPE);
-                        $mimeType = $finfo->buffer($decryptedData);
-                    } else {
-                        // If all detection methods fail, use binary as default
-                        $mimeType = 'application/octet-stream';
-                    }
-                }
-                
-                // Store the decrypted file with proper content type
-                StorageHelper::disk()->put($tempFilePath, $decryptedData, [
-                    'ContentType' => $mimeType
-                ]);
-                
-                // Generate a temporary URL with sufficient time window
-                $fileExtension = pathinfo($ChildFiles->File_Path, PATHINFO_EXTENSION);
-                // Get MIME type dynamically
-
-                $mimeType = match (strtolower($extension)) {
-                    'mp4'  => 'video/mp4',
-                    'mov'  => 'video/quicktime',
-                    'avi'  => 'video/x-msvideo',
-                    'pdf'  => 'application/pdf',
-                    'txt'  => 'text/plain',
-                    'jpg'  => 'image/jpeg',
-                    'jpeg' => 'image/jpeg',
-                    'png'  => 'image/png',
-                    'gif'  => 'image/gif',
-                    'doc', 'docx' => 'application/msword',
-                    'xls', 'xlsx' => 'application/vnd.ms-excel',
-                    'zip'  => 'application/zip',
-                    default => 'application/octet-stream' // Fallback for unknown types
-                };
-                $newUrl = StorageHelper::temporaryUrl($tempFilePath, 30);
-            } else {
-                $mimeType='';
-            $newUrl = "No";
+        // L5: decrypt only what was stored encrypted (is_secure flag or '.enc' suffix); older visa uploads are
+        // plaintext. GetAWSFile writes the decrypted copy as temp/decrypted_*, which the hourly
+        // filemanagement:cleanup-temp-files removes.
+        $file = $ChildFiles ? Common::GetAWSFile($ChildFiles->id, $this->resort->resort_id) : ['success' => false];
+        if (empty($file['success'])) {
+            return ['success' => true, 'NewURLshow' => 'No', 'mimeType' => ''];
         }
-      
-        return ['success' => true,  'NewURLshow' => $newUrl,'mimeType' => $mimeType];     
-
-        if ($AwsResponse['status'] == true) 
-        {
-            return response()->json(['status' => true, 'AwsResponse' => $AwsResponse, 'message' => 'File found successfully'], 200);
-        } 
-        else
-        {
-            return response()->json(['status' => false, 'AwsResponse' => '', 'message' => 'File not found or cannot be accessed'], 200);
-        }
+        return ['success' => true, 'NewURLshow' => $file['NewURLshow'], 'mimeType' => $file['mimeType']];
     }
     
     /**

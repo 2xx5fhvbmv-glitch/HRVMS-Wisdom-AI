@@ -184,7 +184,7 @@ class TalentAcquisitionDashboardController extends Controller
                 if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                     || stripos($userPositionTitle, 'Finance') !== false) {
                     $effectiveRank = 7;
-                } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                } elseif (Common::isHRDepartment($this->globalUser->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }
@@ -192,7 +192,7 @@ class TalentAcquisitionDashboardController extends Controller
             $employee = $this->globalUser->GetEmployee ?? null;
             $userDeptId = $employee ? $employee->Dept_id : null;
             $userDeptName = $userDeptId ? ResortDepartment::where('id', $userDeptId)->value('name') : '';
-            $isHrUser = stripos($userDeptName ?? '', 'Human Resources') !== false;
+            $isHrUser = Common::isHRDepartment($userDeptId);
             $isGM = (int)$rank === 8;
             $canSeeAllDepts = $isHrUser || $isGM;
 
@@ -960,7 +960,7 @@ class TalentAcquisitionDashboardController extends Controller
                 if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                     || stripos($userPositionTitle, 'Finance') !== false) {
                     $effectiveRank = 7;
-                } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                } elseif (Common::isHRDepartment($employee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }

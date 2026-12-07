@@ -551,6 +551,13 @@ class EmployeeController extends Controller
                     'message' => 'The selected vacancy does not exist for this resort or has not been approved yet.'
                 ]);
             }
+            // Verify-2 M3: hiring into an HR-rights position (HR department, rank 3, designated HR position) is HR head / master admin only.
+            if (!Common::canAssignToPosition($placement['position'])) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Only the HR head or the master admin can hire into this HR position.'
+                ], 403);
+            }
             $vacancy = $placement['vacancy'];
             $hasVacancyIdCol = \Schema::hasColumn('employees', 'vacancy_id');
             if ($hasVacancyIdCol) {
@@ -2182,11 +2189,25 @@ class EmployeeController extends Controller
                 'message' => 'Position not found.',
             ], 422);
         }
-        // Moving someone into the HR department is for the HR head / master admin only.
-        if ((int) $request->Dept_id !== (int) $employee->Dept_id && !Common::canAssignToHrDepartment($request->Dept_id)) {
+        // Verify-2 M5: department/division/section must be this resort's, the position must sit in the chosen
+        // department, and moving someone into an HR-rights position (HR department, rank 3, designated HR
+        // position) is for the HR head / master admin only.
+        $request->validate([
+            'Dept_id'     => ['required', Rule::exists('resort_departments', 'id')->where('resort_id', $this->resort->resort_id)],
+            'division_id' => ['nullable', Rule::exists('resort_divisions', 'id')->where('resort_id', $this->resort->resort_id)],
+            'Section_id'  => ['nullable', Rule::exists('resort_sections', 'id')->where('resort_id', $this->resort->resort_id)],
+        ]);
+        if ((int) $position->dept_id !== (int) $request->Dept_id) {
             return response()->json([
                 'success' => false,
-                'message' => 'Only the HR head or the master admin can move someone into the HR department.',
+                'message' => 'The position does not belong to the selected department.',
+            ], 422);
+        }
+        if (((int) $request->Dept_id !== (int) $employee->Dept_id || (int) $position->id !== (int) $employee->Position_id)
+            && !Common::canAssignToPosition($position)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the HR head or the master admin can move someone into the HR department or an HR position.',
             ], 403);
         }
 

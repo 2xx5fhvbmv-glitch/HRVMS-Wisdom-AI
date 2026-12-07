@@ -25,6 +25,11 @@ class SyncCompanyPoliciesCommand extends Command
             try {
                 $r = PolicyLibrary::sync((int) $resortId);
                 $this->info("Resort {$resortId}: {$r['indexed']} indexed, {$r['removed']} removed" . ($r['failed'] ? ', problems: ' . implode('; ', $r['failed']) : ''));
+            } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                // AI service unreachable (refused / timed out): every other resort would fail the same way, so stop here.
+                \Illuminate\Support\Facades\Log::warning('wisdom:sync-policies stopped, AI service unreachable: ' . $e->getMessage());
+                $this->error('AI service unreachable, stopping: ' . $e->getMessage());
+                return self::FAILURE;
             } catch (\Throwable $e) {
                 $this->error("Resort {$resortId}: " . $e->getMessage());
             }

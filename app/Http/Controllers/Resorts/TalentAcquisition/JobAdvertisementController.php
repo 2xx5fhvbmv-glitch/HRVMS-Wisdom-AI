@@ -447,7 +447,7 @@ class JobAdvertisementController extends Controller
                     if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
                         || stripos($userPositionTitle, 'Finance') !== false) {
                         $effectiveRank = 7;
-                    } elseif (stripos($userDeptName, 'Human Resources') !== false || stripos($userPositionTitle, 'Human Resources') !== false) {
+                    } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                         $effectiveRank = 3;
                     }
                 }

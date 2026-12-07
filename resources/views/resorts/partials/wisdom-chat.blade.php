@@ -1129,6 +1129,15 @@
     }
     function subscribeToGroups(list) {
         if (!window.Echo) return;
+        // A group that left chat/list (I was removed, or it was deleted): stop receiving its messages.
+        var live = {};
+        list.forEach(function (c) { if (c.type === 'group') live['group.' + c.id] = true; });
+        Object.keys(subscribedChannels).forEach(function (name) {
+            if (name.indexOf('group.') !== 0 || live[name]) return;
+            var ch = subscribedChannels[name];
+            if (ch && ch.stopListening) ch.stopListening();
+            delete subscribedChannels[name];
+        });
         list.forEach(function (c) {
             if (c.type !== 'group') return;
             var name = 'group.' + c.id;

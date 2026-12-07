@@ -104,10 +104,17 @@ class TransferController extends Controller
                 'errors'  => ['employee_name' => ['This employee already has a pending transfer request.']],
             ], 422);
         }
-        // Transferring someone into the HR department is for the HR head / master admin only.
-        $currentDeptId = Employee::where('id', $validated['employee_name'])->where('resort_id', $resortId)->value('Dept_id');
-        if ((int) $currentDeptId !== (int) $validated['target_dep'] && !\App\Helpers\Common::canAssignToHrDepartment($validated['target_dep'])) {
-            $msg = 'Only the HR head or the master admin can transfer someone into the HR department.';
+        // Verify-2 M5: the move is decided by the TARGET POSITION (its department and rank are what the employee
+        // gets), so the position must sit in the chosen department, and moving into an HR-rights position (HR
+        // department, rank 3, designated HR position) is for the HR head / master admin only.
+        $targetPosition = \App\Models\ResortPosition::where('id', $validated['target_pos'])->where('resort_id', $resortId)->first();
+        if (!$targetPosition || (int) $targetPosition->dept_id !== (int) $validated['target_dep']) {
+            $msg = 'The target position does not belong to the target department.';
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['target_pos' => [$msg]]], 422);
+        }
+        $currentPositionId = Employee::where('id', $validated['employee_name'])->where('resort_id', $resortId)->value('Position_id');
+        if ((int) $currentPositionId !== (int) $targetPosition->id && !\App\Helpers\Common::canAssignToPosition($targetPosition)) {
+            $msg = 'Only the HR head or the master admin can transfer someone into an HR position.';
             return response()->json(['success' => false, 'message' => $msg, 'errors' => ['target_dep' => [$msg]]], 403);
         }
 
@@ -1504,7 +1511,8 @@ class TransferController extends Controller
         $sourceDeptId = $employee->Dept_id;
         $sourcePosId  = $employee->Position_id;
 
-        $employee->Dept_id      = $transfer->target_department_id;
+        // Verify-2 M5: the department is the target position's own (they are checked equal at initiation).
+        $employee->Dept_id      = optional($transfer->targetPosition)->dept_id ?: $transfer->target_department_id;
         $employee->Position_id  = $transfer->target_position_id;
         // Clear stale Section_id when the target dept has no section picked.
         $employee->Section_id   = $transfer->target_section_id ?: null;

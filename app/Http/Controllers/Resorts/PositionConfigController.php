@@ -108,6 +108,9 @@ class PositionConfigController extends Controller
                 'message' => $request->employee_category . ' position created successfully.',
                 'position' => $position->load(['department', 'section']),
             ]);
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+            // Verify-2 M4: ResortPosition's saving hook (HR department is HR head / master admin only).
+            return response()->json(['success' => false, 'message' => $e->getMessage()], $e->getStatusCode());
         } catch (\Exception $e) {
             \Log::emergency('File: ' . $e->getFile());
             \Log::emergency('Line: ' . $e->getLine());

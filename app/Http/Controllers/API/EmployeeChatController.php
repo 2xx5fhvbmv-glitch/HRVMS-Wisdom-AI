@@ -137,7 +137,9 @@ class EmployeeChatController extends Controller
                     // coming" pushes stacking on the lock screen). Deferred to run
                     // after the response is flushed, matching the fix already applied
                     // to ConversationController::sendMessage.
-                    dispatch(function () use ($sender_id, $receiver_id, $conversationId, $message, $senderProfile, $Newmessage) {
+                    // No relay/push to someone who has left (audit N2, as ConversationController).
+                    $receiverMayGetPush = in_array($receiver->status, Employee::LOGIN_ALLOWED_STATUSES, true);
+                    if ($receiverMayGetPush) dispatch(function () use ($sender_id, $receiver_id, $conversationId, $message, $senderProfile, $Newmessage) {
                         $base_url = env('BASE_URL', 'http://localhost:2053');
                         // BASE_URL is commented out/unset in every env file, so this
                         // resolves to the localhost fallback — nothing listens there

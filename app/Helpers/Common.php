@@ -341,8 +341,8 @@ class Common
         if ((int) $rank !== 1) {
             return false;
         }
-        $dept = strtolower((string) DB::table('resort_departments')->where('resort_id', $resortId)->where('id', $deptId)->value('name'));
-        return str_contains($dept, 'human resource') || $dept === 'hr';
+        // Verify-2 M5: same exact-alias rule as every other HR check (a name merely containing "Human Resource" is not HR).
+        return self::isHRDepartment($deptId, $resortId);
     }
 
     /**
@@ -5089,6 +5089,35 @@ class Common
         return !self::isHRDepartment($deptId) || self::mayGrantHrRights();
     }
 
+    /**
+     * Verify-2 M3/M5: placing someone in $position grants HR rights when the position sits in an HR department,
+     * has rank 3 (HR) or is the resort's designated HR position — then only the HR head / master admin may do it.
+     * $position is a ResortPosition (or its id); a missing position is left to the caller's own validation.
+     */
+    public static function canAssignToPosition($position): bool
+    {
+        if (is_numeric($position)) {
+            $position = ResortPosition::find($position);
+        }
+        return !$position || !self::positionGrantsHrRights($position) || self::mayGrantHrRights();
+    }
+
+    public static function positionGrantsHrRights($position): bool
+    {
+        return self::isHRDepartment($position->dept_id ?? null, $position->resort_id ?? null)
+            || (int) ($position->Rank ?? 0) === 3
+            || self::isDesignatedHrPositionTitle($position->resort_id ?? null, $position->position_title ?? null);
+    }
+
+    /** $title is the resort's designated HR access position title (Admin → Resort → HR access position). */
+    public static function isDesignatedHrPositionTitle($resortId, $title): bool
+    {
+        if (!$resortId || trim((string) $title) === '') return false;
+        $hrTitle = DB::table('resorts as r')->join('positions as p', 'p.id', '=', 'r.Position_access')
+            ->where('r.id', $resortId)->value('p.position_title');
+        return $hrTitle && strcasecmp(trim($hrTitle), trim((string) $title)) === 0;
+    }
+
     /** Master admin, HR head (HOD/EXCOM of an HR department), or no portal user (CLI, queue, super-admin console). */
     public static function mayGrantHrRights(): bool
     {
@@ -5970,14 +5999,44 @@ class Common
     }
 
     /**
+     * Verify-2 M5: the department row for a department check, only when it belongs to $resortId, or — when no
+     * resort id is passed — to the logged-in portal/mobile user's resort (another resort's "HR" department
+     * must not count). With no logged-in user (CLI, queue, super-admin console) the row is returned as is.
+     */
+    private static function resortScopedDepartment($deptId, $resortId = null): ?\App\Models\ResortDepartment
+    {
+        if (!$deptId) return null;
+        $dept = \App\Models\ResortDepartment::find($deptId);
+        if (!$dept) return null;
+        if ($resortId === null) {
+            $user = \Auth::guard('resort-admin')->user() ?? \Auth::guard('api')->user();
+            $resortId = $user->resort_id ?? null;
+        }
+        return ($resortId && (int) $dept->resort_id !== (int) $resortId) ? null : $dept;
+    }
+
+    /**
+     * Verify-2 M5: true when any value CONTAINS an HR word — "hr" as a word (letters around it break it, so
+     * "Chris" does not match but "HR Admin" / "hr1" do) or "human resource(s)". Used to stop a non-HR-head from
+     * naming a department so it reads as HR; the HR-rights check itself (isHRDepartment) stays exact.
+     */
+    public static function containsHrWords(...$values): bool
+    {
+        foreach ($values as $v) {
+            if (preg_match('/(?<![a-z])h\.?r\.?(?![a-z])|human\s*resource/i', (string) $v)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Returns true when the given department id refers to the HR / Human Resources department.
      * Used to grant HR HOD and HR EXCOM the same full-system visibility as GM.
      */
-    public static function isHRDepartment($deptId)
+    public static function isHRDepartment($deptId, $resortId = null)
     {
-        if (!$deptId) return false;
-
-        $dept = \App\Models\ResortDepartment::find($deptId);
+        $dept = self::resortScopedDepartment($deptId, $resortId);
         if (!$dept) return false;
 
         $name = strtolower(trim($dept->name ?? ''));
@@ -6061,28 +6120,28 @@ class Common
         return $out;
     }
 
-    public static function isFinanceDepartment($deptId)
+    public static function isFinanceDepartment($deptId, $resortId = null)
     {
-        if (!$deptId) return false;
+        $dept = self::resortScopedDepartment($deptId, $resortId);
+        return $dept ? self::isFinanceName($dept->name, $dept->short_name, $dept->code) : false;
+    }
 
-        $dept = \App\Models\ResortDepartment::find($deptId);
-        if (!$dept) return false;
-
-        $name  = strtolower(trim($dept->name ?? ''));
-        $short = strtolower(trim($dept->short_name ?? ''));
-        $code  = strtolower(trim($dept->code ?? ''));
-
-        $aliases = ['finance', 'accounting', 'accounts', 'account', 'acc', 'fin'];
-        $matches = function ($val) use ($aliases) {
-            if ($val === '') return false;
-            if (in_array($val, $aliases, true)) return true;
-            // Loose contains check for things like "finance & accounting".
+    /**
+     * Finance aliases: exactly finance/accounting/accounts/account/acc/fin, or any value containing finance,
+     * accounting or accounts ("Finance & Accounting"). A Finance department's HOD/EXCOM gets payroll, so the
+     * ResortDepartment hook lets only the HR head / master admin give a department such a name.
+     */
+    public static function isFinanceName(...$values): bool
+    {
+        foreach ($values as $v) {
+            $val = strtolower(trim((string) $v));
+            if ($val === '') continue;
+            if (in_array($val, ['finance', 'accounting', 'accounts', 'account', 'acc', 'fin'], true)) return true;
             foreach (['finance', 'accounting', 'accounts'] as $needle) {
-                if (strpos($val, $needle) !== false) return true;
+                if (str_contains($val, $needle)) return true;
             }
-            return false;
-        };
-        return $matches($name) || $matches($short) || $matches($code);
+        }
+        return false;
     }
 
     /**
@@ -6122,25 +6181,26 @@ class Common
      * matched here for the mobile module_access.engineering_hod_xcom/
      * engineering_employee payload fields.
      */
-    public static function isEngineeringDepartment($deptId)
+    public static function isEngineeringDepartment($deptId, $resortId = null)
     {
-        if (!$deptId) return false;
+        $dept = self::resortScopedDepartment($deptId, $resortId);
+        return $dept ? self::isEngineeringName($dept->name, $dept->short_name, $dept->code) : false;
+    }
 
-        $dept = \App\Models\ResortDepartment::find($deptId);
-        if (!$dept) return false;
-
-        $name  = strtolower(trim($dept->name ?? ''));
-        $short = strtolower(trim($dept->short_name ?? ''));
-        $code  = strtolower(trim($dept->code ?? ''));
-
-        $aliases = ['engineering', 'eng', 'em'];
-        $matches = function ($val) use ($aliases) {
-            if ($val === '') return false;
-            if (in_array($val, $aliases, true)) return true;
-            if (strpos($val, 'engineering') !== false) return true;
-            return false;
-        };
-        return $matches($name) || $matches($short) || $matches($code);
+    /**
+     * Engineering aliases: exactly 'engineering' / 'eng' / 'em', or any value containing 'engineering'. Since
+     * Engineering leaders see the maintenance calendar (M6), the ResortDepartment hook lets only the HR head /
+     * master admin give a department such a name.
+     */
+    public static function isEngineeringName(...$values): bool
+    {
+        foreach ($values as $v) {
+            $val = strtolower(trim((string) $v));
+            if ($val !== '' && (in_array($val, ['engineering', 'eng', 'em'], true) || str_contains($val, 'engineering'))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -9834,12 +9894,17 @@ class Common
         // menu at all under the lump-sum model, not just redirect-on-click).
         $casualPaymentModel = \App\Models\ResortSiteSettings::where('resort_id', $resort_id)->value('casual_payment_model') ?? 'lump_sum';
         $isSuperAdmin = ($resortAdmin->type === 'super');
+        // M6: the maintenance calendar is HR / Engineering leaders only — off the menu (navbar and WAI's ModuleGuide) for others.
+        $mayViewCalendar = \App\Http\Controllers\Resorts\Accommodation\EventController::mayViewCalendar($resortAdmin);
 
         $menu = [];
         foreach ($modules as $m) {
             $submenu = [];
             foreach ($allPages->get($m->ModuleId, collect()) as $page) {
                 if ($page->internal_route === 'resort.casualPayroll.index' && $casualPaymentModel !== 'direct_pay') {
+                    continue;
+                }
+                if ($page->internal_route === 'resort.accommodation.event' && !$mayViewCalendar) {
                     continue;
                 }
                 if ($isSuperAdmin || in_array($m->ModuleId . '_' . $page->Page_id, $allowedPages)) {
@@ -10720,15 +10785,17 @@ class Common
 
         try {
             // Backfill folder row + placeholder for employees who pre-date the file-management feature.
+            // Verify-2 L3: the ROOT folder only (UnderON = 0) — a sub-folder someone named like this Emp_id must
+            // never be picked as the employee's root.
             $File_structure = FilemangementSystem::firstOrCreate(
                 [
                     'resort_id'   => $resort_id,
                     'Folder_Name' => $FolderName,
                     'Folder_Type' => 'categorized',
+                    'UnderON'     => 0,
                 ],
                 [
                     'Folder_unique_id' => substr(md5(uniqid($FolderName, true)), 0, 10),
-                    'UnderON'          => 0,
                 ]
             );
             if ($File_structure->wasRecentlyCreated) {
@@ -13117,12 +13184,22 @@ class Common
         return '+' . $digits;
     }
 
-    /** Validation rule for a person's name: letters (any language), spaces, dots and hyphens — no digits, quotes or <>. */
-    /** File types any employee may upload as a document/attachment: no HTML, SVG, scripts or executables. */
-    public const UPLOAD_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'odt', 'ods',
-        'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'mp4', 'mov', 'avi', '3gp', 'webm', 'mp3', 'm4a', 'wav', 'aac', 'ogg', 'zip'];
+    /**
+     * File types any employee may upload as a document/attachment: no HTML, SVG, XML, scripts or executables.
+     * Verify-2: + drawings/maps/diagrams (dwg, dxf, kmz, vsd, vsdx), Apple/Open office (pages, numbers, key, odp)
+     * and phone audio/video (amr, m4v) that modules (maintenance, incidents, file management) receive.
+     * Not kml: it is plain XML, which a browser can render (and run script in) when the link is opened inline;
+     * kmz is the zipped form Google Earth / Maps export by default and is never rendered.
+     */
+    public const UPLOAD_EXTENSIONS = ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf', 'odt', 'ods', 'odp',
+        'pages', 'numbers', 'key', 'dwg', 'dxf', 'kmz', 'vsd', 'vsdx',
+        'jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'mp4', 'm4v', 'mov', 'avi', '3gp', 'webm', 'mp3', 'm4a', 'wav', 'aac', 'ogg', 'amr', 'zip'];
 
-    public const PERSON_NAME_RULE = 'regex:/^[\pL\pM][\pL\pM\s.\-]*$/u';
+    /**
+     * Validation rule for a person's name: letters (any language), spaces, dots, hyphens and apostrophes (' and ’,
+     * e.g. D'Souza, O’Neil) — no digits, double quotes or <>. Verify-2: apostrophes were refused.
+     */
+    public const PERSON_NAME_RULE = "regex:/^[\pL\pM][\pL\pM\s.\-'\x{2019}]*$/u";
 
     /**
      * Why a background-removed image doesn't look like a signature, or null when it does. A signature on paper leaves

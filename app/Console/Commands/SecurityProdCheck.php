@@ -79,7 +79,10 @@ class SecurityProdCheck extends Command
     /** 3. module_pages rows that only a seeder creates — gates naming them fail open without the row. */
     private function modulePages(): void
     {
-        foreach (['resort.sitesettings', 'resort.benifitgrid.index', 'resort.emailconfig.index', 'resort.masterimport.index'] as $route) {
+        foreach (['resort.sitesettings', 'resort.benifitgrid.index', 'resort.emailconfig.index', 'resort.masterimport.index',
+            // Performance pages (migration 2026_12_07_100100; formerly PerformanceMenuPagesSeeder only)
+            'Performance.employees', 'Performance.kpi.KpiList', 'Performance.kpi.create', 'Performance.pip.index', 'Performance.pdp.index',
+            'Performance.Review.mySelf', 'Performance.Review.myTeam', 'Performance.Meeting.scheduled', 'Performance.bonusConfig'] as $route) {
             $ok = DB::table('module_pages')->where('internal_route', $route)->exists();
             $this->result($ok ? 'PASS' : 'FAIL', "module_pages row {$route}", $ok ? 'present' : 'missing — the permission gate naming it never denies');
         }

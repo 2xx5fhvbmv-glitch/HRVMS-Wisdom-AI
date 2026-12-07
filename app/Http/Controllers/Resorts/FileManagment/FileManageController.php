@@ -1167,8 +1167,22 @@ class FileManageController extends Controller
                 return true;
             }
             $actor = $this->resort->GetEmployee;
-            return Common::isFileManagementPrivileged($actor)
-                || ($actor && $folder->Folder_Name === $actor->Emp_id);
+            if (Common::isFileManagementPrivileged($actor)) {
+                return true;
+            }
+            if (!$actor) {
+                return false;
+            }
+            // The owner manages their root and everything beneath it: walk UnderON up to the root
+            // (resort-scoped, bounded so a cycle in bad data cannot loop). Renaming the root itself is
+            // refused separately (isEmployeeRootFolder).
+            for ($depth = 0; $folder && $depth < 20; $depth++) {
+                if ((int) $folder->UnderON === 0) {
+                    return $folder->Folder_Type === 'categorized' && $folder->Folder_Name === $actor->Emp_id;
+                }
+                $folder = FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $folder->UnderON)->first();
+            }
+            return false;
         }
 
         /**
@@ -1863,6 +1877,10 @@ class FileManageController extends Controller
                 // re-tenant) that foreign row.
                 if ($deny = $this->folderEditGuard($id, $UnderON, $FilemangementSystem, $Folder_Name, 'categorized', $existing)) {
                     return $deny;
+                }
+                // L3: a sub-folder may not carry an employee code — that name is reserved for the person's own root folder.
+                if ((int) $UnderON !== 0 && Employee::where('resort_id', $resortId)->where('Emp_id', $Folder_Name)->exists()) {
+                    return response()->json(['success' => false, 'errors' => ['Folder_Name' => ['This name is an employee code and is reserved for that employee\'s own folder.']]], 422);
                 }
 
                     DB::beginTransaction();

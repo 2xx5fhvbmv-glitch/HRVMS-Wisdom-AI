@@ -39,7 +39,8 @@ class AppServiceProvider extends ServiceProvider
         \Illuminate\Support\Facades\Queue::before(fn () => \App\Support\Demo\DemoMail::reset());
         // AuthenticateSession keys the stored password hash by guard, not user: drop it on every login so a new user in
         // the same session (re-login, switching impersonated resort) isn't compared with the previous user's hash.
-        \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Login::class, fn ($e) => session()->forget('password_hash_' . $e->guard));
+        // Also drop the Wisdom chat history, so a new user never continues the previous user's conversation (L4).
+        \Illuminate\Support\Facades\Event::listen(\Illuminate\Auth\Events\Login::class, fn ($e) => session()->forget(['password_hash_' . $e->guard, \App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY]));
         Schema::defaultStringLength(191);
 
         // Leader master dashboard: adds $leader (and GM's missing cards) without touching the

@@ -626,11 +626,7 @@ class TimeAndAttendanceController extends Controller
 
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isHRDepartmentHODOrExcom                           =   $hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId && in_array(strtoupper($currentRankLabel), ['HOD', 'EXCOM'], true);
         $isHROrGMRank                                       =   in_array(strtoupper($currentRankLabel), ['HR', 'GM'], true);
         $scopeResortWide                                    =   $isHRDepartmentHODOrExcom || $isHROrGMRank;
@@ -749,11 +745,7 @@ class TimeAndAttendanceController extends Controller
 
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isHRDepartmentHODOrExcom                           =   $hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId && in_array(strtoupper($currentRankLabel), ['HOD', 'EXCOM'], true);
         $isHROrGMRank                                       =   in_array(strtoupper($currentRankLabel), ['HR', 'GM'], true);
         $scopeResortWide                                    =   $isHRDepartmentHODOrExcom || $isHROrGMRank;
@@ -885,11 +877,7 @@ class TimeAndAttendanceController extends Controller
 
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isHRDepartmentHODOrExcom                           =   $hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId && in_array(strtoupper($currentRankLabel), ['HOD', 'EXCOM'], true);
         $isHROrGMRank                                       =   in_array(strtoupper($currentRankLabel), ['HR', 'GM'], true);
 
@@ -2744,12 +2732,7 @@ class TimeAndAttendanceController extends Controller
         // If HOD belongs to HR department, show only HR + EXCOM rank employees across the resort
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-                                                                        ->where(function ($q) {
-                                                                            $q->where('name', 'Human Resources')
-                                                                              ->orWhere('name', 'like', '%Human Resources%');
-                                                                        })
-                                                                        ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
 
         $isHRDepartmentHOD                                  =   ($hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId && strtoupper($currentRankLabel) === 'HOD');
 
@@ -2923,12 +2906,7 @@ class TimeAndAttendanceController extends Controller
 
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-                                                                        ->where(function ($q) {
-                                                                            $q->where('name', 'Human Resources')
-                                                                              ->orWhere('name', 'like', '%Human Resources%');
-                                                                        })
-                                                                        ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isHRDepartmentHODOrExcom                           =   ($hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId && in_array(strtoupper($currentRankLabel), ['HOD', 'EXCOM'], true));
         $isHROrGMRank                                       =   in_array(strtoupper($currentRankLabel), ['HR', 'GM'], true);
 
@@ -3020,11 +2998,7 @@ class TimeAndAttendanceController extends Controller
         $available_rank     = $positionRankConfig[$employee->rank] ?? $finalRankConfig[$employee->rank]
             ?? $positionRankConfig[$employee->main_rank] ?? $finalRankConfig[$employee->main_rank] ?? '';
 
-        $hrDeptId = ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
+        $hrDeptId = Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isInHRDept = $hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId;
         $isHR       = ($available_rank === 'HR') || ($available_rank === 'GM') || $isInHRDept;
         $isHOD      = !$isHR && in_array($available_rank, ['HOD', 'EXCOM'], true);
@@ -3140,12 +3114,7 @@ class TimeAndAttendanceController extends Controller
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
 
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-                                                                        ->where(function ($q) {
-                                                                            $q->where('name', 'Human Resources')
-                                                                              ->orWhere('name', 'like', '%Human Resources%');
-                                                                        })
-                                                                        ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
 
         $isHRDepartment                                     =   ($hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId);
         $isHROrGM                                           =   in_array($currentRankLabel, ['HR', 'GM'], true);
@@ -3382,9 +3351,7 @@ class TimeAndAttendanceController extends Controller
             // in the resort, everyone else only their own department.
             $actor                                          =   $user->GetEmployee;
             $actorRank                                      =   config('settings.Position_Rank', [])[$actor->rank ?? ''] ?? '';
-            $hrDeptId                                       =   ResortDepartment::where('resort_id', $resort_id)
-                                                                    ->where('name', 'like', '%Human Resources%')
-                                                                    ->value('id');
+            $hrDeptId                                       =   Common::isHRDepartment($actor->Dept_id ?? null, $resort_id) ? (int) $actor->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
             $markScopeAll                                   =   in_array($actorRank, ['HR', 'GM'], true)
                                                                     || ($hrDeptId && (int) $actor->Dept_id === (int) $hrDeptId);
             $scopedEmpQuery                                 =   function ($q) use ($resort_id, $actor, $markScopeAll) {
@@ -3750,12 +3717,7 @@ class TimeAndAttendanceController extends Controller
         // Same authorisation/department scoping as hodMarkAttendance().
         $rankConfig                                         =   config('settings.Position_Rank', []);
         $currentRankLabel                                   =   $rankConfig[$employee->rank ?? ''] ?? '';
-        $hrDeptId                                           =   ResortDepartment::where('resort_id', $resort_id)
-                                                                        ->where(function ($q) {
-                                                                            $q->where('name', 'Human Resources')
-                                                                              ->orWhere('name', 'like', '%Human Resources%');
-                                                                        })
-                                                                        ->value('id');
+        $hrDeptId                                           =   Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isHRDepartment                                     =   ($hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId);
         $isHROrGM                                           =   in_array($currentRankLabel, ['HR', 'GM'], true);
 
@@ -4088,11 +4050,7 @@ class TimeAndAttendanceController extends Controller
         // `main_rank` (overall role, e.g. HR). Fall back to main_rank so an
         // "HR Manager" whose dept-level rank is HOD is still recognised as HR.
         $available_rank = $positionRankConfig[$Rank] ?? $finalRankConfig[$Rank] ?? $positionRankConfig[$employee->main_rank] ?? $finalRankConfig[$employee->main_rank] ?? '';
-        $hrDeptId = ResortDepartment::where('resort_id', $resort_id)
-            ->where(function ($q) {
-                $q->where('name', 'Human Resources')->orWhere('name', 'like', '%Human Resources%');
-            })
-            ->value('id');
+        $hrDeptId = Common::isHRDepartment($employee->Dept_id ?? null, $resort_id) ? (int) $employee->Dept_id : null; // Verify-2 M5: exact HR aliases, not name LIKE
         $isInHRDept = $hrDeptId && (int) $employee->Dept_id === (int) $hrDeptId;
         $isHR = ($available_rank === "HR") || ($available_rank === "GM") || $isInHRDept;
         $isHOD = !$isHR && ($available_rank === "HOD" || $available_rank === "EXCOM");

@@ -46,7 +46,8 @@ class ApplyEmployeeLastWorkingDay extends Command
             ->whereDoesntHave('resignation', fn ($r) => $r->where(fn ($w) => $w
                 ->where('withdraw_hod_status', 'Pending')
                 ->orWhere(fn ($h) => $h->where('withdraw_hod_status', 'Approved')->where('withdraw_hr_status', 'Pending'))))
-            ->get(['id', 'resort_id', 'Dept_id', 'Position_id', 'Emp_id', 'Admin_Parent_id']);
+            // 'status' loaded so the save is a real change the Employee::updated leaver clean-up sees (Verify-2 L1).
+            ->get(['id', 'resort_id', 'Dept_id', 'Position_id', 'Emp_id', 'Admin_Parent_id', 'status']);
 
         $processed = 0;
         foreach ($due as $emp) {

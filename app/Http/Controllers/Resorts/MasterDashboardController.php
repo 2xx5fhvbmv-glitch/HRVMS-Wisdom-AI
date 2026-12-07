@@ -1898,7 +1898,7 @@ class MasterDashboardController extends Controller
         $activePageModuleId = \App\Models\ModulePages::where('internal_route', $active_url)->value('Module_Id');
 
         $menu = ['menu' => [], 'resort_id' => $resort_id];
-        foreach (Common::visibleResortMenu($resort) as $m) {
+        foreach (Common::visibleResortMenu($resort) as $m) { // M6: visibleResortMenu drops the maintenance calendar for others
             $m['PageIsActive'] = ($activePageModuleId == $m['ModuleId']) ? 'active' : 'inactive';
             $menu['menu'][] = $m;
         }

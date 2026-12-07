@@ -74,11 +74,9 @@ return [
             ]) : [],
         ],
 
-        // Read-only connection used ONLY by the Wisdom AI ad-hoc query tool.
-        // Defaults to the main DB credentials, but for true defense-in-depth
-        // point DB_READONLY_USERNAME/PASSWORD at a MySQL user granted SELECT only
-        // (GRANT SELECT ON <db>.* TO 'wisdom_ro'@'%';). The application-level
-        // guard (ReadQueryGuard) is the primary protection regardless.
+        // Read-only connection used by the Wisdom AI data catalog (App\Services\Wisdom\DataCatalog).
+        // Defaults to the main DB credentials: set DB_READONLY_USERNAME/PASSWORD to a MySQL user
+        // granted SELECT only (GRANT SELECT ON <db>.* TO 'wisdom_ro'@'%';).
         'mysql_readonly' => [
             'driver' => 'mysql',
             'url' => env('DATABASE_URL'),

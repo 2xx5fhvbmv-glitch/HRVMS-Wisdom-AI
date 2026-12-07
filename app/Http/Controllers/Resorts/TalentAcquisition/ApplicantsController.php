@@ -91,7 +91,7 @@ class ApplicantsController extends Controller
         $page_title="Applicants";
         $currentUserRank = $this->resort->GetEmployee->rank ?? null;
         $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-        $isHrDepartment = stripos($userDeptName ?? '', 'Human Resources') !== false;
+        $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
         $EmailTamplete = TaEmailTemplate::where('Resort_id',$this->resort->resort_id)
         ->orderByDesc("id")
         ->get();
@@ -306,7 +306,7 @@ class ApplicantsController extends Controller
                     $userDeptId = $this->resort->GetEmployee->Dept_id ?? null;
                     $userRank = $this->resort->GetEmployee->rank ?? null;
                     $userDeptNameCheck = \App\Models\ResortDepartment::where('id', $userDeptId)->value('name');
-                    $isHrDept = stripos($userDeptNameCheck ?? '', 'Human Resources') !== false;
+                    $isHrDept = Common::isHRDepartment($userDeptId);
                     $isGm = (int)$userRank === 8;
                     if (!$isHrDept && !$isGm) {
                         $Applicant_form_data1->where('t5.dept_id', $userDeptId);
@@ -358,7 +358,7 @@ class ApplicantsController extends Controller
                             return $applicant;
                         });
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-            $isHrUser = stripos($userDeptName ?? '', 'Human Resources') !== false;
+            $isHrUser = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
             return datatables()->of($Applicant_form_data)
             ->addColumn('action', function ($row) use ($isHrUser) {
                 $id = base64_encode($row->id);
@@ -709,7 +709,7 @@ class ApplicantsController extends Controller
             $WorkExperiences = \App\Models\Work_experience_applicant_form::where('applicant_form_id', $Applicant_form_data->ApplicantID)->get(['job_title','employer_name','job_description_work','work_start_date','work_end_date','currently_working']);
             $CurrentRankOFUser = $this->resort->GetEmployee->rank;
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-            $isHrDepartment = stripos($userDeptName ?? '', 'Human Resources') !== false;
+            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
 
             if($Applicant_form_data->passport_photo)
             {
@@ -892,7 +892,7 @@ class ApplicantsController extends Controller
         // HR and GM see all applicants, others only see applicants at their interview round
         $loggedInRank = $this->resort->GetEmployee->rank ?? null;
         $userDeptNameCheck = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-        $isHrDept = stripos($userDeptNameCheck ?? '', 'Human Resources') !== false;
+        $isHrDept = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
         $isGm = (int)$loggedInRank === 8;
         if (!$isHrDept && !$isGm) {
             $Applicant_form_data1->where('t1.As_ApprovedBy', $loggedInRank);
@@ -942,7 +942,7 @@ class ApplicantsController extends Controller
 
 
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-            $isHrDepartment = stripos($userDeptName ?? '', 'Human Resources') !== false;
+            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
             $view = view("resorts.talentacquisition.Applicants.gridviwe",compact('pagination','Applicant_form_data','isHrDepartment'))->render();
             return response()->json([
                 'success' => true,
@@ -1528,7 +1528,7 @@ class ApplicantsController extends Controller
             $effectiveRank = $rank;
             if (!in_array($rank, [3, 7, 8])) {
                 $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                if (stripos($empDeptName ?? '', 'Human Resources') !== false) {
+                if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
                 }
             }
@@ -2208,7 +2208,7 @@ class ApplicantsController extends Controller
         $effectiveRank = $loggedInRank;
         if (!in_array($loggedInRank, [3, 7, 8])) {
             $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-            if (stripos($empDeptName ?? '', 'Human Resources') !== false) {
+            if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
                 $effectiveRank = 3;
             }
         }

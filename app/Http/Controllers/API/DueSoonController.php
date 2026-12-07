@@ -41,7 +41,8 @@ class DueSoonController extends Controller
         $items = [];   // [id, kind, title, action, due_date, employees.id|null, open]
 
         // Immigration documents — the expat-documents screen's own rules, via the Wisdom computed dataset.
-        $docRows = array_filter(ComputedDatasets::expatDocuments($resortId, $deptIds),
+        // L6: only people the Visa module is open to (HR, GM, Finance) see expat document dates.
+        $docRows = !Common::canAccessVisa($emp) ? [] : array_filter(ComputedDatasets::expatDocuments($resortId, $deptIds),
             fn ($r) => $inWindow($r['visa_expiry']) || $inWindow($r['work_permit_expiry']) || $inWindow($r['insurance_expiry']) || $inWindow($r['medical_expiry']));
         $empIdByCode = $docRows
             ? DB::table('employees')->where('resort_id', $resortId)->whereNull('deleted_at')->whereIn('Emp_id', array_column($docRows, 'employee_id'))->pluck('id', 'Emp_id')

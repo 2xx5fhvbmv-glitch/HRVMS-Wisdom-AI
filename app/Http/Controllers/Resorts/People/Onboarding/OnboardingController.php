@@ -247,6 +247,13 @@ class OnboardingController extends Controller
                 'message' => 'Cannot create the employee: the vacancy for this candidate is not approved or is missing a department or position.',
             ], 422);
         }
+        // Verify-2 M3: hiring into an HR-rights position is HR head / master admin only.
+        if (!\App\Helpers\Common::canAssignToPosition($placement['position'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Only the HR head or the master admin can hire into this HR position.',
+            ], 403);
+        }
 
         // Email-collision guard — resort_admins.email is UNIQUE. A TA applicant
         // can carry an email that already belongs to another account (shared /

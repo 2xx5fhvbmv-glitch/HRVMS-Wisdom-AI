@@ -72,8 +72,8 @@ class AccommodationController extends Controller
                                                                     ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('employees.Dept_id', $d))
                                                                     ->count();
 
-            // W1-3: a non-HR HOD/EXCOM counts only beds held by their own department's staff. Free beds and
-            // capacity belong to no department, so those stay resort-wide.
+            // W1-3: a non-HR HOD/EXCOM counts only beds held by their own department's staff. Rooms carry no
+            // department, so free beds and capacity cannot be scoped: L10 returns null for them to scoped users.
             $scopedOccupants                                =   ($d = $this->scopedDeptIds()) !== null
                                                                     ? Employee::where('resort_id', $this->resort_id)->whereIn('Dept_id', $d)->select('id')
                                                                     : null;
@@ -82,7 +82,7 @@ class AccommodationController extends Controller
                                                                     ->when($scopedOccupants, fn ($q) => $q->whereIn('emp_id', $scopedOccupants))
                                                                     ->count();
 
-            $AvailableAccomodation                          =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
+            $AvailableAccomodation                          =   $scopedOccupants ? null : AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
 
             $bedStatic                                      =   [];
             $totalOccupiedMaleBeds                          =   0;
@@ -125,9 +125,9 @@ class AccommodationController extends Controller
 
             // Format output as occupied/total
             $bedStatic                                         = [
-                'male_beds_total'                           => $totalMaleBeds,
+                'male_beds_total'                           => $scopedOccupants ? null : $totalMaleBeds,
                 'male_beds_occupied'                        => $totalOccupiedMaleBeds,
-                'female_beds_total'                         => $totalFemaleBeds,
+                'female_beds_total'                         => $scopedOccupants ? null : $totalFemaleBeds,
                 'female_beds_occupied'                      => $totalOccupiedFemaleBeds,
             ];
 
@@ -142,7 +142,7 @@ class AccommodationController extends Controller
                                                                     ->where("building_models.resort_id", $this->resort_id)
                                                                     ->groupBy('building_models.id', 'building_models.id')
                                                                     ->get(['building_models.*', DB::RAW('Count(t1.building_id) as TotalRoom')])
-                                                                    ->map(function ($building) use ($freeBedsByRoom) {
+                                                                    ->map(function ($building) use ($freeBedsByRoom, $scopedOccupants) {
 
                     $accommodations                         =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
                                                                     ->join('employees as t2', 't2.id', '=', 't1.emp_id')
@@ -187,9 +187,9 @@ class AccommodationController extends Controller
                                                                         // ->groupBy('t1.availabl  e_a_id')
                                                                         ->first([DB::raw('COUNT(t1.id ) as BedCapacity')]);
 
-                    $building->AvailableRooms                   =   $AvailableRooms;
-                    $building->BedCapacity                      =   isset($BedCapacity[0]) ? (int)$BedCapacity[0]->BedCapacity : 0;
-                    $building->AvailableBed                     =   isset($AvailableBed) ? $AvailableBed->BedCapacity : 0;
+                    $building->AvailableRooms                   =   $scopedOccupants ? null : $AvailableRooms;
+                    $building->BedCapacity                      =   $scopedOccupants ? null : (isset($BedCapacity[0]) ? (int)$BedCapacity[0]->BedCapacity : 0);
+                    $building->AvailableBed                     =   $scopedOccupants ? null : (isset($AvailableBed) ? $AvailableBed->BedCapacity : 0);
                     return $building;
                 });
             $BuildingCountData                              =   BuildingModel::where('resort_id', $this->resort_id)
@@ -1328,8 +1328,11 @@ class AccommodationController extends Controller
             $accomodationData                               =   [];
             $deptIds                                        =   $this->scopedDeptIds();
             $EmployeesCount                                 =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")->where("t1.resort_id", $this->resort_id)->when($deptIds !== null, fn ($q) => $q->whereIn('employees.Dept_id', $deptIds))->count();
-            $OccupiedBed                                    =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', '!=', 0)->count();
-            $AvailableAccomodation                          =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
+            // L10: same rule as HR_Dashobard — occupied beds of the viewer's departments; free beds belong to no department (null when scoped).
+            $OccupiedBed                                    =   AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', '!=', 0)
+                                                                    ->when($deptIds !== null, fn ($q) => $q->whereIn('emp_id', Employee::where('resort_id', $this->resort_id)->whereIn('Dept_id', $deptIds ?: [0])->select('id')))
+                                                                    ->count();
+            $AvailableAccomodation                          =   $deptIds !== null ? null : AssingAccommodation::where("resort_id", $this->resort_id)->where('emp_id', 0)->count();
 
 
             $data                                           =   AvailableAccommodationModel::leftJoin('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')

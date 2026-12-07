@@ -275,7 +275,10 @@ class AttendanceController extends Controller
         ]);
 
         // LR-06: same attendance-marking gate as markAttendanceBulk() above.
-        $trainingSchedule = TrainingSchedule::find($request->training_schedule_id);
+        $trainingSchedule = TrainingSchedule::where('resort_id', $this->resort->resort_id)->find($request->training_schedule_id);
+        if (!$trainingSchedule) {
+            return response()->json(['success' => false, 'message' => 'Training not found.'], 404);
+        }
         $isAdmin = (($this->resort->type ?? null) === 'super') || ($this->resort->is_master_admin ?? 0);
         if (!$isAdmin && !Common::canMarkLearningAttendance($this->resort->GetEmployee ?? null, $trainingSchedule)) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to mark attendance for this training.'], 403);
@@ -298,6 +301,11 @@ class AttendanceController extends Controller
                 'message' => 'The attendance date must be within the training dates.',
                 'errors' => ['attendance_date' => ['The attendance date must be within the training dates.']],
             ], 422);
+        }
+
+        // L9: only a participant of this training can be marked (same as markAttendanceBulk).
+        if (!TrainingParticipant::where('training_schedule_id', $trainingSchedule->id)->where('employee_id', $request->employee_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Only participants of this training can be marked.'], 422);
         }
 
         $attendance = TrainingAttendance::updateOrCreate(

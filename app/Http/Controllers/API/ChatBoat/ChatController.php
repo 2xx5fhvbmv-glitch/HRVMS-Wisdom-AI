@@ -473,15 +473,16 @@ class ChatController extends Controller
                if (!Common::isChatGroupAdmin($group, $resort)) {
                     return response()->json(['success' => false, 'message' => 'You are not authorized to manage this group.'], 403);
                }
-               $member = GroupChatMember::where('chat_group_id', $group->id)
+               // Every row for that person (older data can hold duplicates); the admin cannot be removed.
+               $removed = GroupChatMember::where('chat_group_id', $group->id)
                     ->where('user_id', $request->member_id)
-                    ->where('role', '!=', 'admin') // Ensure admin cannot be removed
-                    ->first();
-                    
-               if (!$member) {
+                    ->where('role', '!=', 'admin')
+                    ->delete();
+
+               if (!$removed) {
+                    DB::rollBack();
                     return response()->json(['success' => false, 'message' => 'Member not found in this group'], 404);
                }
-               $member->delete();
                DB::commit();
                $group->members_count = $group->groupMembers()->count();
                $group->members = $group->groupMembers()->get();

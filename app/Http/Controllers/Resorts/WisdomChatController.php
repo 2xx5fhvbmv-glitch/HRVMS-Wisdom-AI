@@ -106,20 +106,30 @@ class WisdomChatController extends Controller
             ], 502);
         }
 
-        [$reply, $label, $source] = self::splitSourceTag($result['reply']);
-        // How-to question whose module WAI couldn't tell: the UI shows the user's own modules as chips.
-        $modules = null;
-        if (preg_match('/\[\[\s*pick_module\s*\]\]/i', $reply)) {
-            $reply = rtrim(preg_replace('/\n?\[\[\s*pick_module\s*\]\]/i', '', $reply));
-            $modules = \App\Services\Wisdom\ModuleGuide::modules() ?: null;
-        }
-        // Keep what the answer was based on (lookups only — tool, dataset, filters; never the data) so a follow-up
-        // like "which of them…" can narrow the same lookup instead of guessing from the answer text.
-        $lookups = implode('; ', array_map(fn ($t) => $t[0] . ' ' . json_encode($t[1], JSON_UNESCAPED_UNICODE) . ' → ' . $t[2], $client->trace));
-        $history[] = array_filter(['role' => 'assistant', 'content' => $reply, 'lookups' => mb_substr($lookups, 0, 2000) ?: null]);
-        session([self::SESSION_KEY => $this->trim($history)]);
+        // Audit N5: whatever fails after the provider call, the logged-out check below still runs.
+        try {
+            [$reply, $label, $source] = self::splitSourceTag($result['reply']);
+            // How-to question whose module WAI couldn't tell: the UI shows the user's own modules as chips.
+            $modules = null;
+            if (preg_match('/\[\[\s*pick_module\s*\]\]/i', $reply)) {
+                $reply = rtrim(preg_replace('/\n?\[\[\s*pick_module\s*\]\]/i', '', $reply));
+                $modules = \App\Services\Wisdom\ModuleGuide::modules() ?: null;
+            }
+            // Keep what the answer was based on (lookups only — tool, dataset, filters; never the data) so a follow-up
+            // like "which of them…" can narrow the same lookup instead of guessing from the answer text.
+            $lookups = implode('; ', array_map(fn ($t) => $t[0] . ' ' . json_encode($t[1], JSON_UNESCAPED_UNICODE) . ' → ' . $t[2], $client->trace));
+            $history[] = array_filter(['role' => 'assistant', 'content' => $reply, 'lookups' => mb_substr($lookups, 0, 2000) ?: null]);
+            session([self::SESSION_KEY => $this->trim($history)]);
 
-        [$people, $pick] = self::peopleCards($ctx, array_keys($client->peopleRefs), $reply, $client->peoplePick);
+            [$people, $pick] = self::peopleCards($ctx, array_keys($client->peopleRefs), $reply, $client->peoplePick);
+        } catch (\Throwable $e) {
+            Log::error('Wisdom AI reply handling failed', ['error' => $e->getMessage()]);
+            return self::loggedOutMeanwhile($sessionStored) ?? response()->json([
+                'success' => false,
+                'message' => 'Something went wrong.',
+                'usage'   => self::usage(),
+            ], 502);
+        }
 
         if ($ended = self::loggedOutMeanwhile($sessionStored)) {
             return $ended;

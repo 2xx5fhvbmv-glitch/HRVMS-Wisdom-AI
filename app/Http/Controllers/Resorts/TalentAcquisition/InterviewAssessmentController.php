@@ -245,7 +245,7 @@ class InterviewAssessmentController extends Controller
         $employee = $this->resort->GetEmployee ?? null;
         if ($employee) {
             $userDeptName = \App\Models\ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-            if (stripos($userDeptName, 'Human Resources') !== false) {
+            if (Common::isHRDepartment($employee->Dept_id)) {
                 $userRankName = 'HR';
             }
         }
@@ -311,12 +311,12 @@ class InterviewAssessmentController extends Controller
                     ->where('iar.form_id', $form[0]->id)
                     ->where('iar.interviewee_id', $applicant_id)
                     ->where('iar.interviewer_id', '!=', $interviewer_id)
-                    ->select('iar.*', 'emp.rank as interviewer_rank', 'ra.first_name', 'ra.last_name', 'rd.name as dept_name')
+                    ->select('iar.*', 'emp.rank as interviewer_rank', 'ra.first_name', 'ra.last_name', 'rd.name as dept_name', 'emp.Dept_id as interviewer_dept_id')
                     ->get();
 
                 foreach ($otherResponses as $resp) {
                     $respRankName = isset($resp->interviewer_rank) ? ($rankConfig[$resp->interviewer_rank] ?? 'Unknown') : 'Unknown';
-                    if (isset($resp->dept_name) && stripos($resp->dept_name, 'Human Resources') !== false) {
+                    if (Common::isHRDepartment($resp->interviewer_dept_id ?? null)) {
                         $respRankName = 'HR';
                     }
                     $respSectionFields = $sections[$respRankName] ?? [];
@@ -423,7 +423,7 @@ class InterviewAssessmentController extends Controller
                 $viewerRoleName = $rankConfig[$this->rank] ?? '';
                 if (($emp = $this->resort->GetEmployee ?? null)) {
                     $deptName = \App\Models\ResortDepartment::where('id', $emp->Dept_id)->value('name') ?? '';
-                    if (stripos($deptName, 'Human Resources') !== false) {
+                    if (Common::isHRDepartment($emp->Dept_id)) {
                         $viewerRoleName = 'HR';
                     }
                 }
