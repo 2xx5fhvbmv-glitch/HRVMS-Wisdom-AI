@@ -298,11 +298,17 @@ class ResortLoginController extends Controller
         $path_profile_image = config('settings.ResortProfile_folder');
         $path_signature_image = config('settings.Resortsignature_folder');
        
-            // W1-4: names are shown across the app (notifications, chat, PDFs) — letters, spaces, dots and hyphens only.
+            // W1-4: names are shown across the app (notifications, chat, PDFs) — letters, spaces, dots, hyphens and apostrophes only.
+            // Verify-3 L14: only a changed name is checked — a legacy stored name must not block an unrelated save.
+            $me = Auth::guard('resort-admin')->user();
+            $nameRule = fn ($field) => trim((string) $request->input($field)) === trim((string) ($me->{$field} ?? ''))
+                ? [] : [Common::PERSON_NAME_RULE];
             $nameCheck = \Validator::make($request->all(), [
-                'first_name'  => ['required', 'string', 'max:255', Common::PERSON_NAME_RULE],
-                'middle_name' => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
-                'last_name'   => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
+                'first_name'  => array_merge(['required', 'string', 'max:255'], $nameRule('first_name')),
+                'middle_name' => array_merge(['nullable', 'string', 'max:255'], $nameRule('middle_name')),
+                'last_name'   => array_merge(['nullable', 'string', 'max:255'], $nameRule('last_name')),
+            ], [
+                'regex' => 'A name can only contain letters, spaces, dots, hyphens and apostrophes.',
             ]);
             if ($nameCheck->fails()) {
                 // 'errors' too: the profile form's error handler lists responseJSON.errors (Verify-2: the toast was empty).

@@ -94,7 +94,18 @@ class PolicyLibrary
     /** Bring the AI index in line with the folder: index files it doesn't have, drop files that are gone. */
     public static function sync(int $resortId): array
     {
-        $files = ChildFileManagement::where('resort_id', $resortId)->whereIn('Parent_File_ID', self::folderIds($resortId) ?: [0])
+        // Verify-3 L14: a resort with no policy folder whose index was already found empty needs no call to the AI
+        // service (the hourly run covers every resort with File Management folders). The flag is dropped as soon as
+        // a policy folder exists, so a new folder is indexed on the next run.
+        $folderIds = self::folderIds($resortId);
+        $noneKey = "wisdom:policies:none:{$resortId}";
+        if (!$folderIds && \Illuminate\Support\Facades\Cache::get($noneKey)) {
+            return ['indexed' => 0, 'removed' => 0, 'failed' => [], 'skipped' => true];
+        }
+        if ($folderIds) {
+            \Illuminate\Support\Facades\Cache::forget($noneKey);
+        }
+        $files = ChildFileManagement::where('resort_id', $resortId)->whereIn('Parent_File_ID', $folderIds ?: [0])
             ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name', 'File_Path', 'File_Upload_By']);
         // HR uploads only (a same-named upload by anyone else neither becomes a policy nor hides HR's). A re-upload
         // with the same name keeps the old row as a version; the newest HR-uploaded one is the policy.
@@ -140,6 +151,9 @@ class PolicyLibrary
         }
         if ($withdrawn) { // W2-5: tell HR which policies left the AI index and why
             Log::info("Company policies withdrawn from Wisdom AI (resort {$resortId}): " . implode('; ', $withdrawn));
+        }
+        if (!$folderIds) { // no folder and everything withdrawn: nothing left to check until a policy folder appears
+            \Illuminate\Support\Facades\Cache::forever($noneKey, true);
         }
         return $result;
     }

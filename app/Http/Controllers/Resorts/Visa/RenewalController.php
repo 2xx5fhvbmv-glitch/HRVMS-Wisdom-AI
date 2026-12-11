@@ -377,7 +377,7 @@ class RenewalController extends Controller
                 curl_close($curl);
                 if($err)
                 {
-                    return response()->json(['status' => false, 'message' =>  $err]);
+                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
                 }
                 $AI_Data = json_decode($response, true);
                 // An error reply is not document data — store none (mobile QA #11).
@@ -419,7 +419,7 @@ class RenewalController extends Controller
                     if($aws['status'] == false)
                     {
                         
-                        return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
+                        return response()->json(['success'=>false,'message' => $this->genericError('upload', $aws['msg']),'status'=>500]);
                     }
                   
                         DB::beginTransaction();
@@ -507,7 +507,7 @@ class RenewalController extends Controller
                     // No existing insurance record — create the first one from the OCR data.
                     $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
                     if ($aws['status'] == false) {
-                        return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
+                        return response()->json(['success'=>false,'message' => $this->genericError('upload', $aws['msg']),'status'=>500]);
                     }
                     DB::beginTransaction();
                     try {
@@ -564,7 +564,7 @@ class RenewalController extends Controller
                                 if($aws['status'] == false)
                                 {
                                    
-                                    return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
+                                    return response()->json(['success'=>false,'message' => $this->genericError('upload', $aws['msg']),'status'=>500]);
                                 }
                                 WorkPermitMedicalRenewalChild::create(['permit_medical_id'=>$last_work_permit_insurance->id,
                                                                 'Reference_Number' => $last_work_permit_insurance->Reference_Number ?? $AI_Data['extracted_fields']['Reference Number(Generally starts with MOH)'],
@@ -627,7 +627,7 @@ class RenewalController extends Controller
                         // No existing medical record — create the first one from the OCR data.
                         $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted
                         if ($aws['status'] == false) {
-                            return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
+                            return response()->json(['success'=>false,'message' => $this->genericError('upload', $aws['msg']),'status'=>500]);
                         }
                         DB::beginTransaction();
                         try {
@@ -667,7 +667,7 @@ class RenewalController extends Controller
                         
                         if($aws['status'] == false)
                         {
-                            return response()->json(['success'=>false,'message'=>$aws['msg'],'status'=>500]);
+                            return response()->json(['success'=>false,'message' => $this->genericError('upload', $aws['msg']),'status'=>500]);
                         }
                         DB::beginTransaction();
                         try{
@@ -1581,7 +1581,7 @@ class RenewalController extends Controller
             curl_close($curl);
             if($err) 
             {
-                return response()->json(['status' => false, 'message' =>  $err]);
+                return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
             } 
             $AI_Data = json_decode($response, true);
             $expiryDateRaw = $AI_Data['extracted_fields']['Date of Expiry'] ?? "Not Exit";
@@ -1702,7 +1702,7 @@ class RenewalController extends Controller
             curl_close($curl);
             if($err) 
             {
-                return response()->json(['status' => true,'data'=>'', 'message' =>  $err]);
+                return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);
             } 
             $AI_Data = json_decode($response, true); 
           
@@ -1766,7 +1766,7 @@ class RenewalController extends Controller
             curl_close($curl);
             if($err) 
             {
-                return response()->json(['status' => true,'data'=>'', 'message' =>  $err]);
+                return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);
             } 
             
             $AI_Data = json_decode($response, true); 
@@ -1834,7 +1834,7 @@ class RenewalController extends Controller
             curl_close($curl);
             if($err) 
             {
-                return response()->json(['status' => true,'data'=>'', 'message' =>  $err]);
+                return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);
             } 
             $AI_Data = json_decode($response, true); 
             if(array_key_exists("extracted_fields",$AI_Data))
@@ -1855,5 +1855,14 @@ class RenewalController extends Controller
         {
             return response()->json(['status' => true,'data'=>'', 'message' => 'File not found']);
         }
+    }
+
+    /** Verify-3 L5: raw curl/storage errors are logged, never shown to the browser. */
+    private function genericError(string $what, $detail): string
+    {
+        \Log::warning(static::class . " {$what} failed: " . (is_scalar($detail) ? $detail : json_encode($detail)));
+        return $what === 'ai'
+            ? 'The document could not be read automatically. Please try again in a moment.'
+            : 'The document could not be uploaded. Please try again.';
     }
 }

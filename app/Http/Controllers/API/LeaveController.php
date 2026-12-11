@@ -598,13 +598,12 @@ class LeaveController extends Controller
 
                 if ($rank === '8') {
                     // GM leave: HR dept EXCOM, else HR dept HOD, else any EXCOM
-                    $hrDeptId                            =   ResortDepartment::where('resort_id', $user->resort_id)
-                                                                ->where('name', 'Human Resources')->value('id');
+                    $hrDeptIds                            = Common::hrDepartmentIds($user->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
                     $gmApproverFound                     =   false;
-                    if ($hrDeptId) {
+                    if ($hrDeptIds) {
                         $hrExcom                          =   Employee::select('id', 'rank')
                                                                 ->where('resort_id', $user->resort_id)
-                                                                ->where('Dept_id', $hrDeptId)
+                                                                ->whereIn('Dept_id', $hrDeptIds)
                                                                 ->where('rank', 1)
                                                                 ->where('id', '!=', $emp_id)
                                                                 ->first();
@@ -614,10 +613,10 @@ class LeaveController extends Controller
                             $gmApproverFound              = true;
                         }
                     }
-                    if (!$gmApproverFound && $hrDeptId) {
+                    if (!$gmApproverFound && $hrDeptIds) {
                         $hrHod                            =   Employee::select('id', 'rank')
                                                                 ->where('resort_id', $user->resort_id)
-                                                                ->where('Dept_id', $hrDeptId)
+                                                                ->whereIn('Dept_id', $hrDeptIds)
                                                                 ->where('rank', 2)
                                                                 ->where('id', '!=', $emp_id)
                                                                 ->first();

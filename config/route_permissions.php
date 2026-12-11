@@ -103,6 +103,25 @@ return [
         'resort.get.ResortDivision'  => ['*', 'any_authenticated'],
         'resort.get.position'        => ['*', 'any_authenticated'],
         'resort.airports.search'     => ['*', 'any_authenticated'],
+        // Verify-3 L13: shared lookups whose generated owner most callers do not hold. Each is resort-scoped in its
+        // controller; the inner gates stay: PositionSections = sections/positions only (ConfigController lets it past
+        // its HR gate); the TA agent routes keep ConfigController's HR/GM gate (Leave config and TA config share them);
+        // getReportingPerson returns picker fields only and, for a non-HR/non-Visa user, their own department only;
+        // getBenefitGridByPosition = entitlement flags of a grade, no amounts; employee.get.details keeps the
+        // payroll.access middleware (HR/Finance) since it returns settlement and pay data.
+        'resort.ta.PositionSections'        => ['*', 'any_authenticated'],
+        'resort.ta.getResortAgentTicketList' => ['*', 'any_authenticated'],
+        'resort.ta.add.Agent'               => ['*', 'any_authenticated'],
+        'resort.ta.inlineUpdateAgent'       => ['*', 'any_authenticated'],
+        'resort.ta.destroyAgentList'        => ['*', 'any_authenticated'],
+        'people.getDepartmentsByDivision'   => ['*', 'any_authenticated'],
+        'people.getSectionByDepartment'     => ['*', 'any_authenticated'],
+        'people.getPositionBySection'       => ['*', 'any_authenticated'],
+        'people.getReportingPerson'         => ['*', 'any_authenticated'],
+        'people.getBenefitGridByPosition'   => ['*', 'any_authenticated'],
+        'employee.get.details'              => ['*', 'any_authenticated'],
+        // Every page's header converts currency with it; reads only the caller's own resort's rate (route param ignored).
+        'getCurrencyRates'                  => ['*', 'any_authenticated'],
 
         // Second routes renamed so route:cache works (each follows the page its old shared name did).
         'GrievanceAndDisciplinery.grivance.DestroyGrivance'   => ['GrievanceAndDisciplinery.grivance.GrivanceIndex', 'delete'],

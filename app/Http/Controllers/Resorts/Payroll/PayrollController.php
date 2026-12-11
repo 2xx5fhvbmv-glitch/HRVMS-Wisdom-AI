@@ -1771,11 +1771,12 @@ class PayrollController extends Controller
         // Find the approver employee
         $approver = null;
         if ($stepOrder == 1) {
-            $approver = Employee::where('resort_id', $resortId)->where('rank', 1)
-                ->whereHas('department', fn($q) => $q->whereIn('name', ['Accounting', 'Finance']))->first();
+            // Verify-3 M5: the Finance department by the shared alias rule, not an exact name.
+            $approver = Employee::where('resort_id', $resortId)->where('rank', 1)->orderBy('id')->get()
+                ->first(fn ($e) => Common::isFinanceDepartment($e->Dept_id, $resortId));
         } elseif ($stepOrder == 2) {
             $approver = Employee::where('resort_id', $resortId)->where('rank', 1)
-                ->whereHas('department', fn($q) => $q->whereIn('name', ['Human Resources', 'HR']))->first();
+                ->whereIn('Dept_id', Common::hrDepartmentIds($resortId))->orderBy('id')->first(); // Verify-3 M5: isHRDepartment alias rule
         } elseif ($stepOrder == 3) {
             $approver = Employee::where('resort_id', $resortId)->where('rank', 8)->first();
         }

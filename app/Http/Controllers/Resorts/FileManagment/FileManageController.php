@@ -383,7 +383,8 @@ class FileManageController extends Controller
                     // with Common::FilePermissions() and this controller's own
                     // visibleFolderIdsForCurrentUser()/canManageFolder().
                     $isPrivileged = Common::isFileManagementPrivileged($actor);
-                    $isOwner = $actor && $File_structure->Folder_Name === $actor->Emp_id;
+                    // Verify-3 L3: the owner may upload anywhere under their own root (canManageFolder walks UnderON).
+                    $isOwner = $actor && $this->canManageFolder($File_structure);
                     if (!$isOwner && !$isPrivileged) {
                         return response()->json(['success' => false, 'message' => 'You do not have permission to upload into this folder.'], 403);
                     }
@@ -929,6 +930,9 @@ class FileManageController extends Controller
                     if ($this->isEmployeeRootFolder($File_structure)) { // W2-1, same rule as the mobile drive
                         return response()->json(['success' => false, 'message' => "An employee's own folder cannot be renamed."], 403);
                     }
+                    if ($this->isReservedFolderName($renameFile)) { // Verify-3 L3: same rule as creating a folder
+                        return response()->json(['success' => false, 'message' => 'A folder cannot be named after an employee ID.'], 422);
+                    }
                     if ($deny = $this->policyFolderGuard([$File_structure->id], (int) $File_structure->UnderON === 0 ? $renameFile : null)) {
                         return $deny;
                     }
@@ -1115,6 +1119,7 @@ class FileManageController extends Controller
             if (!empty($emp->Emp_id)) {
                 $ownFolderId = (int) FilemangementSystem::where('resort_id', $user->resort_id)
                     ->where('Folder_Type', 'categorized')
+                    ->where('UnderON', 0) // Verify-3 L3: the root, never a sub-folder named like this Emp_id
                     ->where('Folder_Name', $emp->Emp_id)
                     ->value('id');
                 if ($ownFolderId) $allowed[] = $ownFolderId;
@@ -1214,6 +1219,21 @@ class FileManageController extends Controller
                 return response()->json(['success' => false, 'message' => 'You do not have permission to create this folder.'], 403);
             }
             return $this->policyFolderGuard([$UnderON, $id], (int) $UnderON === 0 ? $newName : null);
+        }
+
+        /**
+         * Verify-3 L3: an employee code (current, or soft-deleted, or the one Common::nextEmployeeId() hands out next) is
+         * reserved for that employee's own root folder, so no other folder may carry it.
+         */
+        private function isReservedFolderName($name): bool
+        {
+            $name = trim((string) $name);
+            if ($name === '') {
+                return false;
+            }
+            $resortId = $this->resort->resort_id;
+            return Employee::withTrashed()->where('resort_id', $resortId)->where('Emp_id', $name)->exists()
+                || strcasecmp($name, Common::nextEmployeeId($resortId)) === 0;
         }
 
         /** Categorized top-level folder = one employee's personal root (Folder_Name = Emp_id). */
@@ -1879,7 +1899,9 @@ class FileManageController extends Controller
                     return $deny;
                 }
                 // L3: a sub-folder may not carry an employee code — that name is reserved for the person's own root folder.
-                if ((int) $UnderON !== 0 && Employee::where('resort_id', $resortId)->where('Emp_id', $Folder_Name)->exists()) {
+                // Verify-3 L3: nor may any new folder take the code the next new employee will get.
+                if (((int) $UnderON !== 0 && $this->isReservedFolderName($Folder_Name))
+                    || (!$existing && strcasecmp(trim((string) $Folder_Name), Common::nextEmployeeId($resortId)) === 0)) {
                     return response()->json(['success' => false, 'errors' => ['Folder_Name' => ['This name is an employee code and is reserved for that employee\'s own folder.']]], 422);
                 }
 
@@ -2190,6 +2212,15 @@ class FileManageController extends Controller
             }
             if ($deny = $this->policyFolderGuard([$folder->id])) {
                 return $deny;
+            }
+
+            // Verify-3 L3: never into itself or one of its own sub-folders (the tree would become unreachable).
+            for ($cursor = $parent, $depth = 0; $cursor && $depth < 50; $depth++) {
+                if ((int) $cursor->id === (int) $folder->id) {
+                    return response()->json(['success' => false, 'message' => 'A folder cannot be moved into itself or one of its own sub-folders.'], 422);
+                }
+                $cursor = (int) $cursor->UnderON === 0 ? null
+                    : FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $cursor->UnderON)->first();
             }
 
             $oldParentFolder = FilemangementSystem::where("resort_id", $this->resort->resort_id)

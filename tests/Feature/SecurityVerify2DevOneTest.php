@@ -145,9 +145,18 @@ class SecurityVerify2DevOneTest extends TestCase
         $approve($foreignChild)->assertStatus(422); // row of another request
         $this->assertSame('Active', DB::table('t_anotification_children')->where('id', $foreignChild)->value('status'));
 
-        // Finance approves its own stage (rank-7 row) while reviewing the HR row.
+        // Finance approves its own stage (rank-7 row) while reviewing the HR row — but only after HR's stage is done.
         $this->as('finance');
-        $this->assertNotSame(403, $approve($child[3])->status(), 'Finance reaches the approval action');
+        $approve($child[3])->assertStatus(422); // HR stage still open
+        $this->assertSame('Active', DB::table('t_anotification_children')->where('id', $child[7])->value('status'));
+        DB::table('t_anotification_children')->where('id', $child[3])->update(['status' => 'Approved']);
+        DB::table('employees')->where('resort_id', $this->resortId)->update(['device_token' => null]); // the approval sends push (raw curl)
+        $this->as('finance');
+        $approve($child[3])->assertOk()->assertJson(['success' => true]);
+        $this->assertContains(DB::table('t_anotification_children')->where('id', $child[7])->value('status'), ['Approved', 'ForwardedToNext'],
+            'Finance approval moved its own stage on');
+        $this->assertSame('Approved', DB::table('t_anotification_children')->where('id', $child[3])->value('status'), 'HR row left as it was');
+        $this->assertSame('Active', DB::table('t_anotification_children')->where('id', $child[8])->value('status'), 'GM stage untouched');
         $this->as('finance')->get(route('resort.ta.configration'))->assertForbidden();
     }
 

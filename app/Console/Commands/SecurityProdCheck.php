@@ -66,7 +66,8 @@ class SecurityProdCheck extends Command
     /** 2. Security migrations ran, and the resort_admins.type repair holds. */
     private function migrations(): void
     {
-        foreach (['2026_10_29_130000', '2026_11_10_100000', '2026_11_10_110000', '2026_11_21_100000', '2026_11_24_120000', '2026_11_24_150000'] as $prefix) {
+        foreach (['2026_10_29_130000', '2026_11_10_100000', '2026_11_10_110000', '2026_11_21_100000', '2026_11_24_120000', '2026_11_24_150000',
+            '2026_12_07_100000', '2026_12_07_100100', '2026_12_11_100000'] as $prefix) {
             $ran = DB::table('migrations')->where('migration', 'like', $prefix . '%')->exists();
             $this->result($ran ? 'PASS' : 'FAIL', "Migration {$prefix}_*", $ran ? 'ran' : 'NOT run — php artisan migrate --path=database/migrations/<that file>');
         }

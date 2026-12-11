@@ -1832,6 +1832,7 @@ class EmployeeController extends Controller
         $fileManagement = FilemangementSystem::where('resort_id', $this->resort->resort_id)
             ->where('Folder_Name', $employee->Emp_id)
             ->where('Folder_Type', 'categorized')
+            ->where('UnderON', 0) // Verify-3 L3: the root folder only
             ->first();
         if (!$fileManagement) {
             $fileManagement = Common::createFolderByName($this->resort->resort_id, $employee->Emp_id, 'categorized');
@@ -2107,6 +2108,7 @@ class EmployeeController extends Controller
         $folderName = FilemangementSystem::where('resort_id', $this->resort->resort_id)
             ->where('Folder_Name', $employee->Emp_id)
             ->where('Folder_Type', 'categorized')
+            ->where('UnderON', 0) // Verify-3 L3: the root folder only
             ->first();
 
 
@@ -3044,12 +3046,28 @@ class EmployeeController extends Controller
 
     public function getReportingPerson(Request $request){
 
+        // Verify-3 L13: open to every portal user in the permission map, so a user who is neither HR nor Visa (the two
+        // screens that pick any department's manager) only lists managers for their own scoped department(s).
+        if (!Common::canManageEmployeeRecords() && !Common::canWriteVisa()) {
+            $scoped = Common::getScopedDepartmentIds();
+            if (is_array($scoped) && !in_array((int) $request->department_id, $scoped, true)) {
+                return response()->json(['success' => true, 'data' => []]);
+            }
+        }
+
         $reportingEmployees = Common::getValidReportingManagers(
             $this->resort->resort_id,
             $request->rank,
             $request->department_id,
             $request->employee_id
         );
+
+        // Verify-3 L13: a shared picker (People, Visa) — return picker fields only, not the managers' whole employee rows
+        // (Common::getValidReportingManagers selects employees.*: salary, passport, ...).
+        $reportingEmployees = collect($reportingEmployees)->map(fn ($e) => [
+            'id' => $e->id, 'Emp_id' => $e->Emp_id, 'first_name' => $e->first_name, 'last_name' => $e->last_name,
+            'rank' => $e->rank, 'Dept_id' => $e->Dept_id,
+        ])->values();
 
         return response()->json(['success' => true, 'data' => $reportingEmployees]);
 

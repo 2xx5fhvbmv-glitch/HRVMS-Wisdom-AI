@@ -44,17 +44,10 @@ class DashboardController extends Controller
         $rank     = $employee->rank ?? null;
         $deptId   = $employee->Dept_id ?? null;
 
-        $department = $deptId
-            ? ResortDepartment::where('id', $deptId)
-                ->where('resort_id', $this->resort->resort_id)
-                ->first(['name', 'code'])
-            : null;
-
-        $deptName = strtolower(trim($department->name ?? ''));
-        $deptCode = $department->code ?? '';
-
-        $isHRDept = in_array($deptName, ['human resources', 'hr']);
-        $isEODept = ($deptCode === 'EO_1') || (strpos($deptName, 'executive office') !== false);
+        // Verify-3 M5: same alias rules as everywhere else (accent/invisible-character safe, resort-scoped);
+        // both names are protected by the ResortDepartment hook.
+        $isHRDept = Common::isHRDepartment($deptId, $this->resort->resort_id);
+        $isEODept = Common::isExecutiveOfficeDepartment($deptId, $this->resort->resort_id);
 
         $employeeRankPosition = Common::getEmployeeRankPosition($this->resort->GetEmployee);
         $positionName         = $employeeRankPosition['position'] ?? '';

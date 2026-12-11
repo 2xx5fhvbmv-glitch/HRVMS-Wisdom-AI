@@ -984,7 +984,7 @@ class XpactEmployeeController extends Controller
                 curl_close($curl);
                 if($err)
                 {
-                    return response()->json(['status' => false, 'message' =>  $err]);
+                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
                 } 
                 $AI_Data = json_decode($response, true); 
                 // An error reply (no extracted_fields) is not document data: file the
@@ -1051,7 +1051,7 @@ class XpactEmployeeController extends Controller
             if($aws['msg'])
             {
 
-                return response()->json(['status' => false, 'message' => $aws['msg']]);
+                return response()->json(['status' => false, 'message' => $this->genericError('upload', $aws['msg'])]);
             }
             else
             {
@@ -1257,5 +1257,13 @@ class XpactEmployeeController extends Controller
 
         return $data;
    }
+
+    /** Verify-3 L5: raw curl/storage errors are logged, never shown to the browser. */
+    private function genericError(string $what, $detail): string
+    {
+        \Log::warning(static::class . " {$what} failed: " . (is_scalar($detail) ? $detail : json_encode($detail)));
+        return $what === 'ai'
+            ? 'The document could not be read automatically. Please try again in a moment.'
+            : 'The document could not be uploaded. Please try again.';
+    }
 }
- 

@@ -220,7 +220,7 @@ class FileManagementReportController extends Controller
                 $j->on('e.Emp_id', '=', 'fs.Folder_Name')->where('e.resort_id', '=', $rid);
             })
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-            ->where('fs.resort_id', $rid)->where('fs.Folder_Type', 'categorized')
+            ->where('fs.resort_id', $rid)->where('fs.Folder_Type', 'categorized')->where('fs.UnderON', 0) // Verify-3 L3: roots only
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'], fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'fs.created_at'))
@@ -351,7 +351,7 @@ class FileManagementReportController extends Controller
                 $j->on('e.Emp_id', '=', 'fs.Folder_Name')->where('e.resort_id', '=', $rid);
             })
             ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
-            ->where('c.resort_id', $rid)->where('fs.Folder_Type', 'categorized')
+            ->where('c.resort_id', $rid)->where('fs.Folder_Type', 'categorized')->where('fs.UnderON', 0) // Verify-3 L3
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'], fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'c.created_at'))

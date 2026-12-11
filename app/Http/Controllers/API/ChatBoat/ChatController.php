@@ -484,6 +484,8 @@ class ChatController extends Controller
                     return response()->json(['success' => false, 'message' => 'Member not found in this group'], 404);
                }
                DB::commit();
+               // Verify-3 L2: the removed member's open tabs unsubscribe from group.{id} now, not at their next chat/list.
+               \App\Events\ChatMemberRemoved::notify((int) $request->member_id, [(int) $group->id]);
                $group->members_count = $group->groupMembers()->count();
                $group->members = $group->groupMembers()->get();
                return response()->json(['success' => true, 'message' => 'Member removed successfully', 'group' => $group], 200);

@@ -55,7 +55,6 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
 
         Route::post('/admins/check-email-exists', 'AdminController@checkEmailExists')->name('admin.checkEmailExists');
         Route::post('/admins/block/{id}', 'AdminController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.block');
-        Route::post('/admins/active/{id}', 'AdminController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.active');
 
         /*** Settings ***/
         Route::get('/settings/update', 'SettingsController@updateSettings')->name('settings.update');
@@ -104,7 +103,6 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::post('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
         Route::get('/resorts/mass-remove', 'ResortsController@massremove')->middleware('admin.reauth')->name('admin.resorts.massremove');
         Route::post('/resorts/block/{id}', 'ResortsController@block')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.block');
-        Route::post('/resorts/active/{id}', 'ResortsController@active')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.active');
 
         /** Resort Data Setup — migrate a client's exports from their previous HR system **/
         Route::get('/resort-data-setup', 'ResortDataSetupController@index')->name('admin.resort_data_setup.index');

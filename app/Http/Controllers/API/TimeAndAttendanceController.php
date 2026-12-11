@@ -1454,11 +1454,10 @@ class TimeAndAttendanceController extends Controller
 
         $rank       = $employee->rank ?? null;
         $deptId     = $employee->Dept_id ?? null;
-        $department = $deptId ? ResortDepartment::where('id', $deptId)->where('resort_id', $user->resort_id)->first(['name', 'code']) : null;
-        $deptName   = strtolower(trim($department->name ?? ''));
-        $deptCode   = $department->code ?? '';
-        $isHRDept   = in_array($deptName, ['human resources', 'hr']);
-        $isEODept   = ($deptCode === 'EO_1') || (strpos($deptName, 'executive office') !== false);
+        // Verify-3 M5: shared alias rules (accent/invisible-character safe, names protected by the department hook).
+        $department = $deptId ? ResortDepartment::where('id', $deptId)->where('resort_id', $user->resort_id)->first(['id']) : null;
+        $isHRDept   = Common::isHRDepartment($deptId, $user->resort_id);
+        $isEODept   = Common::isExecutiveOfficeDepartment($deptId, $user->resort_id);
 
         $rankPosition = Common::getEmployeeRankPosition($employee);
         $isGM    = ($rankPosition['position'] ?? '') === 'GM' || ($rankPosition['rank'] ?? '') === 'GM';
@@ -4661,13 +4660,10 @@ class TimeAndAttendanceController extends Controller
             $rank       = $employee->rank ?? null;
             $deptId     = $employee->Dept_id ?? null;
 
-            $department = $deptId
-                ? ResortDepartment::where('id', $deptId)->where('resort_id', $resort_id)->first(['name', 'code'])
-                : null;
-            $deptName   = strtolower(trim($department->name ?? ''));
-            $deptCode   = $department->code ?? '';
-            $isHRDept   = in_array($deptName, ['human resources', 'hr']);
-            $isEODept   = ($deptCode === 'EO_1') || (strpos($deptName, 'executive office') !== false);
+            // Verify-3 M5: shared alias rules (accent/invisible-character safe, names protected by the department hook).
+            $department = $deptId ? ResortDepartment::where('id', $deptId)->where('resort_id', $resort_id)->first(['id']) : null;
+            $isHRDept = Common::isHRDepartment($deptId, $resort_id);
+            $isEODept = Common::isExecutiveOfficeDepartment($deptId, $resort_id);
 
             $rankPosition = Common::getEmployeeRankPosition($employee);
             $positionName = $rankPosition['position'] ?? '';
@@ -4874,13 +4870,9 @@ class TimeAndAttendanceController extends Controller
             $deptId    = $employee->Dept_id ?? null;
             $date      = $request->input('date');
 
-            $department = $deptId
-                ? ResortDepartment::where('id', $deptId)->where('resort_id', $resort_id)->first(['name', 'code'])
-                : null;
-            $deptName = strtolower(trim($department->name ?? ''));
-            $deptCode = $department->code ?? '';
-            $isHRDept = in_array($deptName, ['human resources', 'hr']);
-            $isEODept = ($deptCode === 'EO_1') || (strpos($deptName, 'executive office') !== false);
+            // Verify-3 M5: shared alias rules (accent/invisible-character safe, names protected by the department hook).
+            $isHRDept = Common::isHRDepartment($deptId, $resort_id);
+            $isEODept = Common::isExecutiveOfficeDepartment($deptId, $resort_id);
 
             $rankPosition = Common::getEmployeeRankPosition($employee);
             $positionName = $rankPosition['position'] ?? '';

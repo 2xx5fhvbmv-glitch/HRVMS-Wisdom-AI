@@ -390,8 +390,23 @@ class LearningController extends Controller
 
             $data                                   =   [];
 
+            // Verify-3 L15: EXCOM keeps read-only visibility (earlier product decision) but only of a training their own
+            // department's staff attend; HR / L&D managers (canManageLearning) and the GM see any training.
+            // An EXCOM is shown their own department's participants only (invariant: department-scoped lists).
+            $me = $this->user->GetEmployee;
+            // Whoever may mark this session's attendance (its trainer, L&D staff) needs the whole list too.
+            $seesAll = $me && (Common::canManageLearning($me) || (int) $me->rank === 8
+                || ($sessions && Common::canMarkLearningAttendance($me, $sessions)));
+            $ownDept = fn ($p) => $p->employee && $me && (int) $p->employee->Dept_id === (int) $me->Dept_id;
+            if ($sessions && !$seesAll && !$sessions->participants->contains($ownDept)) {
+                return response()->json(['success' => false, 'message' => 'You are not allowed to view this training\'s participants.'], 403);
+            }
+
             if ($sessions) {
                 foreach ($sessions->participants as $participant) {
+                    if (!$seesAll && !$ownDept($participant)) {
+                        continue;
+                    }
                     $employee                       =   $participant->employee;
                     if ($employee && $employee->resortAdmin) {
 
@@ -1718,6 +1733,13 @@ class LearningController extends Controller
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+
+        // Only this training's participants can be marked (same rule as markAttendance / the web screen).
+        $participantIds = TrainingParticipant::where('training_schedule_id', $request->training_schedule_id)
+            ->pluck('employee_id')->map(fn ($id) => (int) $id)->all();
+        if (collect($request->employees)->pluck('employee_id')->map(fn ($id) => (int) $id)->diff($participantIds)->isNotEmpty()) {
+            return response()->json(['success' => false, 'message' => 'One or more employees are not participants of this training schedule.'], 422);
         }
 
         try {

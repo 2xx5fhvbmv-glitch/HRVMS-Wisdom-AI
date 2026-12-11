@@ -1502,7 +1502,6 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::post('visa/getemployee/details', 'Visa\RenewalController@GetEmployeeDetails')->name('resorts.visa.renewal.getEmployeeDetails')->middleware('visa.write');
       Route::post('visa/upload-separate-file-using-ai', 'Visa\RenewalController@UploadSeparetFileUsingAi')->name('resorts.visa.renewal.UploadSeparetFileUsingAi')->middleware('visa.write');
       Route::post('visa/upload-quota-slot', 'Visa\RenewalController@UploadQuotaSlot')->name('resorts.visa.renewal.UploadQuotaSlot')->middleware('visa.write');
-      Route::get('visa/renewal', 'Visa\RenewalController@index')->name('resort.visa.RenewalView');
       Route::get('visa/overview-dashboard-expiry', 'Visa\RenewalController@OrverviewDashbordExpiry')->name('resort.visa.OrverviewDashbordExpiry');
 
 

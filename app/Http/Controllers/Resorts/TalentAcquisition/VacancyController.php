@@ -1253,24 +1253,6 @@ class VacancyController extends Controller
     }
 
     /**
-     * §23 — same approval-status computation as the inline block inside
-     * getAllVacancies()'s $query branch above (not extracted from there to
-     * avoid touching working code outside this change's scope).
-     */
-    private function isVacancyApproved(Vacancies $vacancy): bool
-    {
-        $parent = $vacancy->TAnotificationParent->first();
-        if (!$parent) {
-            return false;
-        }
-        $gmSt = null;
-        foreach ($parent->TAnotificationChildren as $ch) {
-            if ($ch->Approved_By == 8) $gmSt = $ch->status;
-        }
-        return $gmSt === 'Approved' || $gmSt === 'ForwardedToNext';
-    }
-
-    /**
      * §23 — options to populate the "Mark as Recruited/Hired" modal for one
      * Casual/Intern vacancy: read-only prefill (department/position/rank/
      * employee type) plus the two pickers the modal needs live data for
@@ -1288,7 +1270,7 @@ class VacancyController extends Controller
         if (!in_array($vacancy->employee_type, ['Casual/Agency', 'Trainee / Intern'], true)) {
             return response()->json(['success' => false, 'message' => 'Not a Casual/Intern vacancy.'], 422);
         }
-        if (!$this->isVacancyApproved($vacancy)) {
+        if (!Common::approvedVacancyPlacement($this->resort->resort_id, $vacancy->id)) {
             return response()->json(['success' => false, 'message' => 'This vacancy has not completed its approval chain yet.'], 422);
         }
 
@@ -1360,8 +1342,15 @@ class VacancyController extends Controller
         if (!in_array($vacancy->employee_type, ['Casual/Agency', 'Trainee / Intern'], true)) {
             return response()->json(['success' => false, 'message' => 'Not a Casual/Intern vacancy.'], 422);
         }
-        if (!$this->isVacancyApproved($vacancy)) {
+        // Verify-3 M3: the same approved-chain rule as every other hire path (all stages, any parent of this
+        // vacancy), department/position from the vacancy's position in this resort, and an HR position only by the
+        // HR head / master admin.
+        $placement = Common::approvedVacancyPlacement($this->resort->resort_id, $vacancy->id);
+        if (!$placement) {
             return response()->json(['success' => false, 'message' => 'This vacancy has not completed its approval chain yet.'], 422);
+        }
+        if (!Common::canAssignToPosition($placement['position'])) {
+            return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can hire into an HR position.'], 403);
         }
 
         $isIntern = $vacancy->employee_type === 'Trainee / Intern';
@@ -1411,9 +1400,9 @@ class VacancyController extends Controller
                 'resort_id' => $this->resort->resort_id,
                 'Emp_id' => Common::nextEmployeeId($this->resort->resort_id),
                 'Admin_Parent_id' => $resortAdmin->id,
-                'Dept_id' => $vacancy->department,
-                'Position_id' => $vacancy->position,
-                'division_id' => $vacancy->division ?: 0,
+                'Dept_id' => $placement['dept_id'],
+                'Position_id' => $placement['position']->id,
+                'division_id' => DB::table('resort_departments')->where('id', $placement['dept_id'])->value('division_id') ?: ($vacancy->division ?: 0),
                 'Section_id' => $vacancy->section ?: null,
                 'reporting_to' => $validated['reporting_to'],
                 // WP1 (D1) — forced 0 regardless of what's stored on the
@@ -1463,10 +1452,8 @@ class VacancyController extends Controller
         // Finance/HR approver needs to see and act on here).
         $rank = (int) $rank;
         if (!in_array($rank, [3, 7, 8], true)) {
-            $userDeptName = ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-            $userPositionTitle = $employee->position->position_title ?? '';
-            if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                || stripos($userPositionTitle, 'Finance') !== false) {
+            // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+            if (Common::isFinanceDepartment($employee->Dept_id ?? null)) {
                 $rank = 7;
             } elseif (Common::isHRDepartment($employee->Dept_id)) {
                 $rank = 3;
@@ -1622,10 +1609,8 @@ class VacancyController extends Controller
         // Same effectiveRank promotion as the dashboard's to-do widget this page is "View all" of — an HR or
         // Finance HOD/EXCOM (raw rank 1/2) approves as 3/7, so their approved vacancies are filed under that rank.
         if (!in_array($rank, [3, 7, 8], true)) {
-            $userDeptName = ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-            $userPositionTitle = $employee->position->position_title ?? '';
-            if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                || stripos($userPositionTitle, 'Finance') !== false) {
+            // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+            if (Common::isFinanceDepartment($employee->Dept_id ?? null)) {
                 $rank = 7;
             } elseif (Common::isHRDepartment($employee->Dept_id)) {
                 $rank = 3;

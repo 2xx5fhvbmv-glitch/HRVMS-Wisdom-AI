@@ -2754,7 +2754,16 @@ class Common
                                                 elseif($rank == 7)
                                                 {
                                                     $query->where('t3.Approved_By', 7)
-                                                    ->where('t3.status', $status);
+                                                    ->where('t3.status', $status)
+                                                    // Same rule as the approve endpoint: an earlier
+                                                    // stage (HR) still open means Finance can't act yet.
+                                                    ->whereNotExists(function ($q) {
+                                                        $q->select(DB::raw(1))
+                                                          ->from('t_anotification_children as lower')
+                                                          ->whereColumn('lower.Parent_ta_id', 't3.Parent_ta_id')
+                                                          ->where('lower.Approved_By', '<', 7)
+                                                          ->whereNotIn('lower.status', ['Approved', 'ForwardedToNext']);
+                                                    });
                                                 }
 												else
                                                 {
@@ -2895,12 +2904,19 @@ class Common
         if (!$vacancy) {
             return null;
         }
+        // Verify-3 M3: and every earlier stage of that same request (lower rank code: 3 HR -> 7 Finance -> 8 GM)
+        // is Approved/ForwardedToNext — a final row alone (e.g. Finance still on Hold) is not a finished chain.
+        $final = self::TaFinalApproval($resortId);
         $approved = DB::table('t_anotification_parents as tap')
             ->join('t_anotification_children as tac', 'tac.Parent_ta_id', '=', 'tap.id')
             ->where('tap.V_id', $vacancy->id)
             ->where('tap.Resort_id', $resortId)
-            ->where('tac.Approved_By', self::TaFinalApproval($resortId))
+            ->where('tac.Approved_By', $final)
             ->where('tac.status', 'ForwardedToNext')
+            ->whereNotExists(fn ($q) => $q->from('t_anotification_children as prev')
+                ->whereColumn('prev.Parent_ta_id', 'tap.id')
+                ->where('prev.Approved_By', '<', $final)
+                ->whereNotIn('prev.status', ['Approved', 'ForwardedToNext']))
             ->exists();
         $position = $approved ? ResortPosition::where('id', $vacancy->position)->where('resort_id', $resortId)->first() : null;
         if (!$position || !$position->dept_id) {
@@ -5711,16 +5727,7 @@ class Common
      */
     public static function getResortHrEmployeeIds($resortId)
     {
-        $hrDeptIds = \App\Models\ResortDepartment::where('resort_id', $resortId)
-            ->get(['id', 'name', 'short_name', 'code'])
-            ->filter(function ($d) {
-                $hrAliases = ['hr', 'human resources', 'human resource'];
-                return in_array(strtolower(trim($d->name ?? '')), $hrAliases, true)
-                    || in_array(strtolower(trim($d->short_name ?? '')), $hrAliases, true)
-                    || in_array(strtolower(trim($d->code ?? '')), $hrAliases, true);
-            })
-            ->pluck('id')
-            ->all();
+        $hrDeptIds = self::hrDepartmentIds($resortId);
 
         return \App\Models\Employee::where('resort_id', $resortId)
             ->where(function ($q) use ($hrDeptIds) {
@@ -5928,14 +5935,31 @@ class Common
         $dept = \App\Models\ResortDepartment::find($deptId);
         if (!$dept) return false;
 
-        $name = strtolower(trim($dept->name ?? ''));
-        $short = strtolower(trim($dept->short_name ?? ''));
-        $code  = strtolower(trim($dept->code ?? ''));
+        return self::isLDName($dept->name, $dept->short_name, $dept->code);
+    }
 
+    /** Verify-3 M5: L&D aliases (exact, after foldDeptName) — anyone in that department is an L&D manager. */
+    public static function isLDName(...$values): bool
+    {
         $aliases = ['l&d', 'l & d', 'l and d', 'learning and development', 'learning & development', 'training and development'];
-        return in_array($name, $aliases, true)
-            || in_array($short, $aliases, true)
-            || in_array($code, $aliases, true);
+        foreach ($values as $v) {
+            if (in_array(self::foldDeptName($v), $aliases, true)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Verify-3 M5: position titles that carry rights by title alone — full-access (L&D/HR leadership, GM), the
+     * Finance approver titles of the People approval pools, and the SOS Security Manager — plus any title
+     * containing "general manager" (Performance cycle GM routing). Case/accent-insensitive.
+     */
+    public static function isPrivilegedPositionTitle($title): bool
+    {
+        $t = self::foldDeptName($title);
+        if ($t === '') return false;
+        $titles = array_map([self::class, 'foldDeptName'],
+            array_merge(self::fullAccessPositionTitles(), ['Director of Finance', 'Finance Manager', 'Security Manager', 'SM']));
+        return in_array($t, $titles, true) || str_contains($t, 'general manager');
     }
 
     /** L&D Manager: an L&D leadership title, or anyone in the L&D department (the rule learning requests are approved under). */
@@ -6023,11 +6047,71 @@ class Common
     public static function containsHrWords(...$values): bool
     {
         foreach ($values as $v) {
-            if (preg_match('/(?<![a-z])h\.?r\.?(?![a-z])|human\s*resource/i', (string) $v)) {
+            if (preg_match('/(?<![a-z])h\.?r\.?(?![a-z])|human\s*resource/u', self::foldDeptName($v))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /**
+     * Verify-3 M5: a department name as the name checks compare it — accents folded ("Résources" -> "resources",
+     * as MySQL's utf8mb4_unicode_ci collation already does), invisible/zero-width characters removed, any run of
+     * whitespace (incl. no-break spaces) made one space, lower-cased and trimmed.
+     */
+    public static function foldDeptName($value): string
+    {
+        $v = (string) $value;
+        if (class_exists(\Normalizer::class)) {
+            $v = \Normalizer::normalize($v, \Normalizer::FORM_KD) ?: $v;
+        }
+        // combining marks, format chars (zero-width space/joiners, BOM, bidi marks), non-whitespace controls
+        $v = preg_replace('/[\p{Mn}\p{Me}\p{Cf}]|[^\P{Cc}\s]/u', '', $v) ?? $v;
+        $v = preg_replace('/[\s\p{Z}]+/u', ' ', $v) ?? $v;
+        return mb_strtolower(trim($v));
+    }
+
+    /** HR department aliases (exact, after foldDeptName): used by isHRDepartment, FindResortHR and the department hook. */
+    public const HR_DEPT_ALIASES = ['hr', 'human resources', 'human resource'];
+
+    public static function isHrAliasName(...$values): bool
+    {
+        foreach ($values as $v) {
+            if (in_array(self::foldDeptName($v), self::HR_DEPT_ALIASES, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Verify-3 M5: Executive Office (code EO_1, or a name/short name containing "executive office") — its senior
+     * staff get resort-wide T&A / survey scope, so the ResortDepartment hook protects these names like HR's.
+     */
+    public static function isExecutiveOfficeName(...$values): bool
+    {
+        foreach ($values as $v) {
+            $val = self::foldDeptName($v);
+            if ($val === 'eo_1' || str_contains($val, 'executive office')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static function isExecutiveOfficeDepartment($deptId, $resortId = null): bool
+    {
+        $dept = self::resortScopedDepartment($deptId, $resortId);
+        return $dept ? self::isExecutiveOfficeName($dept->name, $dept->short_name, $dept->code) : false;
+    }
+
+    /** Verify-3 M5: ids of the resort's HR departments (same alias rule as isHRDepartment), lowest id first. */
+    public static function hrDepartmentIds($resortId): array
+    {
+        return \App\Models\ResortDepartment::where('resort_id', $resortId)->orderBy('id')
+            ->get(['id', 'name', 'short_name', 'code'])
+            ->filter(fn ($d) => self::isHrAliasName($d->name, $d->short_name, $d->code))
+            ->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
     }
 
     /**
@@ -6039,14 +6123,7 @@ class Common
         $dept = self::resortScopedDepartment($deptId, $resortId);
         if (!$dept) return false;
 
-        $name = strtolower(trim($dept->name ?? ''));
-        $short = strtolower(trim($dept->short_name ?? ''));
-        $code  = strtolower(trim($dept->code ?? ''));
-
-        $hrAliases = ['hr', 'human resources', 'human resource'];
-        return in_array($name, $hrAliases, true)
-            || in_array($short, $hrAliases, true)
-            || in_array($code, $hrAliases, true);
+        return self::isHrAliasName($dept->name, $dept->short_name, $dept->code);
     }
 
     /**
@@ -6134,7 +6211,7 @@ class Common
     public static function isFinanceName(...$values): bool
     {
         foreach ($values as $v) {
-            $val = strtolower(trim((string) $v));
+            $val = self::foldDeptName($v);
             if ($val === '') continue;
             if (in_array($val, ['finance', 'accounting', 'accounts', 'account', 'acc', 'fin'], true)) return true;
             foreach (['finance', 'accounting', 'accounts'] as $needle) {
@@ -6157,21 +6234,17 @@ class Common
         $dept = \App\Models\ResortDepartment::find($deptId);
         if (!$dept) return false;
 
-        $name  = strtolower(trim($dept->name ?? ''));
-        $short = strtolower(trim($dept->short_name ?? ''));
-        $code  = strtolower(trim($dept->code ?? ''));
+        return self::isSecurityName($dept->name, $dept->short_name, $dept->code);
+    }
 
-        $aliases = ['security', 'sec'];
-        $matches = function ($val) use ($aliases) {
-            if ($val === '') return false;
-            if (in_array($val, $aliases, true)) return true;
-            // Loose contains check on the full word only — "sec" is left
-            // out of this check on purpose so departments like "Secretary"
-            // don't false-positive.
-            if (strpos($val, 'security') !== false) return true;
-            return false;
-        };
-        return $matches($name) || $matches($short) || $matches($code);
+    /** Security aliases: exactly 'security' / 'sec', or containing 'security' ("sec" alone not, so "Secretary" is not). */
+    public static function isSecurityName(...$values): bool
+    {
+        foreach ($values as $v) {
+            $val = self::foldDeptName($v);
+            if ($val !== '' && (in_array($val, ['security', 'sec'], true) || str_contains($val, 'security'))) return true;
+        }
+        return false;
     }
 
     /**
@@ -6195,7 +6268,7 @@ class Common
     public static function isEngineeringName(...$values): bool
     {
         foreach ($values as $v) {
-            $val = strtolower(trim((string) $v));
+            $val = self::foldDeptName($v);
             if ($val !== '' && (in_array($val, ['engineering', 'eng', 'em'], true) || str_contains($val, 'engineering'))) {
                 return true;
             }
@@ -9723,7 +9796,10 @@ class Common
             ? $notification->getRawOriginal('created_by')
             : ($notification->getAttributes()['created_by'] ?? null);
 
-        if (empty($rawCreatedBy)) {
+        // Same allow-list as the mobile `actor`: a grievance/disciplinary/survey/... row's creator can be
+        // the confidential or anonymous reporter, so any module not listed shows the Wisdom mark (old rows too).
+        if (empty($rawCreatedBy)
+            || !in_array($notification->module, \App\Http\Controllers\API\InAppNotificationController::ACTOR_MODULES, true)) {
             return '<div class="ntf-av ntf-av-wisdom"><span class="ntf-mk"></span></div>';
         }
 
@@ -9955,11 +10031,17 @@ class Common
     {
         $resort_id = is_object($resort) ? $resort->resort_id : $resort;
 
+        // Verify-3 M5: HR departments by the isHRDepartment alias rule (accent-safe, this resort only), not a
+        // collation-dependent SQL name match; ordered by id so the same person is picked every time (also stored
+        // as a resignation's hr_id).
+        $hrDeptIds = self::hrDepartmentIds($resort_id);
+        if (!$hrDeptIds) {
+            return null;
+        }
         return Employee::where('resort_id', $resort_id)
-            ->whereHas('department', function ($q) {
-                $q->whereIn(DB::raw('LOWER(name)'), ['human resources', 'hr'])
-                ->whereIn('rank',[1,2]);
-            })
+            ->whereIn('Dept_id', $hrDeptIds)
+            ->whereIn('rank', [1, 2])
+            ->orderBy('id')
             ->first();
     }
 
@@ -13540,13 +13622,7 @@ class Common
      */
     public static function resolveHrDirector($resortId): array
     {
-        $hrAliases = ['hr', 'human resources', 'human resource'];
-        $hrDeptIds = \App\Models\ResortDepartment::where('resort_id', $resortId)
-            ->get(['id', 'name', 'short_name', 'code'])
-            ->filter(fn($d) => in_array(strtolower(trim($d->name ?? '')), $hrAliases, true)
-                || in_array(strtolower(trim($d->short_name ?? '')), $hrAliases, true)
-                || in_array(strtolower(trim($d->code ?? '')), $hrAliases, true))
-            ->pluck('id')->all();
+        $hrDeptIds = self::hrDepartmentIds($resortId);
 
         $active = fn($q) => $q->where(fn($qq) => $qq->whereNull('status')->orWhere('status', 'Active')->orWhere('status', 'Probationary'));
         $isDirectorTitle = fn($e) => (bool) preg_match(
@@ -13703,12 +13779,7 @@ class Common
         $isHR = false;
 
         if ($department) {
-            // Normalize department name (remove case & spaces)
-            $deptName = strtolower(trim($department->name));
-
-            if (in_array($deptName, ['human resources', 'hr'])) {
-                $isHR = true;
-            }
+            $isHR = self::isHrAliasName($department->name, $department->short_name, $department->code);
         }
 
         // === Optional: rank logic (if config still used) ===
@@ -13745,18 +13816,20 @@ class Common
             ];
         }
 
-        // ===== Determine Department =====
-        $department = $employee->department->name ?? null;
-        $dept = strtolower(trim($department));
+        // ===== Determine role =====
+        // Verify-3 M5: the shared department rules (accent-safe, this resort, names protected by the department
+        // hook) and, for GM, rank 8 as hasFullDataAccess decides it — never a department name.
+        $deptId = $employee->Dept_id ?? null;
+        $resortId = $employee->resort_id ?? null;
         $position = null;
 
-        if (in_array($dept, ['human resources', 'hr'])) {
+        if (self::isHRDepartment($deptId, $resortId)) {
             $position = 'HR';
         }
-        elseif (in_array($dept, ['accounting','Accounting Manager','accounting manager','finance', 'finance manager'])) {
+        elseif (self::isFinanceDepartment($deptId, $resortId)) {
             $position = 'Finance';
         }
-        elseif (in_array($dept, ['general manager', 'gm'])) {
+        elseif ((int) ($employee->rank ?? 0) === 8) {
             $position = 'GM';
         }
 

@@ -492,8 +492,8 @@ class LeaveController extends Controller
             $hodDeptId = $loggedInEmployee->Dept_id ?? null;
 
             // HR department, EXCOM and GM can view all departments; others see only their own department
-            $hrDeptId = ResortDepartment::where('resort_id', $resort_id)->where('name', 'Human Resources')->value('id');
-            $isFromHRDepartment = $hrDeptId && $hodDeptId && (int) $hodDeptId === (int) $hrDeptId;
+            $hrDeptIds = Common::hrDepartmentIds($resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+            $isFromHRDepartment = $hodDeptId && in_array((int) $hodDeptId, $hrDeptIds, true);
             $isEXCOM = ($available_rank === 'EXCOM');
             $canViewWholeResort = $isFromHRDepartment || $isEXCOM || $isGM;
             $isHRDeptHOD = $isHOD && $isFromHRDepartment;
@@ -746,8 +746,8 @@ class LeaveController extends Controller
             // HR department, EXCOM and GM see all departments; others see only their own
             $employeeRankPosition = Common::getEmployeeRankPosition($loggedInEmployee);
             $isGM = ($employeeRankPosition['position'] ?? '') === 'GM' || ($employeeRankPosition['rank'] ?? '') === 'GM';
-            $hrDeptId = ResortDepartment::where('resort_id', $resort_id)->where('name', 'Human Resources')->value('id');
-            $isFromHRDepartment = $hrDeptId && $hodDeptId && (int) $hodDeptId === (int) $hrDeptId;
+            $hrDeptIds = Common::hrDepartmentIds($resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+            $isFromHRDepartment = $hodDeptId && in_array((int) $hodDeptId, $hrDeptIds, true);
             $canViewWholeResort = $isFromHRDepartment || ($available_rank === 'EXCOM') || $isGM;
 
             $loggedInEmployeeId = $loggedInEmployee->id ?? null;
@@ -2094,14 +2094,13 @@ class LeaveController extends Controller
 
                 if ($rank === '8') {
                     // GM leave: HR Department's EXCOM approves (1 person)
-                    $hrDeptId = \App\Models\ResortDepartment::where('resort_id', $this->resort->resort_id)
-                        ->where('name', 'Human Resources')->value('id');
+                    $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
                     $gmApproverFound = false;
-                    if ($hrDeptId) {
+                    if ($hrDeptIds) {
                         // Try HR dept EXCOM first
                         $hrExcom = Employee::select('id', 'rank', 'reporting_to')
                             ->where('resort_id', $this->resort->resort_id)
-                            ->where('Dept_id', $hrDeptId)
+                            ->whereIn('Dept_id', $hrDeptIds)
                             ->where('rank', 1) // EXCOM
                             ->where('id', '!=', $emp_id)
                             ->first();
@@ -2112,10 +2111,10 @@ class LeaveController extends Controller
                         }
                     }
                     // Fallback: if no HR EXCOM, try HOD of the HR department
-                    if (!$gmApproverFound && $hrDeptId) {
+                    if (!$gmApproverFound && $hrDeptIds) {
                         $hrHod = Employee::select('id', 'rank', 'reporting_to')
                             ->where('resort_id', $this->resort->resort_id)
-                            ->where('Dept_id', $hrDeptId)
+                            ->whereIn('Dept_id', $hrDeptIds)
                             ->where('rank', 2) // HOD
                             ->where('id', '!=', $emp_id)
                             ->first();
@@ -2414,8 +2413,8 @@ class LeaveController extends Controller
         $employeeRankPosition = Common::getEmployeeRankPosition($this->resort->getEmployee);
         $isGM = ($employeeRankPosition['position'] ?? '') === 'GM' || ($employeeRankPosition['rank'] ?? '') === 'GM';
         $userDeptId = $this->resort->getEmployee->Dept_id ?? null;
-        $hrDeptId = ResortDepartment::where('resort_id', $resort_id)->where('name', 'Human Resources')->value('id');
-        $isFromHRDepartment = $hrDeptId && $userDeptId && (int) $userDeptId === (int) $hrDeptId;
+        $hrDeptIds = Common::hrDepartmentIds($resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+        $isFromHRDepartment = $userDeptId && in_array((int) $userDeptId, $hrDeptIds, true);
         $canViewWholeResort = $isFromHRDepartment;
 
         $isMGR = ($available_rank === "MGR");
@@ -2486,8 +2485,8 @@ class LeaveController extends Controller
         $employeeRankPosition = Common::getEmployeeRankPosition($this->resort->getEmployee);
         $isGM = ($employeeRankPosition['position'] ?? '') === 'GM' || ($employeeRankPosition['rank'] ?? '') === 'GM';
         $userDeptId = $this->resort->getEmployee->Dept_id ?? null;
-        $hrDeptId = ResortDepartment::where('resort_id', $resort_id)->where('name', 'Human Resources')->value('id');
-        $isFromHRDepartment = $hrDeptId && $userDeptId && (int) $userDeptId === (int) $hrDeptId;
+        $hrDeptIds = Common::hrDepartmentIds($resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+        $isFromHRDepartment = $userDeptId && in_array((int) $userDeptId, $hrDeptIds, true);
         $canViewWholeResort = $isFromHRDepartment;
 
         $isMGR = ($available_rank === "MGR");

@@ -30,8 +30,23 @@ class ImportsResolveTest extends TestCase
 
     public function test_every_class_import_in_app_exists()
     {
+        $this->assertSame([], array_values(array_diff($this->missingImports(app_path()), self::KNOWN_DEAD)));
+    }
+
+    /** Verify-3 L15: a migration importing the removed QR package was fatal on a fresh migrate; routes load on every request. */
+    public function test_every_class_import_in_migrations_seeders_and_routes_exists()
+    {
+        $this->assertSame([], array_merge(
+            $this->missingImports(database_path('migrations')),
+            $this->missingImports(database_path('seeders')),
+            $this->missingImports(base_path('routes')),
+        ));
+    }
+
+    private function missingImports(string $dir): array
+    {
         $missing = [];
-        foreach (File::allFiles(app_path()) as $file) {
+        foreach (File::allFiles($dir) as $file) {
             if ($file->getExtension() !== 'php') {
                 continue;
             }
@@ -49,6 +64,6 @@ class ImportsResolveTest extends TestCase
                 }
             }
         }
-        $this->assertSame([], array_values(array_diff($missing, self::KNOWN_DEAD)));
+        return $missing;
     }
 }

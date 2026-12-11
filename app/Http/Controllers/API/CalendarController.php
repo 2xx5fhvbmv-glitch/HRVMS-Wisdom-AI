@@ -195,10 +195,8 @@ class CalendarController extends Controller
         // list) and filters to the current user, which is right for a
         // regular employee but wrong for HR, who needs resort-wide
         // visibility regardless of attendance.
-        $deptName                                              =   $employee->Dept_id
-                                                                        ? strtolower(trim(ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? ''))
-                                                                        : '';
-        $isHR                                                  =   in_array($deptName, ['human resources', 'hr']);
+        // Verify-3 M5: the shared HR alias rule, this resort's departments only.
+        $isHR                                                  =   Common::isHRDepartment($employee->Dept_id, $user->resort_id);
 
         try{
             $data                                               =   $validator->validated();
@@ -1523,10 +1521,9 @@ class CalendarController extends Controller
         // invited attendee. Was attendee-only here, so an HR user (or the
         // creator, if they didn't self-invite) who could already see the
         // event in their list got a 403 the moment they tapped it.
-        $deptName  = $this->reporting_to
-            ? strtolower(trim(\App\Models\ResortDepartment::where('id', Employee::where('id', $this->reporting_to)->value('Dept_id'))->value('name') ?? ''))
-            : '';
-        $isHR      = in_array($deptName, ['human resources', 'hr']);
+        // Verify-3 M5: the shared HR alias rule, this resort's departments only.
+        $isHR      = $this->reporting_to
+            && Common::isHRDepartment(Employee::where('id', $this->reporting_to)->value('Dept_id'), $this->resort_id);
         $isCreator = (int) $event->created_by === (int) $this->reporting_to;
         $isInvited = ChildEvents::where('event_id', $event->id)->where('employee_id', $this->reporting_to)->exists();
 

@@ -45,8 +45,12 @@ class ConfigController extends Controller
         // actions only; every config action stays HR/GM.
         $approvalActions = ['TaHoldVcanciesNotification', 'TaRejectionVcanciesNotification', 'TaApprovedVcanciesNotification'];
         $isApprovalAction = in_array(optional(request()->route())->getActionMethod(), $approvalActions, true);
+        // Verify-3 L13: PositionSections is a resort-scoped section/position lookup shared by Leave, People, Performance,
+        // T&A and Accommodation screens (no people, no pay), so it is open to every portal user like the map says.
+        $isSharedLookup = optional(request()->route())->getActionMethod() === 'PositionSections';
         abort_unless(
-            Common::hasFullDataAccess(optional($this->resort)->GetEmployee)
+            $isSharedLookup
+            || Common::hasFullDataAccess(optional($this->resort)->GetEmployee)
                 || ($isApprovalAction && self::isFinanceApprover(optional($this->resort)->GetEmployee)),
             403, 'Unauthorized action.'
         );
@@ -60,6 +64,32 @@ class ConfigController extends Controller
     {
         return $emp && ((int) $emp->rank === 7
             || (in_array((int) $emp->rank, [1, 2], true) && Common::isFinanceDepartment($emp->Dept_id ?? null)));
+    }
+
+    /**
+     * Verify-3 M5: the caller's stage in the vacancy chain (3 HR, 7 Finance, 8 GM) — their rank when it is one of
+     * those, else 7 for a Finance department, 3 for an HR department (department rules only, never the position
+     * title or a name substring). 0 = no stage (also a portal user with no employee row).
+     */
+    private function effectiveRank(): int
+    {
+        $emp = $this->resort->GetEmployee ?? null;
+        $rank = (int) ($emp->rank ?? 0);
+        if (in_array($rank, [3, 7, 8], true)) return $rank;
+        if (Common::isFinanceDepartment($emp->Dept_id ?? null)) return 7;
+        if (Common::isHRDepartment($emp->Dept_id ?? null)) return 3;
+        return $rank;
+    }
+
+    /** Verify-3 M3: the caller's own Active stage row of the request $childId belongs to (this resort only). */
+    private function ownActiveStageRow($childId, int $effectiveRank): ?TAnotificationChild
+    {
+        $parentId = TAnotificationChild::where('id', $childId)
+            ->whereIn('Parent_ta_id', TAnotificationParent::where('Resort_id', $this->resort->resort_id)->select('id'))
+            ->value('Parent_ta_id');
+        return $parentId
+            ? TAnotificationChild::where('Parent_ta_id', $parentId)->where('Approved_By', $effectiveRank)->where('status', 'Active')->first()
+            : null;
     }
 
     /**
@@ -457,29 +487,18 @@ class ConfigController extends Controller
             // can't hold another resort's hiring-request notification.
             // Fetched as a model (not a mass ->update()) so Parent_ta_id is
             // available below for the notification's requester/vacancy lookup.
-            $taupdaetChild = TAnotificationChild::where("id",$request->ta_id)
-                                            ->whereIn('Parent_ta_id', TAnotificationParent::where('Resort_id', $this->resort->resort_id)->select('id'))
-                                            ->first();
-            if ($taupdaetChild) {
-                $taupdaetChild->update([
-                    "status"=>"Hold",
-                    "holding_date" => $request->HoldDate,
-                ]);
+            // Verify-3 M3: the posted row only identifies the request; the caller holds their OWN stage row, and
+            // only while it is Active (never a row already forwarded, nor another stage's row).
+            $effectiveRank = $this->effectiveRank();
+            $taupdaetChild = $this->ownActiveStageRow($request->ta_id, $effectiveRank);
+            if (!$taupdaetChild) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This hiring request is not waiting for your approval.'], 422);
             }
-            $rank = $this->resort->GetEmployee->rank;
-
-            // Detect effective rank: Finance-related → rank 7, HR-related → rank 3
-            $effectiveRank = $rank;
-            if (!in_array($rank, [3, 7, 8])) {
-                $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
-                    $effectiveRank = 7;
-                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
-                    $effectiveRank = 3;
-                }
-            }
+            $taupdaetChild->update([
+                "status"=>"Hold",
+                "holding_date" => $request->HoldDate,
+            ]);
 
             $getNotifications['FreshVacancies'] = Common::GetTheFreshVacancies($this->resort->resort_id,"Active", $effectiveRank);
             $view = view('resorts.renderfiles.FreshVacancies', compact( 'getNotifications'))->render();
@@ -559,28 +578,14 @@ class ConfigController extends Controller
             // t_anotification_children has no Resort_id column of its own —
             // scope via the owning t_anotification_parents row so a client
             // can't reject another resort's hiring-request notification.
-            $taupdaet = TAnotificationChild::where('id', $request->Rejectio_ta_id)
-                ->whereIn('Parent_ta_id', TAnotificationParent::where('Resort_id', $this->resort->resort_id)->select('id'))
-                ->first();
+            // Verify-3 M3: as hold — only the caller's own Active stage row of this request.
+            $effectiveRank = $this->effectiveRank();
+            $taupdaet = $this->ownActiveStageRow($request->Rejectio_ta_id, $effectiveRank);
             if (!$taupdaet) {
                 DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Notification record not found.'], 404);
+                return response()->json(['success' => false, 'message' => 'This hiring request is not waiting for your approval.'], 422);
             }
             $taupdaet->update(['status'=>"Rejected","reason"=>$request->New_Vacancy_Rejected]);
-            $rank = $this->resort->GetEmployee->rank;
-
-            // Detect effective rank: Finance-related → rank 7, HR-related → rank 3
-            $effectiveRank = $rank;
-            if (!in_array($rank, [3, 7, 8])) {
-                $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
-                    $effectiveRank = 7;
-                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
-                    $effectiveRank = 3;
-                }
-            }
             $getNotifications['FreshVacancies'] = Common::GetTheFreshVacancies($this->resort->resort_id,"Active", $effectiveRank);
             $view = view('resorts.renderfiles.FreshVacancies', compact( 'getNotifications'))->render();
 
@@ -647,21 +652,8 @@ class ConfigController extends Controller
         DB::beginTransaction();
         try
         {
-            $rank = (int) $this->resort->GetEmployee->rank;
             $config = config('settings.Position_Rank');
-
-            // Detect effective rank: Finance-related → rank 7, HR-related → rank 3
-            $effectiveRank = $rank;
-            if (!in_array($rank, [3, 7, 8])) {
-                $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id) || stripos($userDeptName ?? '', 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
-                    $effectiveRank = 7;
-                } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
-                    $effectiveRank = 3;
-                }
-            }
+            $effectiveRank = $this->effectiveRank();
 
             // Scope the parent notification by resort so request->ta_id can't
             // point at another resort's row; Child_ta_id likewise has no
@@ -683,6 +675,16 @@ class ConfigController extends Controller
             if(!$childstatus || !$taupdaet) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'msg' => 'No matching approval record found.', 'message' => 'No matching approval record found.'], 422);
+            }
+            // Verify-3 M3: the own stage must still be open (Active — not Hold/Rejected/already forwarded) and every
+            // earlier stage (lower rank code: 3 HR -> 7 Finance -> 8 GM) already Approved/ForwardedToNext.
+            $earlierOpen = TAnotificationChild::where('Parent_ta_id', $parentNotification->id)
+                ->where('Approved_By', '<', $effectiveRank)
+                ->whereNotIn('status', ['Approved', 'ForwardedToNext'])
+                ->exists();
+            if ($taupdaet->status !== 'Active' || $earlierOpen) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'msg' => 'This hiring request is not waiting for your approval.', 'message' => 'This hiring request is not waiting for your approval.'], 422);
             }
 
             $creatorAdminId = Vacancies::where('id', $parentNotification->V_id)->where('Resort_id', $this->resort->resort_id)->first()?->getRawOriginal('created_by');

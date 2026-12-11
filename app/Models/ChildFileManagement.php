@@ -46,16 +46,9 @@ class ChildFileManagement extends Model
             }
             
             if (!$model->exists) {
-                if (!empty($_SERVER['HTTP_CLIENT_IP'])) {
-                  $ip=  $_SERVER['HTTP_CLIENT_IP'];
-                } elseif (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-                    $ip=  explode(',', $_SERVER['HTTP_X_FORWARDED_FOR'])[0]; // Get first IP in case of multiple proxies
-                } else {
-                    $ip=  $_SERVER['REMOTE_ADDR'] ?? '';   // console/queue uploads have no client address
-                }
-
-            
-                $model->File_Upload_IP = $ip;
+                // Verify-3 L15: the audit IP comes from Laravel (X-Forwarded-For only via TrustProxies), never from a
+                // client-settable header directly.
+                $model->File_Upload_IP = (string) request()->ip();
             }
         });
     }

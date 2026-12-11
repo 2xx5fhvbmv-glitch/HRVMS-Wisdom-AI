@@ -25,12 +25,8 @@ class ResortHelper
         $isHR = false;
     
         if ($department) {
-            // Normalize department name (remove case & spaces)
-            $deptName = strtolower(trim($department->name));
-    
-            if (in_array($deptName, ['human resources', 'hr'])) {
-                $isHR = true;
-            }
+            // Verify-3 M5: the shared HR alias rule (accent-safe, this resort only).
+            $isHR = Common::isHRDepartment($department->id, $employee->resort_id);
         }
     
         // === Position title cleanup ===

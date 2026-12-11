@@ -260,7 +260,6 @@ return [
     'deductions.update' => ['payroll.configration', 'edit'], // controller
     'departments.get' => ['offline-interview.index', 'view'], // controller
     'earnings.submit' => ['payroll.configration', 'create'], // controller
-    'employee.get.details' => ['final.settlement.list', 'view'], // controller
     'employee.probation.export' => ['people.probation', 'view'], // controller
     'employee.store.bankDetails' => ['people.hr.dashboard', 'create'], // url-prefix
     'employee.store.eduDetails' => ['people.hr.dashboard', 'create'], // url-prefix
@@ -318,7 +317,6 @@ return [
     'get.learning.sessions' => ['learning.calendar.index', 'view'], // controller
     'get.mandatory.positions' => ['learning.configration', 'view'], // controller
     'get.payroll.draft' => ['payroll.run', 'view'], // controller
-    'getCurrencyRates' => ['resort.sitesettings', 'view'], // controller
     'getEmployeesOnLeave' => ['leave.apply', 'view'], // controller
     'getUpcomingLeaves' => ['leave.apply', 'view'], // controller
     'hod.getYearBasePositions' => ['resort.workforceplan.dashboard', 'view'], // controller
@@ -630,11 +628,6 @@ return [
     'people.exit-clearance.viewDetails' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-interview.staticstics' => ['people.hr.dashboard', 'view'], // controller
     'people.getBenefitGridByLevel' => ['people.hr.dashboard', 'view'], // url-prefix
-    'people.getBenefitGridByPosition' => ['people.hr.dashboard', 'view'], // url-prefix
-    'people.getDepartmentsByDivision' => ['people.hr.dashboard', 'view'], // url-prefix
-    'people.getPositionBySection' => ['people.hr.dashboard', 'view'], // url-prefix
-    'people.getReportingPerson' => ['people.hr.dashboard', 'view'], // url-prefix
-    'people.getSectionByDepartment' => ['people.hr.dashboard', 'view'], // url-prefix
     'people.increment-types.destroy' => ['people.hr.dashboard', 'delete'], // url-prefix
     'people.increment-types.index' => ['people.hr.dashboard', 'view'], // url-prefix
     'people.increment-types.list' => ['people.hr.dashboard', 'view'], // url-prefix
@@ -1039,7 +1032,6 @@ return [
     'resort.ta.GetReviewReminders' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.HiringNotification' => ['resort.ta.configration', 'edit'], // controller
     'resort.ta.InterviewRequest' => ['resort.ta.TalentPool', 'edit'], // controller
-    'resort.ta.PositionSections' => ['resort.ta.configration', 'edit'], // controller
     'resort.ta.Questions.edit' => ['resort.ta.Questionnaire', 'view'], // controller
     'resort.ta.Questions.show' => ['resort.ta.Questionnaire', 'view'], // controller
     'resort.ta.RejectedApplicants' => ['resort.ta.TalentPool', 'view'], // controller
@@ -1055,7 +1047,6 @@ return [
     'resort.ta.UpcomingApplicants' => ['resort.ta.shortlistedapplicants', 'view'], // controller
     'resort.ta.ViewVacancies' => ['resort.ta.shortlistedapplicants', 'view'], // controller
     'resort.ta.WaiInsights' => ['resort.ta.TalentPool', 'view'], // controller
-    'resort.ta.add.Agent' => ['resort.ta.configration', 'create'], // controller
     'resort.ta.add.Questionnaire' => ['resort.ta.Questionnaire', 'view'], // controller
     'resort.ta.add.provider' => ['resort.ta.configration', 'create'], // controller
     'resort.ta.add.source' => ['resort.ta.configration', 'create'], // controller
@@ -1065,7 +1056,6 @@ return [
     'resort.ta.contractTemplates.list' => ['resort.ta.configration', 'view'], // shared-name-prefix
     'resort.ta.delete.provider' => ['resort.ta.configration', 'delete'], // controller
     'resort.ta.delete.source' => ['resort.ta.configration', 'delete'], // controller
-    'resort.ta.destroyAgentList' => ['resort.ta.configration', 'delete'], // controller
     'resort.ta.destroyQuestions' => ['resort.ta.Questionnaire', 'delete'], // controller
     'resort.ta.documentTemplate.destroy' => ['resort.ta.configration', 'delete'], // shared-name-prefix
     'resort.ta.documentTemplate.download' => ['resort.ta.configration', 'view'], // shared-name-prefix
@@ -1076,9 +1066,7 @@ return [
     'resort.ta.getApplicant' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.getApplicantWiseGridWise' => ['resort.ta.TalentPool', 'view'], // controller
     'resort.ta.getApplicantWiseNotes' => ['resort.ta.TalentPool', 'view'], // controller
-    'resort.ta.getResortAgentTicketList' => ['resort.ta.configration', 'view'], // controller
     'resort.ta.getResortWiseQuestion' => ['resort.ta.Questionnaire', 'view'], // controller
-    'resort.ta.inlineUpdateAgent' => ['resort.ta.configration', 'edit'], // controller
     'resort.ta.jobadvertisment.destroy' => ['resort.ta.configration', 'delete'], // shared-name-prefix
     'resort.ta.jobadvertisment.download' => ['resort.ta.configration', 'view'], // shared-name-prefix
     'resort.ta.jobadvertisment.getList' => ['resort.ta.configration', 'view'], // shared-name-prefix

@@ -431,12 +431,13 @@ $(document).ready(function(){
                         }
                     },
                     error: function(response) {
-                        var errors = response.responseJSON;
+                        // Not every failure carries JSON field errors (403/500/HTML pages, or just msg/message).
+                        var json = response.responseJSON || {};
                         var errs = '';
-                        $.each(errors.errors, function(key, error) {
+                        $.each(json.errors || {}, function(key, error) {
                             errs += error + '<br>';
                         });
-                        toastr.error(errs, { positionClass: 'toast-bottom-right' });
+                        toastr.error(errs || json.msg || json.message || 'Something went wrong. Please try again.', 'Error', { positionClass: 'toast-bottom-right' });
                     }
                 });
             }
@@ -497,12 +498,13 @@ $(document).ready(function(){
                         }
                     },
                     error: function(response) {
-                        var errors = response.responseJSON;
+                        // Not every failure carries JSON field errors (403/500/HTML pages, or just msg/message).
+                        var json = response.responseJSON || {};
                         var errs = '';
-                        $.each(errors.errors, function(key, error) {
+                        $.each(json.errors || {}, function(key, error) {
                             errs += error + '<br>';
                         });
-                        toastr.error(errs, { positionClass: 'toast-bottom-right' });
+                        toastr.error(errs || json.msg || json.message || 'Something went wrong. Please try again.', 'Error', { positionClass: 'toast-bottom-right' });
                     }
                 });
             }

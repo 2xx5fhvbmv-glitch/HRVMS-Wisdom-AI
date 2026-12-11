@@ -1029,9 +1029,7 @@ class ExitClearanceController extends Controller
             //   2. PLUS every active HR-dept employee at rank 1-3 so the
             //      whole HR team sees it, not just one assigned coordinator.
             $recipientIds = \App\Models\Employee::where('resort_id', $this->resort->resort_id)
-                ->whereHas('department', function ($q) {
-                    $q->whereIn(DB::raw('LOWER(name)'), ['human resources', 'hr']);
-                })
+                ->whereIn('Dept_id', Common::hrDepartmentIds($this->resort->resort_id)) // Verify-3 M5: isHRDepartment alias rule
                 ->whereIn('rank', [1, 2, 3])
                 ->whereNotIn('status', ['Terminated', 'Inactive'])
                 ->pluck('id')

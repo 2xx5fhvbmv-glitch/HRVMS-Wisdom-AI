@@ -904,7 +904,7 @@ $(document).on("click",".RequestForStatement",function() {
             console.log(response);
             if (response.success) {
 
-             $("#supervisor").val(response.data.Superviser.Main_Name);
+             $("#supervisor").val((response.data.Superviser && response.data.Superviser.Main_Name) || ""); // Verify-3 L15: no supervisor = empty, not a TypeError
               $("#employee_main_id").val(response.data.Employee.Emp_id);
               $("#Department").val(response.data.Employee.DepartmentName);
               $("#job_title").val(response.data.Employee.PositionName);

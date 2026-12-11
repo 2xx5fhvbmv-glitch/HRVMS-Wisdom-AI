@@ -66,6 +66,14 @@ class FileManagementController extends Controller
         return $folder;
     }
 
+    /** Verify-3 L3: an employee code (incl. soft-deleted, and the next one to be issued) is reserved for that person's root. */
+    private function isReservedFolderName($resortId, $name): bool
+    {
+        $name = trim((string) $name);
+        return $name !== '' && (Employee::withTrashed()->where('resort_id', $resortId)->where('Emp_id', $name)->exists()
+            || strcasecmp($name, Common::nextEmployeeId($resortId)) === 0);
+    }
+
     private function sharedFolderIds(Employee $emp): array
     {
         return FileShareController::visibleSharedFolderIdsFor($emp);
@@ -368,7 +376,7 @@ class FileManagementController extends Controller
         $resortId = Auth::guard('api')->user()->resort_id;
         $name = $request->Folder_Name;
         // Verify-2 L3: a folder named like an employee code could be mistaken for that employee's personal root.
-        if (Employee::where('resort_id', $resortId)->where('Emp_id', trim($name))->exists()) {
+        if ($this->isReservedFolderName($resortId, $name)) {
             return response()->json(['success' => false, 'message' => 'A folder cannot be named after an employee ID.'], 422);
         }
         $root = $this->ownRootFolder($resortId, $emp);
@@ -530,6 +538,9 @@ class FileManagementController extends Controller
             }
             if (!$this->isOwnSubtree($folder, $root->id)) {
                 return response()->json(['success' => false, 'message' => 'You can only rename your own folders.'], 403);
+            }
+            if ($this->isReservedFolderName($resortId, $request->new_name)) { // Verify-3 L3: same rule as createFolder
+                return response()->json(['success' => false, 'message' => 'A folder cannot be named after an employee ID.'], 422);
             }
             $folder->Folder_Name = $request->new_name;
             $folder->save();

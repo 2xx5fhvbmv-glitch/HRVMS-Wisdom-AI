@@ -233,21 +233,25 @@ class ProfileController extends Controller
 
   public function profilePersonalUpdate(Request $request)
   {
+    // Verify-3 L14: only a changed name is checked, so a legacy stored name (saved before the rule) does not
+    // block an unrelated save such as a new phone number.
+    $nameRule = fn ($field) => trim((string) $request->input($field)) === trim((string) ($this->user->{$field} ?? ''))
+      ? [] : [Common::PERSON_NAME_RULE];
 
     $validator = Validator::make($request->all(), [
       // PE-04 defence in depth: a name never needs <, >, or quote
       // characters — reject them here rather than relying only on every
       // rawColumn that later prints the name escaping it correctly.
-      // Names: letters, spaces, dots, hyphens — so a phone number can't be saved as a name (mobile QA #13).
-      'first_name'                                  => ['required', 'string', 'max:255', Common::PERSON_NAME_RULE],
+      // Names: letters, spaces, dots, hyphens, apostrophes — so a phone number can't be saved as a name (mobile QA #13).
+      'first_name'                                  => array_merge(['required', 'string', 'max:255'], $nameRule('first_name')),
       // middle_name isn't collected by the mobile app's Personal Info
       // screen today — the approval flow (InfoUpdateController) already
       // supports it end-to-end (routes it to ResortAdmin, shows it in the
       // Request Approval diff) if it's ever present in the payload, so
       // accepting it here (once the app starts sending it) needs no
       // further backend change.
-      'middle_name'                                  => ['nullable', 'string', 'max:255', Common::PERSON_NAME_RULE],
-      'last_name'                                   => ['required', 'string', 'max:255', Common::PERSON_NAME_RULE],
+      'middle_name'                                  => array_merge(['nullable', 'string', 'max:255'], $nameRule('middle_name')),
+      'last_name'                                   => array_merge(['required', 'string', 'max:255'], $nameRule('last_name')),
       'personal_phone'                              => ['required', function ($attr, $value, $fail) {
         if (Common::normalizePhone($value) === null) {
           $fail('Enter the phone number with its country code, e.g. +960 7654321.');
@@ -259,9 +263,9 @@ class ProfileController extends Controller
     ], [
       'passport_number.regex' => 'A passport number can only contain letters and digits.',
       'present_address.regex' => 'The address cannot contain < or > characters.',
-      'first_name.regex'  => 'A name can only contain letters, spaces, dots and hyphens.',
-      'middle_name.regex' => 'A name can only contain letters, spaces, dots and hyphens.',
-      'last_name.regex'   => 'A name can only contain letters, spaces, dots and hyphens.',
+      'first_name.regex'  => 'A name can only contain letters, spaces, dots, hyphens and apostrophes.',
+      'middle_name.regex' => 'A name can only contain letters, spaces, dots, hyphens and apostrophes.',
+      'last_name.regex'   => 'A name can only contain letters, spaces, dots, hyphens and apostrophes.',
     ]);
 
     if ($validator->fails()) {

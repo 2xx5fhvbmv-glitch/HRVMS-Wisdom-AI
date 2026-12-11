@@ -198,7 +198,8 @@ class Employee extends Model
             }
             DB::table('employees')->where('id', $emp->id)->update(['device_token' => null]);
             if ($emp->Admin_Parent_id) {
-                GroupChatMember::where('user_id', $emp->Admin_Parent_id)->delete();
+                // Verify-3 L2: also hands an orphaned group to a remaining member and tells open tabs to unsubscribe.
+                \App\Events\ChatMemberRemoved::removeFromAllGroups((int) $emp->Admin_Parent_id, \App\Helpers\Common::isHR($emp));
             }
         } catch (\Throwable $e) {
             \Log::warning("cutOffLeaver failed for emp #{$employeeId}: " . $e->getMessage());

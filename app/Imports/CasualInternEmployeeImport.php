@@ -133,6 +133,10 @@ class CasualInternEmployeeImport implements ToModel, WithHeadingRow
             $this->addError($excelRowNumber, $row, "Position '{$positionName}' does not match an existing {$positionCategory} position in {$departmentName}.");
             return null;
         }
+        if (!Common::canAssignToPosition($position)) { // rank-3 / designated HR position: HR head / master admin only
+            $this->addError($excelRowNumber, $row, 'Only the HR head or the master admin can place someone in an HR position.');
+            return null;
+        }
 
         // Mandatory — this is who marks the imported employee's daily
         // attendance/leave (Phase 5), so a row with no valid reporting_to

@@ -8,13 +8,20 @@ use Illuminate\Support\Facades\DB;
  * database/seeders/PerformanceMenuPagesSeeder.php had been run by hand, and route_permissions entries depend on them.
  * Inserts any row that is missing (same data as the seeder) and gives a newly inserted page the same position
  * permissions as the Performance Dashboard, as the seeder does. Rows that already exist are left alone. Idempotent.
+ * The seeder's step 3 (view on My Reviews / Team Reviews for every position) is 2026_12_11_100000, which also covers a
+ * database where this migration already ran in its first form.
  */
 return new class extends Migration
 {
     public function up(): void
     {
         $now = now();
-        $moduleId = 7; // Performance
+        // Verify-3 L12: by name, not a hard-coded 7 (a fresh install has no row 7 yet; a drifted database may number it
+        // differently). No Performance module = nothing to attach the pages to.
+        $moduleId = DB::table('modules')->whereRaw('LOWER(TRIM(module_name)) = ?', ['performance'])->value('id');
+        if (!$moduleId) {
+            return;
+        }
         $pages = [
             // [internal_route, page_name, place_order, shown in menu]
             ['Performance.Meeting.scheduled', 'Scheduled Meetings', 4, true],

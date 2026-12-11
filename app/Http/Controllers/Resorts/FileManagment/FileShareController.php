@@ -585,7 +585,21 @@ class FileShareController extends Controller
             // (HR dept HOD/EXCOM only) — single source of truth shared with
             // Common::FilePermissions() and FileManageController.
             $isPrivileged = Common::isFileManagementPrivileged($actor);
-            return $isPrivileged || ($actor && $folder->Folder_Name === $actor->Emp_id);
+            if ($isPrivileged) {
+                return true;
+            }
+            if (!$actor) {
+                return false;
+            }
+            // Verify-3 L3: the owner may share anything under their own root — walk UnderON up to it (resort-scoped,
+            // bounded against a cycle in bad data), same rule as FileManageController::canManageFolder().
+            for ($depth = 0; $folder && $depth < 20; $depth++) {
+                if ((int) $folder->UnderON === 0) {
+                    return $folder->Folder_Type === 'categorized' && $folder->Folder_Name === $actor->Emp_id;
+                }
+                $folder = FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $folder->UnderON)->first();
+            }
+            return false;
         }
         return false;
     }

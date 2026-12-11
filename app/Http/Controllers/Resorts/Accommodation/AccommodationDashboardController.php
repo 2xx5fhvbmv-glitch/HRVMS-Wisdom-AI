@@ -833,7 +833,8 @@ class AccommodationDashboardController extends Controller
 
         // --- Card 3: Maintenance hotspots --------------------------------------
         try {
-            $byBuilding = MaintanaceRequest::leftJoin('building_models as b', 'b.id', '=', 'maintanace_requests.building_id')
+            // Verify-3 L10: the building must be the request's own resort's.
+            $byBuilding = MaintanaceRequest::leftJoin('building_models as b', fn ($j) => $j->on('b.id', '=', 'maintanace_requests.building_id')->on('b.resort_id', '=', 'maintanace_requests.resort_id'))
                 ->where('maintanace_requests.resort_id', $resortId)
                 ->groupBy('b.BuildingName')
                 ->select(DB::raw("COALESCE(b.BuildingName,'Unknown') as name"), DB::raw('COUNT(*) as c'))

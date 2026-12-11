@@ -1124,8 +1124,22 @@
             window.Echo.private(myChannel)
                 .listen('MessageSent', handleIncomingMessage)
                 .listen('UserTyping', handleTypingReceived)
-                .listen('MessageReceipt', handleReceipt);
+                .listen('MessageReceipt', handleReceipt)
+                .listen('ChatMemberRemoved', handleRemovedFromGroup);
         }
+    }
+    // I was taken out of a group (ChatMemberRemoved on my own channel): stop receiving it now, not at the next chat/list.
+    function handleRemovedFromGroup(data) {
+        if (!data || data.type !== 'group') return;
+        var name = 'group.' + data.type_id;
+        var ch = subscribedChannels[name];
+        if (ch && ch.stopListening) ch.stopListening();
+        delete subscribedChannels[name];
+        if (state.current && state.current.type === 'group' && String(state.current.id) === String(data.type_id)) {
+            state.current = null;
+            showView(viewList);
+        }
+        loadConversations();
     }
     function subscribeToGroups(list) {
         if (!window.Echo) return;

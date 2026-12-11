@@ -53,6 +53,35 @@ class AccommodationController extends Controller
         return Common::getScopedDepartmentIds($this->user->GetEmployee);
     }
 
+    /**
+     * Verify-3 M7: same rule as the web detail page — HR (HR department / rank 3), the requester, the assignee
+     * or someone in the caller's reporting line who is assigned, or an HOD/EXCOM whose scoped departments include
+     * the requester's department.
+     */
+    private function mayViewMaintenanceRequest($req): bool
+    {
+        $me = $this->user->GetEmployee;
+        if (!$me) {
+            return false;
+        }
+        if (Common::isHRDepartment($me->Dept_id, $this->resort_id) || (int) $me->rank === 3) {
+            return true;
+        }
+        $assignee = (int) $req->Assigned_To;
+        if ((int) $req->Raised_By === (int) $me->id || ($assignee && $assignee === (int) $me->id)) {
+            return true;
+        }
+        if ($assignee && in_array($assignee, array_map('intval', (array) $this->underEmp_id), true)) {
+            return true;
+        }
+        if (in_array((int) $me->rank, [1, 2], true)) {
+            $scoped = $this->scopedDeptIds();
+            $requesterDept = Employee::where('resort_id', $this->resort_id)->where('id', $req->Raised_By)->value('Dept_id');
+            return $scoped === null || ($requesterDept && in_array((int) $requesterDept, $scoped, true));
+        }
+        return false;
+    }
+
     public function HR_Dashobard()
     {
         if (!$this->user) {
@@ -152,11 +181,14 @@ class AccommodationController extends Controller
                                                                     ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t2.Dept_id', $d))
                                                                     ->with('availableAccommodationInvItem.inventoryModule', 'accommodationType')
                                                                     ->get(['t1.emp_id', 't3.id as Parentid', 't3.first_name', 't3.last_name', 'available_accommodation_models.*'])
-                                                                    ->map(function ($accommodation) use ($freeBedsByRoom) {
+                                                                    ->map(function ($accommodation) use ($freeBedsByRoom, $scopedOccupants) {
                                                                         $accommodation->EmployeeName                    =   ucfirst($accommodation->first_name . ' ' . $accommodation->last_name);
                                                                         $accommodation->profileImg                      =   Common::getResortUserPicture($accommodation->Parentid);
                                                                         $accommodation->AssingAccommodationCount        =   (int) ($freeBedsByRoom[$accommodation->id] ?? 0);
                                                                         $accommodation->bedAvailable                    =   ($accommodation->Capacity == $accommodation->AssingAccommodationCount) ? $accommodation->Capacity : $accommodation->AssingAccommodationCount;
+                                                                        if ($scopedOccupants) { // Verify-3 L10: room capacity/free beds belong to no department
+                                                                            $accommodation->Capacity = $accommodation->AssingAccommodationCount = $accommodation->bedAvailable = null;
+                                                                        }
 
                                                                         return $accommodation;
                                                                     });
@@ -187,6 +219,7 @@ class AccommodationController extends Controller
                                                                         // ->groupBy('t1.availabl  e_a_id')
                                                                         ->first([DB::raw('COUNT(t1.id ) as BedCapacity')]);
 
+                    $building->TotalRoom                        =   $scopedOccupants ? null : $building->TotalRoom; // Verify-3 L10
                     $building->AvailableRooms                   =   $scopedOccupants ? null : $AvailableRooms;
                     $building->BedCapacity                      =   $scopedOccupants ? null : (isset($BedCapacity[0]) ? (int)$BedCapacity[0]->BedCapacity : 0);
                     $building->AvailableBed                     =   $scopedOccupants ? null : (isset($AvailableBed) ? $AvailableBed->BedCapacity : 0);
@@ -243,8 +276,9 @@ class AccommodationController extends Controller
             $accomodationData['available_bed']              =   $AvailableAccomodation;
             $accomodationData['bed_static']                 =   $bedStatic;
             $accomodationData['building_static']            =   $BuildingModel;
-            $accomodationData['accommodation_building']     =   $BuildingCountData;
-            $accomodationData['accommodation_room']         =   $BulidingRoomCountData;
+            // Verify-3 L10: resort-wide inventory totals, null for a department-scoped HOD/EXCOM like the bed totals.
+            $accomodationData['accommodation_building']     =   $scopedOccupants ? null : $BuildingCountData;
+            $accomodationData['accommodation_room']         =   $scopedOccupants ? null : $BulidingRoomCountData;
             $accomodationData['MaintanaceRequest']          =   $MaintanaceRequest->toArray();
             $accomodationData['housekeeping_schedules']     =   $housekeepingSchedules;
 
@@ -707,6 +741,9 @@ class AccommodationController extends Controller
             // instead of a clean not-found response.
             if (!$MaintanaceRequest) {
                 return response()->json(['success' => false, 'message' => 'Maintenance request not found.'], 200);
+            }
+            if (!$this->mayViewMaintenanceRequest($MaintanaceRequest)) {
+                return response()->json(['success' => false, 'message' => 'You are not allowed to view this maintenance request.'], 403);
             }
 
             $childApprMaintReq                              =   ChildMaintananceRequest::join('child_approved_maintanace_requests as camr','camr.child_maintanance_request_id', '=','child_maintanance_requests.id')
@@ -1359,9 +1396,12 @@ class AccommodationController extends Controller
                                                                     ->when($request->room_no, function ($query) use ($request) {
                                                                         return $query->where('available_accommodation_models.RoomNo', $request->room_no);
                                                                     })
+                                                                    // Verify-3 L10: a department-scoped HOD/EXCOM sees only the beds their own staff hold (the
+                                                                    // assignment row carries the occupant's emp_id), not the resort's whole room inventory.
+                                                                    ->when($deptIds !== null, fn ($q) => $q->whereNotNull('e.id'))
                                                                     // ->groupBy('available_accommodation_models.id')
                                                                     ->get(['available_accommodation_models.id as available_a_id', 'available_accommodation_models.*', 't1.*', 'rd.id as Parentid', 'rd.first_name', 'rd.last_name', 'rp.position_title', 'bm.BuildingName as BName'])
-                                                                    ->map(function ($accommodation) {
+                                                                    ->map(function ($accommodation) use ($deptIds) {
 
                                                                         $accommodation->AccommodationName           =   $accommodation->accommodationType->AccommodationName ?? 'Not Available';
 
@@ -1377,6 +1417,9 @@ class AccommodationController extends Controller
                                                                         // as a raw id instead of display text.
                                                                         $accommodation->profileImg                  =  Common::getResortUserPicture($accommodation->Parentid);
                                                                         $accommodation->EmployeeName                 =  $accommodation->Parentid ? ucfirst(trim($accommodation->first_name . ' ' . $accommodation->last_name)) : null;
+                                                                        if ($deptIds !== null) { // Verify-3 L10: same as HR_Dashobard — room capacity/free beds are not shown to scoped users
+                                                                            $accommodation->Capacity = $accommodation->AssingAccommodationCount = null;
+                                                                        }
 
                                                                         return $accommodation;
                                                                     });

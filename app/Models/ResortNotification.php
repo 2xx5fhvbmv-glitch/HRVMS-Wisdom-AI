@@ -24,7 +24,9 @@ class ResortNotification extends Model
         self::saving(function ($model) {
             $user = Auth::guard('api')->user() ?? Auth::guard('resort-admin')->user();
 
-            if ($user) {
+            // Grievance rows ('Employee Grievance', 'Grievance Identity Disclosure Response', ...) never record
+            // who triggered them: that person can be the confidential/anonymous submitter or the grievant.
+            if ($user && stripos((string) $model->module, 'grievance') === false) {
                 if (!$model->exists) {
                     $model->created_by = $user->id;
                 }

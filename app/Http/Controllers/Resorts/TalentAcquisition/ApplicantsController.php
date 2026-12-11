@@ -91,7 +91,7 @@ class ApplicantsController extends Controller
         $page_title="Applicants";
         $currentUserRank = $this->resort->GetEmployee->rank ?? null;
         $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-        $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
+        $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
         $EmailTamplete = TaEmailTemplate::where('Resort_id',$this->resort->resort_id)
         ->orderByDesc("id")
         ->get();
@@ -358,7 +358,7 @@ class ApplicantsController extends Controller
                             return $applicant;
                         });
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-            $isHrUser = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
+            $isHrUser = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
             return datatables()->of($Applicant_form_data)
             ->addColumn('action', function ($row) use ($isHrUser) {
                 $id = base64_encode($row->id);
@@ -708,8 +708,8 @@ class ApplicantsController extends Controller
             $ApplicantLanguage = ApplicantLanguage::where('applicant_form_id', $Applicant_form_data->ApplicantID)->get(['language','level']);
             $WorkExperiences = \App\Models\Work_experience_applicant_form::where('applicant_form_id', $Applicant_form_data->ApplicantID)->get(['job_title','employer_name','job_description_work','work_start_date','work_end_date','currently_working']);
             $CurrentRankOFUser = $this->resort->GetEmployee->rank;
-            $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
+            $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? null)->value('name');
+            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
 
             if($Applicant_form_data->passport_photo)
             {
@@ -892,7 +892,7 @@ class ApplicantsController extends Controller
         // HR and GM see all applicants, others only see applicants at their interview round
         $loggedInRank = $this->resort->GetEmployee->rank ?? null;
         $userDeptNameCheck = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-        $isHrDept = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
+        $isHrDept = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
         $isGm = (int)$loggedInRank === 8;
         if (!$isHrDept && !$isGm) {
             $Applicant_form_data1->where('t1.As_ApprovedBy', $loggedInRank);
@@ -942,7 +942,7 @@ class ApplicantsController extends Controller
 
 
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? 0)->value('name');
-            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id);
+            $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
             $view = view("resorts.talentacquisition.Applicants.gridviwe",compact('pagination','Applicant_form_data','isHrDepartment'))->render();
             return response()->json([
                 'success' => true,
@@ -1527,8 +1527,8 @@ class ApplicantsController extends Controller
             $rank = $this->resort->GetEmployee->rank;
             $effectiveRank = $rank;
             if (!in_array($rank, [3, 7, 8])) {
-                $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
+                $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? null)->value('name');
+                if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null)) {
                     $effectiveRank = 3;
                 }
             }
@@ -2207,8 +2207,8 @@ class ApplicantsController extends Controller
         // Check if user is in HR department (EXCOM in HR should see all like HR)
         $effectiveRank = $loggedInRank;
         if (!in_array($loggedInRank, [3, 7, 8])) {
-            $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-            if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
+            $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? null)->value('name');
+            if (Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null)) {
                 $effectiveRank = 3;
             }
         }
@@ -3477,6 +3477,12 @@ class ApplicantsController extends Controller
         // The status row written below must be this applicant's (it was any id, any resort).
         if (!ApplicantWiseStatus::where('id', $applicant_status_id)->where('Applicant_id', $applicant->id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Applicant status not found.'], 404);
+        }
+        // Verify-3 M3: the candidate's public accept creates the employee in the vacancy's position with no portal
+        // user to check, so the HR-rights check happens here: an HR position only by the HR head / master admin.
+        $vacancyPosition = Vacancies::where('id', $applicant->Parent_v_id)->where('Resort_id', $resort_id)->value('position');
+        if (!Common::canAssignToPosition($vacancyPosition)) {
+            return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can send a contract for an HR position.'], 403);
         }
 
         DB::beginTransaction();

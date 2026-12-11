@@ -148,7 +148,7 @@ class ComplianceRunTest extends TestCase
     {
         // No rank-3 employee and no HR department → nobody to notify; the run must still record breaches.
         DB::table('employees')->where('resort_id', $this->resortId)->where('rank', '3')->update(['rank' => '6']);
-        DB::table('resort_departments')->where('resort_id', $this->resortId)->whereIn(DB::raw('LOWER(name)'), ['human resources', 'hr'])->update(['name' => 'People Ops']);
+        DB::table('resort_departments')->whereIn('id', \App\Helpers\Common::hrDepartmentIds($this->resortId))->update(['name' => 'People Ops', 'short_name' => 'PO', 'code' => 'PO']);
         $this->assertNull(\App\Helpers\Common::FindResortHR($this->resortId));
 
         $position = DB::table('resort_positions')->where('resort_id', $this->resortId)->value('id');

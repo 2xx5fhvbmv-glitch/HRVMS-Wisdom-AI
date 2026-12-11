@@ -442,12 +442,10 @@ class JobAdvertisementController extends Controller
                 $rank = (int) ($this->resort->GetEmployee->rank ?? 0);
                 $effectiveRank = $rank;
                 if (!in_array($rank, [3, 7, 8])) {
-                    $userDeptName = ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id)->value('name');
-                    $userPositionTitle = $this->resort->GetEmployee->position->position_title ?? '';
-                    if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                        || stripos($userPositionTitle, 'Finance') !== false) {
+                    // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+                    if (Common::isFinanceDepartment($this->resort->GetEmployee->Dept_id ?? null)) {
                         $effectiveRank = 7;
-                    } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id)) {
+                    } elseif (Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null)) {
                         $effectiveRank = 3;
                     }
                 }

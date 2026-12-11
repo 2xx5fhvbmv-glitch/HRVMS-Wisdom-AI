@@ -2080,7 +2080,16 @@ if (!function_exists('safeParseDate')) {
                                                                              the Biometrics row. --}}
                                                                         @if(!empty($doc->document_path))
                                                                             @php
-                                                                                $_docResult = Common::GetApplicantAWSFile($doc->document_path);
+                                                                                // Verify-3 L5: a file-management reference ({"Child_id":..}, mobile uploads) or an
+                                                                                // encrypted '.enc' path (Visa uploads) goes through GetAWSFile, which decrypts;
+                                                                                // an older plaintext path still opens directly.
+                                                                                $_docRef = json_decode((string) $doc->document_path, true);
+                                                                                $_docChild = is_array($_docRef) ? ($_docRef['Child_id'] ?? null)
+                                                                                    : (str_ends_with((string) $doc->document_path, '.enc')
+                                                                                        ? \App\Models\ChildFileManagement::where('resort_id', $doc->resort_id)->where('File_Path', $doc->document_path)->value('id')
+                                                                                        : null);
+                                                                                $_docResult = $_docChild ? Common::GetAWSFile($_docChild, $doc->resort_id)
+                                                                                    : (is_array($_docRef) ? [] : Common::GetApplicantAWSFile($doc->document_path));
                                                                                 $_docUrl = ($_docResult['success'] ?? false) ? ($_docResult['NewURLshow'] ?? null) : null;
                                                                             @endphp
                                                                             @if($_docUrl)

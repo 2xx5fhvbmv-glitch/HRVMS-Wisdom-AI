@@ -179,10 +179,8 @@ class TalentAcquisitionDashboardController extends Controller
             // e.g. EXCOM Director of Finance → rank 7, EXCOM Director of HR → rank 3
             $effectiveRank = $rank;
             if (!in_array($rank, [3, 7, 8])) {
-                $userDeptName = ResortDepartment::where('id', $this->globalUser->GetEmployee->Dept_id)->value('name');
-                $userPositionTitle = $this->globalUser->GetEmployee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
+                // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+                if (Common::isFinanceDepartment($this->globalUser->GetEmployee->Dept_id ?? null)) {
                     $effectiveRank = 7;
                 } elseif (Common::isHRDepartment($this->globalUser->GetEmployee->Dept_id)) {
                     $effectiveRank = 3;
@@ -848,10 +846,8 @@ class TalentAcquisitionDashboardController extends Controller
             // dashboard, not just Engineering's.
             $showAllDepts = ($userRank == 8) || (in_array($userRank, [1, 2], true) && Common::isHRDepartment($Dept_id));
             if (!$showAllDepts) {
-                $userDeptName = ResortDepartment::where('id', $Dept_id)->value('name');
-                $userPositionTitle = $this->globalUser->GetEmployee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
+                // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+                if (Common::isFinanceDepartment($Dept_id)) {
                     $showAllDepts = true;
                 }
             }
@@ -955,10 +951,8 @@ class TalentAcquisitionDashboardController extends Controller
             $employee = $this->globalUser->GetEmployee ?? null;
             $effectiveRank = $userRank;
             if ($employee && !in_array((int) $userRank, [3, 7, 8], true)) {
-                $userDeptName = ResortDepartment::where('id', $employee->Dept_id)->value('name') ?? '';
-                $userPositionTitle = $employee->position->position_title ?? '';
-                if (stripos($userDeptName, 'Accounting') !== false || stripos($userDeptName, 'Finance') !== false
-                    || stripos($userPositionTitle, 'Finance') !== false) {
+                // Verify-3 M5: Finance by the department rule only (not the position title or a name substring).
+                if (Common::isFinanceDepartment($employee->Dept_id ?? null)) {
                     $effectiveRank = 7;
                 } elseif (Common::isHRDepartment($employee->Dept_id)) {
                     $effectiveRank = 3;

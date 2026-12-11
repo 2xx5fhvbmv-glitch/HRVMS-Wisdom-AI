@@ -111,6 +111,46 @@ class MaintananceContorller extends Controller
         return (int) $empId > 0 && $this->raisersQuery()->where('id', (int) $empId)->exists();
     }
 
+    /**
+     * Verify-3 M7: who may open one maintenance request's detail page (same rule as the list):
+     * HR (HR department / rank 3), master admin / super, the assignee (or, for an HOD, someone in their team),
+     * the requester, or an HOD/EXCOM whose scoped departments include the requester's department.
+     * 404 when the request is not in the caller's resort, 403 otherwise.
+     */
+    private function authorizeRequestView($id): void
+    {
+        $req = MaintanaceRequest::where('resort_id', $this->resort->resort_id)->where('id', (int) $id)->first();
+        if (!$req) {
+            abort(404);
+        }
+        if (($this->resort->type ?? null) === 'super' || (int) ($this->resort->is_master_admin ?? 0) === 1) {
+            return;
+        }
+        $me = $this->resort->GetEmployee;
+        if (!$me) {
+            abort(403, 'Unauthorized access');
+        }
+        if (Common::isHRDepartment($me->Dept_id) || (int) $me->rank === 3) {
+            return;
+        }
+        $assignee = (int) $req->Assigned_To;
+        if ((int) $req->Raised_By === (int) $me->id || ($assignee && $assignee === (int) $me->id)) {
+            return;
+        }
+        // The HOD lists also show requests assigned to someone in the viewer's reporting line.
+        if ($assignee && in_array($assignee, array_map('intval', (array) $this->underEmp_id), true)) {
+            return;
+        }
+        if (in_array((int) $me->rank, [1, 2], true)) {
+            $scoped = Common::getScopedDepartmentIds();
+            $requesterDept = Employee::where('resort_id', $this->resort->resort_id)->where('id', $req->Raised_By)->value('Dept_id');
+            if ($scoped === null || ($requesterDept && in_array((int) $requesterDept, $scoped, true))) {
+                return;
+            }
+        }
+        abort(403, 'Unauthorized access');
+    }
+
     public function CreateMaintenance()
     {
         if(Common::checkRouteWisePermission('resort.accommodation.CreateMaintenanceRequest',config('settings.resort_permissions.create')) == false){
@@ -935,6 +975,7 @@ class MaintananceContorller extends Controller
             return abort(403, 'Unauthorized access');
         }
         $id =base64_decode($id);
+        $this->authorizeRequestView($id);
         $page_title="Maintenance Request Details";
         $MaintanaceRequest = MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
                                             ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
@@ -1244,6 +1285,7 @@ class MaintananceContorller extends Controller
     public function HODMainRequestDetails($id)
     {
         $id =base64_decode($id);
+        $this->authorizeRequestView($id);
 
         $page_title="Maintenance Request Details";
 

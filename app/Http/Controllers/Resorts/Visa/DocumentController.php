@@ -213,6 +213,7 @@ class DocumentController extends Controller
         $fileManagement = FilemangementSystem::where('resort_id', $resortId)
             ->where('Folder_Name', $employee->Emp_id)
             ->where('Folder_Type', 'categorized')
+            ->where('UnderON', 0) // Verify-3 L3: the root, never a sub-folder named like this Emp_id
             ->first();
         if (!$fileManagement) {
             $fileManagement = Common::createFolderByName($resortId, $employee->Emp_id, 'categorized');
@@ -236,7 +237,7 @@ class DocumentController extends Controller
                     continue;
                 }
                 $title  = trim((string) ($types[$i] ?? '')) ?: ('Document ' . ($i + 1));
-                $upload = Common::AWSEmployeeFileUpload($resortId, $file, $folder_name);
+                $upload = Common::AWSEmployeeFileUpload($resortId, $file, $folder_name, null, true); // Verify-3 L5: stored encrypted (.enc); the People page decrypts on view
 
                 if (($upload['status'] ?? false) === true) {
                     EmployeesDocument::create([
@@ -256,7 +257,7 @@ class DocumentController extends Controller
             // Optional processed/whitened passport photo.
             if ($request->hasFile('photo')) {
                 $photo   = $request->file('photo');
-                $photoUp = Common::AWSEmployeeFileUpload($resortId, $photo, $folder_name);
+                $photoUp = Common::AWSEmployeeFileUpload($resortId, $photo, $folder_name, null, true); // Verify-3 L5: stored encrypted (.enc); the People page decrypts on view
                 if (($photoUp['status'] ?? false) === true) {
                     EmployeesDocument::create([
                         'employee_id'        => $employee->id,
@@ -318,7 +319,7 @@ class DocumentController extends Controller
             return response()->json([
                 'success' => false,
                 'status'  => 'error',
-                'message' => 'Error saving documents: ' . $e->getMessage(),
+                'message' => 'The documents could not be saved. Please try again.', // Verify-3 L5: detail is in the log above
             ]);
         }
     }

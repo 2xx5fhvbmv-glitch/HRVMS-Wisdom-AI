@@ -53,6 +53,15 @@ class ResortDepartment extends Model
             if ($named && Common::isFinanceName(...array_map(fn ($c) => $model->{$c}, $named)) && !Common::mayGrantHrRights()) {
                 abort(403, 'Only the HR head or the master admin can give a department a Finance name.');
             }
+            // Verify-3 M5: Executive Office (EO_1) senior staff get resort-wide T&A / survey scope.
+            if ($named && Common::isExecutiveOfficeName(...array_map(fn ($c) => $model->{$c}, $named)) && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can give a department an Executive Office name.');
+            }
+            // Anyone in an L&D department is an L&D manager; anyone in a Security department reaches the SOS/manifest screens.
+            if ($named && (Common::isLDName(...array_map(fn ($c) => $model->{$c}, $named)) || Common::isSecurityName(...array_map(fn ($c) => $model->{$c}, $named)))
+                && !Common::mayGrantHrRights()) {
+                abort(403, 'Only the HR head or the master admin can give a department an L&D or Security name.');
+            }
         });
     }
 
@@ -60,7 +69,7 @@ class ResortDepartment extends Model
     public static function isHrAlias(...$values): bool
     {
         foreach ($values as $v) {
-            if (in_array(strtolower(trim((string) $v)), ['hr', 'human resources', 'human resource'], true)) {
+            if (Common::isHrAliasName($v)) {
                 return true;
             }
         }

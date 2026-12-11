@@ -143,32 +143,35 @@ class SecurityVerify2DevTwoTest extends TestCase
     // L6: a non-HR HOD gets no expat document dates from hr/due-soon.
     public function test_l6_due_soon_hides_expat_documents_from_non_visa_users()
     {
+        // Verify-3: own data — an expat F&B employee whose visa expires in 10 days, so HR provably sees a document row.
+        $expat = Employee::where('resort_id', $this->resortId)->where('Dept_id', $this->emp('hod.fnb')->Dept_id)
+            ->where('status', 'Active')->where('id', '!=', $this->emp('hod.fnb')->id)->firstOrFail();
+        DB::table('employees')->where('id', $expat->id)->update(['nationality' => 'Indian']);
+        DB::table('visa_employee_expiry_data')->insert(['resort_id' => $this->resortId, 'employee_id' => $expat->id, 'DocumentName' => 'Other',
+            'Ai_extracted_data' => json_encode(['extracted_fields' => ['Visa Expiry Date' => now()->addDays(10)->toDateString()]]),
+            'created_at' => now(), 'updated_at' => now()]);
+        $kinds = fn ($r) => collect($r->assertOk()->json('data'))->pluck('kind')->all();
+
+        $this->api('hr');
+        $this->assertContains('document', $kinds($this->getJson('/api/hr/due-soon?days=365')));
         $this->api('hod.fnb');
-        $r = $this->getJson('/api/hr/due-soon?days=365');
-        if ($r->status() === 403) {
-            $this->assertTrue(true); // HR-group route refused outright: nothing leaked
-            return;
-        }
-        $r->assertOk();
-        $this->assertStringNotContainsString('"document"', $r->getContent());
+        $this->assertNotContains('document', $kinds($this->getJson('/api/hr/due-soon?days=365')));
     }
 
     // L9: a resort employee outside the training sees it without the participant list; web marking needs a participant.
     public function test_l9_training_participants_only_for_participants_managers_and_ld()
     {
-        $schedule = DB::table('training_schedules as s')->join('training_participants as p', 'p.training_schedule_id', '=', 's.id')
-            ->where('s.resort_id', $this->resortId)->select('s.id')->first();
-        if (!$schedule) {
-            $this->markTestSkipped('demo data has no training with participants');
-        }
+        // Verify-3: own training, one participant (the Room Attendant), so the test cannot skip.
+        $program = DB::table('learning_programs')->insertGetId(['resort_id' => $this->resortId, 'name' => 'V2 L9', 'created_at' => now(), 'updated_at' => now()]);
+        $schedule = (object) ['id' => DB::table('training_schedules')->insertGetId(['resort_id' => $this->resortId, 'training_id' => $program,
+            'start_date' => now()->toDateString(), 'end_date' => now()->toDateString(), 'status' => 'Ongoing', 'created_at' => now(), 'updated_at' => now()])];
+        DB::table('training_participants')->insert(['training_schedule_id' => $schedule->id, 'employee_id' => $this->emp('employee')->id, 'created_at' => now(), 'updated_at' => now()]);
         $participantIds = DB::table('training_participants')->where('training_schedule_id', $schedule->id)->pluck('employee_id')->all();
         $managerIds = DB::table('employees')->whereIn('id', $participantIds)->pluck('reporting_to')->all();
         $outsider = Employee::where('resort_id', $this->resortId)->whereNotIn('id', array_merge($participantIds, $managerIds))
             ->whereHas('resortAdmin', fn ($q) => $q->where('email', 'like', '%@demo.thewisdom.ai'))->get()
             ->first(fn ($e) => !\App\Helpers\Common::canMarkLearningAttendance($e, \App\Models\TrainingSchedule::find($schedule->id)));
-        if (!$outsider) {
-            $this->markTestSkipped('no demo login outside the training');
-        }
+        $this->assertNotNull($outsider, 'a demo login outside the training');
         Passport::actingAs($outsider->resortAdmin, [], 'api');
         $this->getJson('/api/learning/training-details/' . base64_encode($schedule->id))->assertOk()->assertJsonPath('training_data.participants', []);
 
@@ -182,15 +185,23 @@ class SecurityVerify2DevTwoTest extends TestCase
     // L10: a non-HR HOD gets no resort-wide free-bed / capacity totals.
     public function test_l10_accommodation_totals_null_for_department_scoped_users()
     {
+        // Verify-3: own room with a free bed, so HR provably gets numbers and the HOD's nulls mean something.
+        $building = DB::table('building_models')->insertGetId(['resort_id' => $this->resortId, 'BuildingName' => 'V2 L10', 'created_at' => now(), 'updated_at' => now()]);
+        $room = DB::table('available_accommodation_models')->insertGetId(['resort_id' => $this->resortId, 'BuildingName' => $building, 'Floor' => 1,
+            'Accommodation_type_id' => DB::table('accommodation_types')->insertGetId(['resort_id' => $this->resortId, 'created_at' => now(), 'updated_at' => now()]),
+            'RoomNo' => '1', 'blockFor' => 'Male', 'Capacity' => 1, 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('assing_accommodations')->insert(['resort_id' => $this->resortId, 'available_a_id' => $room, 'emp_id' => 0, 'created_at' => now(), 'updated_at' => now()]);
+
+        $this->api('hr');
+        $hr = $this->getJson('/api/accommodation/accommodation-hr-dashboard')->assertOk()->json('accomodation_data');
+        $this->assertGreaterThanOrEqual(1, $hr['available_bed']);
+        $this->assertGreaterThanOrEqual(1, $hr['bed_static']['male_beds_total']);
+
         $this->api('hod.fnb');
-        $r = $this->getJson('/api/accommodation/accommodation-hr-dashboard');
-        if ($r->status() !== 200) {
-            $this->assertContains($r->status(), [401, 403]);
-            return;
-        }
-        $data = $r->json('accomodation_data') ?? $r->json('data') ?? [];
-        $this->assertNull($data['available_bed'] ?? null);
-        $this->assertNull($data['bed_static']['male_beds_total'] ?? null);
+        $data = $this->getJson('/api/accommodation/accommodation-hr-dashboard')->assertOk()->json('accomodation_data');
+        $this->assertArrayHasKey('available_bed', $data);
+        $this->assertNull($data['available_bed']);
+        $this->assertNull($data['bed_static']['male_beds_total']);
     }
 
     // L11: the SQL guard is gone and the static prompt no longer points at custom-query tools.
@@ -241,9 +252,22 @@ class SecurityVerify2DevTwoTest extends TestCase
     // Permission-blocking preconditions.
     public function test_permission_preconditions()
     {
-        $names = collect(app('router')->getRoutes()->getRoutes())->map->getName()->filter()->countBy();
-        $this->assertSame(1, $names['Performance.HODdashboard'] ?? 0);
-        $this->assertSame([], $names->filter(fn ($n) => $n > 1)->keys()->all(), 'duplicate route names break route:cache');
+        // Verify-3: read the route FILES — the router has already dropped a route that a later one with the same
+        // method + URI replaced, so counting its names could never find the duplicate. One name may only be declared
+        // for one method + URI (an identical repeated line is harmless); routes/resort_routemain.php is dead code.
+        $defs = [];
+        foreach (['web', 'api', 'resort_route', 'admin_route', 'shopkeeper_route'] as $file) {
+            $src = preg_replace('~/\*.*?\*/~s', '', file_get_contents(base_path("routes/{$file}.php")));
+            foreach (explode("\n", $src) as $i => $line) {
+                if (preg_match('~^\s*//~', $line) || !preg_match('~->name\(\s*[\'"]([^\'"]+)[\'"]~', $line, $n)) {
+                    continue;
+                }
+                preg_match('~Route::(\w+)\(\s*[\'"]([^\'"]*)[\'"]~', $line, $r);
+                $defs[$n[1]][strtolower($r[1] ?? '?') . ' ' . trim($r[2] ?? '?', '/')] = "{$file}.php:" . ($i + 1);
+            }
+        }
+        $this->assertCount(1, $defs['Performance.HODdashboard'] ?? []);
+        $this->assertSame([], array_filter($defs, fn ($d) => count($d) > 1), 'one route name declared for two different routes breaks route:cache');
 
         $map = config('route_permissions.map');
         foreach (['FileShare.index', 'FileShare.received', 'FileShare.employees', 'FileShare.departments', 'FileShare.store', 'FileShare.destroy'] as $r) {

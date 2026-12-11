@@ -1104,6 +1104,8 @@ class ManningController extends Controller
             ],
             'short_title' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
+            // Verify-3 M4: a whole rank code of Position_Rank ("6.9" passed the hook as 6 and was stored as 7).
+            'Rank' => ['required', 'integer', Rule::in(array_map('intval', array_keys(config('settings.Position_Rank'))))],
         ], [
             'position_title.unique' => 'This position name already exists for the selected section.',
         ]);
@@ -1125,7 +1127,7 @@ class ManningController extends Controller
             $position->code = $request->filled('code') ? $request->code : strtoupper(substr(preg_replace('/[^A-Za-z]/', '', $request->position_title), 0, 5)) . '_' . rand(1, 99);
             $position->short_title = $request->filled('short_title') ? $request->short_title : '';
             $position->status = $request->status;
-            $position->Rank = $request->Rank;
+            $position->Rank = (int) $request->Rank;
             // Optional per-position grade override — lets two positions
             // sharing the same rank sit on different Benefit Grids. Left
             // unset, the position falls back to its rank's default grade
@@ -1238,6 +1240,8 @@ class ManningController extends Controller
                 ],
                 'short_title' => 'nullable|string|max:50',
                 'status' => 'required|in:active,inactive',
+                // Verify-3 M4: as store_positions — omitting it used to write null/0.
+                'Rank' => ['required', 'integer', Rule::in(array_map('intval', array_keys(config('settings.Position_Rank'))))],
             ], [
                 'position_title.unique' => 'This position name already exists for the selected section.',
             ]);
@@ -1258,7 +1262,7 @@ class ManningController extends Controller
                 $position->code = $request->filled('code') ? $request->input('code') : $position->code;
                 // short_title not edited from UI; keep existing value
                 $position->status = $request->input('status');
-                $position->Rank = $request->input('Rank');
+                $position->Rank = (int) $request->input('Rank');
                 // benefit_grid_level intentionally left untouched here — the
                 // inline-edit row doesn't have a Grade field yet, so there's
                 // nothing in $request to read; touching it would silently

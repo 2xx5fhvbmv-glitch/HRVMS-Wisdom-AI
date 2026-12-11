@@ -52,11 +52,11 @@ class DashboardController extends Controller
         ->orderBy('PublicHolidaydate', 'asc')
         ->get();
 
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)->where('name', 'Human Resources')->value('id');
+        $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
         $loggedInEmployee = $this->resort->getEmployee ?? $this->resort->GetEmployee ?? null;
         $loggedInEmployeeId = $loggedInEmployee->id ?? null;
         $userDeptId = $loggedInEmployee->Dept_id ?? null;
-        $isFromHRDepartment = $hrDeptId && $userDeptId && (int) $userDeptId === (int) $hrDeptId;
+        $isFromHRDepartment = $userDeptId && in_array((int) $userDeptId, $hrDeptIds, true);
 
         $baseLeaveQuery = DB::table('employees_leaves as el')
             ->where('el.resort_id', $this->resort->resort_id);
@@ -141,16 +141,14 @@ class DashboardController extends Controller
         $isHRExcom = ($available_rank === "EXCOM");
 
         // Human Resources HOD should see HR/EXCOM-level leave data
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)
-            ->where('name', 'Human Resources')
-            ->value('id');
-        $isHRDeptHOD = $isHOD && $loggedInEmployee && $hrDeptId && (int)$loggedInEmployee->Dept_id === (int)$hrDeptId;
+        $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+        $isHRDeptHOD = $isHOD && $loggedInEmployee && in_array((int) $loggedInEmployee->Dept_id, $hrDeptIds, true);
         if ($isHRDeptHOD) {
             $isHR = true;
             $isHOD = false;
         }
         $userDeptId = $loggedInEmployee->Dept_id ?? null;
-        $isFromHRDepartment = $hrDeptId && $userDeptId && (int)$userDeptId === (int)$hrDeptId;
+        $isFromHRDepartment = $userDeptId && in_array((int) $userDeptId, $hrDeptIds, true);
         $show_department_filter = $isFromHRDepartment;
 
         $canViewWholeResort = $isHR || $isHRExcom || $isGM;
@@ -436,8 +434,8 @@ class DashboardController extends Controller
             ->get();
 
         // Only HR department sees whole resort; other departments see only their department
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)->where('name', 'Human Resources')->value('id');
-        $isFromHRDepartment = $hrDeptId && $hodDeptId && (int) $hodDeptId === (int) $hrDeptId;
+        $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+        $isFromHRDepartment = $hodDeptId && in_array((int) $hodDeptId, $hrDeptIds, true);
 
         $baseLeaveQuery = DB::table('employees_leaves as el')
             ->join('employees as e', 'e.id', '=', 'el.emp_id')
@@ -783,12 +781,10 @@ class DashboardController extends Controller
         $isHOD = ($available_rank === 'HOD');
 
         // Human Resources HOD should see HR/EXCOM-level leave data
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)
-            ->where('name', 'Human Resources')
-            ->value('id');
+        $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
         $isHR = ($available_rank === 'HR');
         $isHRExcom = ($available_rank === 'EXCOM');
-        $isHRDeptHOD = $isHOD && $loggedInEmployee && $hrDeptId && (int)$loggedInEmployee->Dept_id === (int)$hrDeptId;
+        $isHRDeptHOD = $isHOD && $loggedInEmployee && in_array((int) $loggedInEmployee->Dept_id, $hrDeptIds, true);
         if ($isHRDeptHOD) {
             $isHR = true;
             $isHOD = false;
@@ -796,7 +792,7 @@ class DashboardController extends Controller
 
         // HR department, EXCOM and GM see all departments; others see only their own
         $userDeptId = $loggedInEmployee->Dept_id ?? null;
-        $isFromHRDepartment = $hrDeptId && $userDeptId && (int) $userDeptId === (int) $hrDeptId;
+        $isFromHRDepartment = $userDeptId && in_array((int) $userDeptId, $hrDeptIds, true);
         $canViewWholeResort = $isFromHRDepartment || $isHRExcom || $isGM;
         $hodDeptId = $loggedInEmployee->Dept_id ?? null;
 
@@ -1080,10 +1076,8 @@ class DashboardController extends Controller
         $hodDeptId = $loggedInEmployee->Dept_id ?? null;
 
         // Only HR department sees whole resort; other departments see only their data
-        $hrDeptId = ResortDepartment::where('resort_id', $this->resort->resort_id)
-            ->where('name', 'Human Resources')
-            ->value('id');
-        $isFromHRDepartment = $hrDeptId && $hodDeptId && (int) $hodDeptId === (int) $hrDeptId;
+        $hrDeptIds = Common::hrDepartmentIds($this->resort->resort_id); // Verify-3 M5: same alias rule as isHRDepartment
+        $isFromHRDepartment = $hodDeptId && in_array((int) $hodDeptId, $hrDeptIds, true);
         $canViewWholeResort = $isFromHRDepartment;
 
         if ($canViewWholeResort) {

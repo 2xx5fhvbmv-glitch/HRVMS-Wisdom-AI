@@ -67,18 +67,10 @@ class TimeandAttendanceDashboardController extends Controller
         $rank     = $employee->rank ?? null;
         $deptId   = $employee->Dept_id ?? null;
 
-        // Load department to detect HR / Executive Office
-        $department = $deptId
-            ? ResortDepartment::where('id', $deptId)
-                ->where('resort_id', $this->resort->resort_id)
-                ->first(['name', 'code'])
-            : null;
-
-        $deptName = strtolower(trim($department->name ?? ''));
-        $deptCode = $department->code ?? '';
-
-        $isHRDept = in_array($deptName, ['human resources', 'hr']);
-        $isEODept = ($deptCode === 'EO_1') || (strpos($deptName, 'executive office') !== false);
+        // Verify-3 M5: same alias rules as everywhere else (accent/invisible-character safe, resort-scoped);
+        // both names are protected by the ResortDepartment hook.
+        $isHRDept = Common::isHRDepartment($deptId, $this->resort->resort_id);
+        $isEODept = Common::isExecutiveOfficeDepartment($deptId, $this->resort->resort_id);
 
         // Position/rank info (for GM / EXCOM etc.)
         $employeeRankPosition = Common::getEmployeeRankPosition($this->resort->GetEmployee);
@@ -120,9 +112,8 @@ class TimeandAttendanceDashboardController extends Controller
         if (($rank == 1 || $rank == 2) && $dept_id) {
             $department = ResortDepartment::find($dept_id);
             if ($department) {
-                $deptName = strtolower(trim($department->name));
                 // If not HR department, then it's a department head (HOD/EXCOM)
-                if (!in_array($deptName, ['human resources', 'hr'])) {
+                if (!Common::isHRDepartment($dept_id)) {
                     return true;
                 }
             }
