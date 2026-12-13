@@ -2,7 +2,7 @@
 
 @section('emailContent')
 
-<div style="text-align: left;">
+<div>
     <p>Dear <strong>{{ $candidateName }}</strong>,</p>
 
     <p>We are pleased to inform you that you have been selected for the position of <strong>{{ $positionTitle }}</strong>
@@ -11,8 +11,8 @@
 
     <p>Please find your offer letter attached to this email. You can also view and download it using the link below.</p>
 
-    <div style="text-align: center; margin: 30px 0;">
-        <a href="{{ $offerLetterLink }}" style="background: #004552; color: #ffffff; padding: 14px 40px; border-radius: 8px; text-decoration: none; font-weight: 600; font-size: 15px; display: inline-block;">
+    <div style="margin: 22px 0;">
+        <a href="{{ $offerLetterLink }}" class="btn" style="background:#E0FF02;color:#014653;padding:13px 26px;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px;display:inline-block;">
             View Offer Letter
         </a>
     </div>

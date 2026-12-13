@@ -18,7 +18,7 @@
 
     @if(!empty($ctaUrl))
         <p style="margin-top:16px;">
-            <a href="{{ $ctaUrl }}" style="background:#014653;color:#fff;padding:8px 18px;border-radius:6px;text-decoration:none;display:inline-block;">
+            <a href="{{ $ctaUrl }}" class="btn" style="background:#E0FF02;color:#014653;padding:13px 26px;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px;display:inline-block;">
                 {{ $ctaLabel ?? 'View in HRVMS' }}
             </a>
         </p>
