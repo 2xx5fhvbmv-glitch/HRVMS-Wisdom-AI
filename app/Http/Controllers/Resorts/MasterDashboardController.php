@@ -84,7 +84,7 @@ class MasterDashboardController extends Controller
                             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
                             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
                             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-                            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+                            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                             ->leftJoin("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
                             ->where("vacancies.resort_id", $resort_id)
                             ->where("t4.status", "ForwardedToNext")
@@ -462,7 +462,7 @@ class MasterDashboardController extends Controller
                             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
                             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
                             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-                            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+                            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                             ->leftJoin("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
                             ->where("vacancies.resort_id", $resort_id)
                             ->where("t4.status", "ForwardedToNext")
@@ -1048,10 +1048,8 @@ class MasterDashboardController extends Controller
                 ->orderBy('created_at', 'DESC')
                 ->get();
 
-             $grivanceSubmissionModel = GrivanceSubmissionModel::where('resort_id', $resort_id)
-                                ->whereHas('GetEmployee', function ($query) use ($Dept_id) {
-                                    $query->where('Dept_id', $Dept_id);
-                                })
+             // W2-F: grievances are not department data — HR, the GM (escalated) and the case's committee only.
+             $grivanceSubmissionModel = Common::scopeGrievancesForViewer(GrivanceSubmissionModel::where('resort_id', $resort_id))
                                 ->with('category')
                                 ->selectRaw('Grivance_Cat_id, COUNT(*) as count')
                                 ->groupBy('Grivance_Cat_id')

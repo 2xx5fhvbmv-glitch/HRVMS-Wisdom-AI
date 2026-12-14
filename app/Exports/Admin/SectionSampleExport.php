@@ -9,8 +9,10 @@ use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Events\AfterSheet;
 
-class SectionSampleExport implements FromArray, WithHeadings, WithTitle, WithEvents
+class SectionSampleExport implements FromArray, WithHeadings, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function title(): string { return 'Sections'; }
 
     public function headings(): array

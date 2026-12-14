@@ -42,7 +42,9 @@ class GrivanceController extends Controller
     public function GrivanceIndex(Request $request)
     {
 
-        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.grivance.GrivanceIndex',config('settings.resort_permissions.view')) == false){
+        // W2-F: a committee member of any rank may open the list of their assigned cases without the page tick.
+        $isGrievanceCommitteeMember = GrievanceCommitteeMemberChild::where('Committee_Member_Id', optional($this->resort->GetEmployee)->id ?? 0)->exists();
+        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.grivance.GrivanceIndex',config('settings.resort_permissions.view')) == false && !$isGrievanceCommitteeMember){
             return abort(403, 'Unauthorized action.');
         }
         $page_title = 'Grievance List';
@@ -69,55 +71,16 @@ class GrivanceController extends Controller
         }
 
         $flag_to_show="";
+        $rankKey = $rankKey ?? null;
 
-        if($rankKey =="HOD")
-        {
-            $GrivanceSubmissionModel =  GrivanceSubmissionModel::with(['category','GetEmployee'])->join('grivance_investigation_models as t1','t1.Grievance_s_id',"=","grivance_submission_models.id")
-                                                ->join('grievance_committee_member_parents as t2',"t2.id","=","t1.Committee_id")
-                                                ->join('grievance_committee_member_children as t3',"t3.Parent_id","=","t2.id")
-                                                ->where('grivance_submission_models.resort_id',$this->resort->resort_id)
-                                                ->where('t3.Committee_Member_Id',$assinged_id)
-                                                ->whereNotIn('grivance_submission_models.status',['resolved','rejected'])
-                                                ->groupby('grivance_submission_models.id')
-                                                ->where('grivance_submission_models.Assigned',"Yes")
-                                                ->get(['grivance_submission_models.*']);
-        }
-        elseif($rankKey =="EXCOM")
-        {
-            $GrivanceSubmissionModel =  GrivanceSubmissionModel::with(['category','GetEmployee'])->join('grivance_investigation_models as t1','t1.Grievance_s_id',"=","grivance_submission_models.id")
-            ->join('grievance_committee_member_parents as t2',"t2.id","=","t1.Committee_id")
-            ->join('grievance_committee_member_children as t3',"t3.Parent_id","=","t2.id")
-            ->where('grivance_submission_models.resort_id',$this->resort->resort_id)
-            ->where('t3.Committee_Member_Id',$assinged_id)
-            ->whereNotIn('grivance_submission_models.status',['resolved','rejected'])
-            ->groupby('grivance_submission_models.id')
-            ->get(['grivance_submission_models.*']);
-        }
-        elseif($rankKey =="HR")
-        {
-            $GrivanceSubmissionModel= GrivanceSubmissionModel::with(['category','GetEmployee'])
-            ->whereNotIn('status',['resolved','rejected'])
-            ->where('resort_id',$this->resort->resort_id) //show all and history of all the committe members
-            ->get();
-        }
-        elseif($rankKey =="GM" || $rankKey =="MGR")
-        {
-            $GrivanceSubmissionModel= GrivanceSubmissionModel::with(['category','GetEmployee'])
-            ->whereNotIn('status',['resolved','rejected'])
-            ->where('resort_id',$this->resort->resort_id)
-            ->where('SentToGM',"Yes") // To sent Gm Dashboard
-            ->get();
-
-        }
-        elseif($rankKey =="GM")
-        {
-            $GrivanceSubmissionModel= GrivanceSubmissionModel::with(['category','GetEmployee'])
-            ->whereNotIn('status',['resolved','rejected'])
-            ->where('resort_id',$this->resort->resort_id)
-            ->where('SentToGM',"Yes") // To sent Gm Dashboard
-            ->get();
-
-        }
+        // W2-F (founder rule 2026-12-12): HR sees every open case, the GM the escalated ones, anyone else (any
+        // rank) only the cases assigned to a committee they sit on. Was: every rank-4 manager of any
+        // department shared the GM branch, and non-HR committee members of rank 5+ got an empty list.
+        $GrivanceSubmissionModel = Common::scopeGrievancesForViewer(
+            GrivanceSubmissionModel::with(['category','GetEmployee'])
+                ->where('grivance_submission_models.resort_id', $this->resort->resort_id)
+                ->whereNotIn('grivance_submission_models.status', ['resolved','rejected'])
+        )->get();
 
 
         if($request->ajax())
@@ -400,6 +363,13 @@ class GrivanceController extends Controller
                         ->where("t1.resort_id",$this->resort->resort_id)
                         ->where("grivance_submission_models.id",$id)
                         ->first(['t7.Category_Name as CatName','t6.Sub_Category_Name as SubCatName','t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t2.gender','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
+            if (!$Grivance_Parent) {
+                abort(404, 'Grievance record not found.');
+            }
+            // R11-M3 / W2-F: HR, the GM once escalated, or a member of this case's committee.
+            if (!Common::canAccessGrievance($Grivance_Parent)) {
+                abort(403, 'Unauthorized action.');
+            }
             $flag="CommitteeMode";
             $GrivanceSubmissionHistory =[];
             $GrivanceSubmissionHistory =  GrivanceInvestigationModel::join('grivance_investigation_child_models as t1',"t1.investigation_p_id","=","grivance_investigation_models.id")
@@ -459,6 +429,14 @@ class GrivanceController extends Controller
             return response()->json(['success' => false, 'message' => 'Grievance not found.'], 404);
         }
         $id = $grievance->id;
+
+        // W2-F: only those who may see the case act on it; HR assigns the committee; the GM decides an escalation.
+        $isGm = (int) optional($this->resort->GetEmployee)->rank === 8;
+        if (!Common::canAccessGrievance($grievance)
+            || ($request->flag == "AssignToComittee" && !Common::isGrievanceHR())
+            || (!in_array($request->flag, ["AssignToComittee", "EditModeForCommittee"], true) && !($isGm && $grievance->SentToGM === 'Yes'))) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
 
         if($request->flag =="AssignToComittee")
         {
@@ -823,6 +801,10 @@ class GrivanceController extends Controller
             if (!$Grivance_Parent) {
                 abort(404, 'Grievance record not found.');
             }
+            // R11-M3 / W2-F: HR, the GM once escalated, or a member of this case's committee.
+            if (!Common::canAccessGrievance($Grivance_Parent)) {
+                abort(403, 'Unauthorized action.');
+            }
 
             $flag="CommitteeMode";
             $GrivanceSubmissionHistory =[];
@@ -995,6 +977,8 @@ class GrivanceController extends Controller
             ->join('grievance_categories as t6', 't6.id', '=', 'grivance_submission_models.Grivance_Cat_id')
             ->where('grivance_submission_models.status', 'resolved')
             ->where('grivance_submission_models.resort_id', $this->resort->resort_id)
+            // W2-F: resolved cases follow the same who-may-see rule as the open list.
+            ->tap(fn ($q) => Common::scopeGrievancesForViewer($q))
 
             // Verify-2 M2: a person/department/position search or the employee filter would single out a
             // confidential ('Yes') or anonymous ('No') complainant (unmask oracle), so those match open
@@ -1121,6 +1105,10 @@ class GrivanceController extends Controller
             ->where('resort_id', $this->resort->resort_id)
             ->findOrFail($id);
 
+        // R11-M3 / W2-F: same case rule as the detail pages.
+        if (!Common::canAccessGrievance($grievance)) {
+            abort(403, 'Unauthorized action.');
+        }
         if ($grievance->status !== 'resolved') {
             abort(403, 'The grievance case is not yet resolved.');
         }
@@ -1143,6 +1131,7 @@ class GrivanceController extends Controller
             'resortLogo' => Common::GetResortLogo($this->resort->resort_id),
             'letterhead' => $letterhead,
             'signatures' => $signatures,
+            'canViewIdentity' => Common::canViewGrievanceIdentity($grievance, optional($this->resort->GetEmployee)->id ?? 0),
         ])->setPaper('a4', 'portrait');
         $pdf->getDomPDF()->getOptions()->set('isRemoteEnabled', true);
 

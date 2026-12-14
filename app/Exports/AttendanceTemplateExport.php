@@ -14,8 +14,10 @@ use App\Models\Employee;
 use App\Models\ShiftSettings;
 use App\Models\LeaveCategory;
 
-class AttendanceTemplateExport implements FromCollection, WithHeadings, WithEvents
+class AttendanceTemplateExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $resort;
 
     public function __construct()

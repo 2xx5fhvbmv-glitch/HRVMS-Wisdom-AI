@@ -15,8 +15,10 @@ use Illuminate\Support\Enumerable;
 use Auth;
 use App\Models\ResortBudgetCost;
 
-class ConslidateBudgetData  implements FromCollection, WithHeadings, WithEvents
+class ConslidateBudgetData implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $resortid;
     protected $counts;
 

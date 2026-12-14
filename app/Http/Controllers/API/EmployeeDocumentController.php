@@ -123,7 +123,9 @@ class EmployeeDocumentController extends Controller
             // everywhere else for "everyone vs just me" (Common::hasFullDataAccess).
             $employeesDoc = EmployeesDocument::where('resort_id', $resortId)
                 ->where('document_category', $request->document_category)
-                ->when(!Common::hasFullDataAccess($employee), function ($query) use ($employee) {
+                // R11-L2: everyone = HR (canManageEmployeeRecords) or the GM (rank 8) only; hasFullDataAccess
+                // also admits L&D titles, who must not get every passport/contract.
+                ->when(!($employee && (Common::canManageEmployeeRecords($employee) || (int) $employee->rank === 8)), function ($query) use ($employee) {
                     return $query->where('employee_id', $employee->id ?? 0);
                 })
                 ->get();

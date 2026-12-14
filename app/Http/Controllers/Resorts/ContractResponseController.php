@@ -217,6 +217,12 @@ class ContractResponseController extends Controller
             \Log::warning('Contract accept: vacancy not approved or has no position/department in this resort', ['contract_id' => $contract->id, 'vacancy_id' => $applicant->Parent_v_id]);
             throw new \DomainException(self::NO_PLACEMENT);
         }
+        // W2-B round 4: never into a Closed vacancy or beyond its headcount — refused like a missing placement
+        // (rolled back, HR notified, the candidate told HR will contact them).
+        if ($why = Common::vacancyHireBlockReason($contract->resort_id, $applicant->Parent_v_id, $applicant->id)) {
+            \Log::warning('Contract accept: ' . $why, ['contract_id' => $contract->id, 'vacancy_id' => $applicant->Parent_v_id]);
+            throw new \DomainException(self::NO_PLACEMENT);
+        }
         $hireRank = Common::manningCategoryForVacancy((string) ($placement['vacancy']->employee_type ?? 'Permanant')) !== 'Permanent' ? 0 : $placement['rank'];
         $vacancy = (object) [
             'position_id'   => $placement['position']->id,

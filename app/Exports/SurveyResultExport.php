@@ -10,8 +10,10 @@ use Maatwebsite\Excel\Concerns\WithCustomStartCell;
 use Maatwebsite\Excel\Concerns\WithMapping;
 use Illuminate\Support\Collection;
 
-class SurveyResultExport implements FromCollection, WithHeadings, WithCustomStartCell, WithMapping, WithEvents
+class SurveyResultExport implements FromCollection, WithHeadings, WithCustomStartCell, WithMapping, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $surveyName, $totalRespondents, $responseRate, $avgCompletionTime, $data;
 
     public function __construct($surveyName, $totalRespondents, $responseRate, $avgCompletionTime, $data)

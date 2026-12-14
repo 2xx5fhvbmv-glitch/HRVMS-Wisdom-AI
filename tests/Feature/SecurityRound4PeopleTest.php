@@ -101,8 +101,8 @@ class SecurityRound4PeopleTest extends TestCase
         ]);
         $id = base64_encode((string) $appeal);
 
-        $this->as('supervisor');   // not the submitter, not HR
-        $this->postJson(route('GrievanceAndDisciplinery.Appeals.Withdraw', $id))->assertForbidden();
+        $this->as('supervisor');   // not the submitter, not HR — W2-F: an appeal they may not see is not found
+        $this->postJson(route('GrievanceAndDisciplinery.Appeals.Withdraw', $id))->assertNotFound();
 
         $this->as('employee');
         $this->postJson(route('GrievanceAndDisciplinery.Appeals.Decide', $id), ['decision' => 'Upheld', 'final_status' => 'Resolved'])->assertForbidden();

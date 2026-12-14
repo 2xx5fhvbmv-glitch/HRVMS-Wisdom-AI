@@ -39,7 +39,9 @@ trait PredefinedReportActions
                 return Excel::download(new ReportExport($rows, $columns, $this->markdownToLinesSimple($insights)), $name . '.xlsx');
 
             case 'csv':
-                return Excel::download(new ReportExport($rows, $columns, $this->markdownToLinesSimple($insights)), $name . '.csv');
+                $export = new ReportExport($rows, $columns, $this->markdownToLinesSimple($insights));
+                $export->prefixFormulas = true; // R11-D2: Excel evaluates raw CSV text
+                return Excel::download($export, $name . '.csv');
 
             default:
                 abort(400, 'Unsupported export format');

@@ -352,12 +352,57 @@ class Common
      * position has no permissions yet: access the resort set itself is never
      * overwritten. Returns true when granted.
      */
+    /**
+     * R11-D2: text a spreadsheet would run as a formula (starts with = + - @ tab CR). Numbers like -5 and bare dash
+     * placeholders ("-", "--") are not. Shared by App\Exports\Concerns\EscapesFormulas and the raw CSV writers.
+     */
+    public static function isSpreadsheetFormula($value): bool
+    {
+        return is_string($value) && preg_match('/^[=+\-@\t\r]/', $value) && !is_numeric($value) && !preg_match('/^[-+]+$/', $value);
+    }
+
+    /** R11-D2: a row for fputcsv with formula-like text prefixed by ' (OWASP CSV-injection rule). */
+    public static function csvSafeRow(array $row): array
+    {
+        return array_map(fn ($v) => self::isSpreadsheetFormula($v) ? "'" . $v : $v, $row);
+    }
+
+    /** W1-C: self-scoped pages (each controller narrows to the user's own / own team's data) that every position may view. */
+    public const SELF_SERVICE_PAGE_ROUTES = ['Performance.Review.mySelf', 'Performance.Review.myTeam'];
+
+    /**
+     * W1-C: the View tick on the self-service pages for one position — what 2026_12_11_100000 gave every position that
+     * existed then, for positions created later (ResortPosition::booted). Only missing ticks are inserted.
+     */
+    public static function grantSelfServicePageAccess(int $resortId, int $positionId): void
+    {
+        $viewPerm = config('settings.resort_permissions.view');
+        $deptId = DB::table('resort_positions')->where('resort_id', $resortId)->where('id', $positionId)->value('dept_id');
+        if (!$viewPerm || !$deptId) {
+            return;
+        }
+        foreach (DB::table('module_pages')->whereIn('internal_route', self::SELF_SERVICE_PAGE_ROUTES)->pluck('id') as $pageId) {
+            $has = DB::table('resort_interal_pages_permissions')->where('resort_id', $resortId)->where('position_id', $positionId)
+                ->where('page_id', $pageId)->where('Permission_id', $viewPerm)->exists();
+            if (!$has) {
+                DB::table('resort_interal_pages_permissions')->insert([
+                    'resort_id' => $resortId, 'Dept_id' => $deptId, 'position_id' => $positionId, 'page_id' => $pageId,
+                    'Permission_id' => $viewPerm, 'created_at' => now(), 'updated_at' => now(),
+                ]);
+            }
+        }
+    }
+
     public static function grantDefaultPageAccess(int $resortId, int $positionId): bool
     {
         $deptId = DB::table('resort_positions')->where('resort_id', $resortId)->where('id', $positionId)->value('dept_id');
-        if (!$deptId || DB::table('resort_interal_pages_permissions')->where('resort_id', $resortId)->where('position_id', $positionId)->exists()) {
+        // The self-service view ticks every new position gets (grantSelfServicePageAccess) don't count as "has access".
+        $selfService = DB::table('module_pages')->whereIn('internal_route', self::SELF_SERVICE_PAGE_ROUTES)->pluck('id');
+        if (!$deptId || DB::table('resort_interal_pages_permissions')->where('resort_id', $resortId)->where('position_id', $positionId)
+                ->whereNotIn('page_id', $selfService)->exists()) {
             return false;
         }
+        DB::table('resort_interal_pages_permissions')->where('resort_id', $resortId)->where('position_id', $positionId)->delete(); // replaced below
 
         $modules = DB::table('resort_pagewise_permissions')->where('resort_id', $resortId)->distinct()->pluck('Module_id');
         $pages = DB::table('module_pages')->whereIn('Module_Id', $modules)->where('status', 'Active')->whereNull('deleted_at')->pluck('id');
@@ -371,6 +416,7 @@ class Common
         foreach (array_chunk($rows, 500) as $chunk) {
             DB::table('resort_interal_pages_permissions')->insert($chunk);
         }
+        self::grantSelfServicePageAccess($resortId, $positionId); // put back if the module isn't one the resort has
         return (bool) $rows;
     }
 
@@ -1945,7 +1991,7 @@ class Common
             // FileManageController::ShareFile()) and resolve that instead.
             try {
                 $decrypted = self::decryptFileBytes(StorageHelper::get($admin->signature_img));
-                $tempPath = 'temp/sig_view_' . $admin->id . '_' . time() . '.png';
+                $tempPath = 'temp/decrypted_sig_view_' . $admin->id . '_' . time() . '.png';
                 StorageHelper::put($tempPath, $decrypted);
                 $aws = Self::GetApplicantAWSFile($tempPath);
                 if ($aws['success'] == true) {
@@ -2053,7 +2099,7 @@ class Common
             if ($type == 1) {
                 try {
                     $decrypted = self::decryptFileBytes(StorageHelper::get($sourcePath));
-                    $tempPath = 'temp/sig_view_' . $admin->id . '_' . time() . '.png';
+                    $tempPath = 'temp/decrypted_sig_view_' . $admin->id . '_' . time() . '.png';
                     StorageHelper::put($tempPath, $decrypted);
                     $aws = Self::GetApplicantAWSFile($tempPath);
                     if ($aws['success'] == true) {
@@ -2925,6 +2971,34 @@ class Common
         return ['vacancy' => $vacancy, 'position' => $position, 'dept_id' => (int) $position->dept_id, 'rank' => $position->Rank];
     }
 
+    /**
+     * W2-B (round 4): why a new hire into $vacancyId must be refused — the vacancy is Closed, or its headcount
+     * (Total_position_required) is already filled; null = the hire may go ahead. Filled = the greater of active
+     * employees linked by employees.vacancy_id and applicants at 'Contract Accepted' (same two sources as the
+     * vacancy list's "X of Y hired"); $applicantId (the candidate being hired) is not counted against themselves.
+     */
+    public static function vacancyHireBlockReason($resortId, $vacancyId, $applicantId = null): ?string
+    {
+        $v = DB::table('vacancies')->where('id', $vacancyId)->where('Resort_id', $resortId)->first(['status', 'Total_position_required']);
+        if (!$v) return null;   // callers already refuse a vacancy that isn't this resort's
+        if ($v->status === 'Closed') {
+            return 'This vacancy is closed. Reopen it before hiring into it.';
+        }
+        $required = (int) $v->Total_position_required;
+        if ($required <= 0) return null;
+        $employees = DB::table('employees')->where('resort_id', $resortId)->where('vacancy_id', $vacancyId)
+            ->whereNotIn('status', ['Terminated', 'Inactive'])
+            ->when($applicantId, fn ($q) => $q->where(fn ($w) => $w->whereNull('applicant_id')->orWhere('applicant_id', '!=', $applicantId)))
+            ->count();
+        $accepted = DB::table('applicant_wise_statuses as aws')->join('applicant_form_data as afd', 'afd.id', '=', 'aws.Applicant_id')
+            ->where('afd.resort_id', $resortId)->where('afd.Parent_v_id', $vacancyId)->where('aws.status', 'Contract Accepted')
+            ->when($applicantId, fn ($q) => $q->where('afd.id', '!=', $applicantId))
+            ->distinct()->count('aws.Applicant_id');
+        return max($employees, $accepted) >= $required
+            ? 'This vacancy\'s headcount (' . $required . ') is already filled.'
+            : null;
+    }
+
     public static function TaFinalApproval($resort_id)
     {
         // Unconfigured resorts (no job_advertisements row, or FinalApproval
@@ -3157,7 +3231,7 @@ class Common
                 ->join('resort_positions as t5','t5.id','=','vacancies.position')
                 ->join('resort_admins as t6','t6.id','=','t1.Admin_Parent_id')
                 ->join('job_advertisements as t7', 't7.Resort_id', '=', 'vacancies.Resort_id')
-                ->leftjoin('application_links as t8', 't8.ta_child_id', '=', 't3.id')
+                ->leftjoin('application_links as t8', fn ($j) => $j->on('t8.ta_child_id', '=', 't3.id')->on('t8.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                 ->leftjoin('applicant_form_data as t9', 't9.Parent_v_id', '=', 'vacancies.id')
 
                 ->leftjoin('applicant_wise_statuses as t10', function ($join) {
@@ -6868,6 +6942,42 @@ class Common
     }
 
     /**
+     * W1-A / W2-D (round 4): the one rule for which maintenance requests a portal user may see, shared by every
+     * list and the detail pages. HR department / rank 3 / GM / Engineering EXCOM-HOD-MGR (rank 11) / master admin:
+     * all. Anyone else: requests they raised or
+     * are assigned, requests assigned to someone in their reporting line, and for an HOD/EXCOM
+     * (rank 1/2) requests raised by someone in their scoped departments.
+     */
+    public static function scopeMaintenanceRequestsForViewer($query, $me = null)
+    {
+        if ($me === null) {   // the logged-in portal user; the mobile app passes its employee
+            $user = \Auth::guard('resort-admin')->user();
+            if (!$user) return $query->whereRaw('1 = 0');
+            if (($user->type ?? null) === 'super' || (int) ($user->is_master_admin ?? 0) === 1) return $query;
+            $me = $user->GetEmployee;
+            if (!$me) return $query->whereRaw('1 = 0');
+        }
+        if (self::isHRDepartment($me->Dept_id, $me->resort_id) || in_array((int) $me->rank, [3, 8, 11], true)) return $query;
+        // Engineering EXCOM/HOD/Manager action every request (same people as the maintenance calendar, M6).
+        if (in_array((int) $me->rank, [1, 2, 4], true) && self::isEngineeringDepartment($me->Dept_id, $me->resort_id)) return $query;
+
+        $team = array_values(array_map('intval', (array) self::getSubordinates($me->id)));
+        $deptScope = in_array((int) $me->rank, [1, 2], true) ? self::getScopedDepartmentIds($me) : [];
+        if ($deptScope === null) return $query;
+        return $query->where(function ($q) use ($me, $team, $deptScope) {
+            $q->where('maintanace_requests.Raised_By', $me->id)
+              ->orWhere('maintanace_requests.Assigned_To', $me->id);
+            if ($team) {   // assigned to someone in their reporting line (what the HOD task lists show)
+                $q->orWhereIn('maintanace_requests.Assigned_To', $team);
+            }
+            if ($deptScope) {
+                $q->orWhereIn('maintanace_requests.Raised_By',
+                    Employee::select('id')->where('resort_id', $me->resort_id)->whereIn('Dept_id', $deptScope));
+            }
+        });
+    }
+
+    /**
      * Disciplinary access gate (security audit D-04, product decision
      * 2026-09-27): HR full access (settings, create, edit, close, reports);
      * GM read-only on cases/reports, never settings — canAccessDisciplinary()
@@ -7072,7 +7182,7 @@ class Common
      * wrongly admitted e.g. L&D managers to Payroll reports and gave every
      * HOD their own department's data regardless of whether their
      * department should see that module's reports at all:
-     *   - payroll: HR + Finance only (Common::canAccessPayroll()), whole
+     *   - payroll: HR + Finance HOD/EXCOM only (R11-D1: canViewSalaryReportColumns()), whole
      *     resort (not narrowed to their own department — payroll isn't
      *     organised by the viewer's department). GM/HOD get no access.
      *   - visa: HR full, Finance (money + read), GM (read-only) — the same
@@ -7095,12 +7205,49 @@ class Common
      */
     public static function canRunReport(string $access)
     {
+        // R11-D1 (founder 2026-12-13): L&D leadership no longer gets resort-wide reports through
+        // hasFullDataAccess() — whole resort is HR (isHR, incl. master admin) or the GM; anyone else their own
+        // department. Grievance follows the grievance rule (W2-F).
+        $emp = optional(\Auth::guard('resort-admin')->user())->GetEmployee;
+        $wholeResort = self::isHR() || ($emp && (int) $emp->rank === 8);
         return match ($access) {
-            'payroll' => self::canAccessPayroll() ? null : false,
+            'payroll' => self::canViewSalaryReportColumns() ? null : false,   // R11-D1: pay data = HR/Finance HOD/EXCOM
             'visa' => self::canAccessVisa() ? null : false,
             'budget' => in_array(self::budgetAccessLevel(), ['full', 'approve'], true) ? null : false,
-            'grievance', 'disciplinary', 'incident' => self::hasFullDataAccess() ? null : false,
-            default => self::hasFullDataAccess() ? null : (self::getScopedDepartmentIds() ?: false),
+            'grievance' => self::isGrievanceHR() ? null : false,
+            'disciplinary', 'incident' => $wholeResort ? null : false,
+            default => $wholeResort ? null : (($emp && $emp->Dept_id) ? [(int) $emp->Dept_id] : false),
+        };
+    }
+
+    /** R11-D1 (founder 2026-12-13): salary report columns — HR or Finance department HOD/EXCOM, master admin. */
+    public static function canViewSalaryReportColumns(): bool
+    {
+        $user = \Auth::guard('resort-admin')->user();
+        if (!$user) return false;
+        if (($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)) return true;
+        $emp = $user->GetEmployee;
+        return $emp && in_array((int) $emp->rank, [1, 2], true)
+            && (self::isHRDepartment($emp->Dept_id, $emp->resort_id) || self::isFinanceDepartment($emp->Dept_id, $emp->resort_id));
+    }
+
+    /** R11-D1: passport / personal-data report columns — HR department EXCOM, HOD or Manager, master admin. */
+    public static function canViewPersonalReportColumns(): bool
+    {
+        $user = \Auth::guard('resort-admin')->user();
+        if (!$user) return false;
+        if (($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)) return true;
+        $emp = $user->GetEmployee;
+        return $emp && in_array((int) $emp->rank, [1, 2, 4], true) && self::isHRDepartment($emp->Dept_id, $emp->resort_id);
+    }
+
+    /** R11-D1: a config/report_fields.php field tagged 'restrict' => 'salary'|'personal' needs that right. */
+    public static function mayViewReportField(array $fieldDef): bool
+    {
+        return match ($fieldDef['restrict'] ?? null) {
+            'salary'   => self::canViewSalaryReportColumns(),
+            'personal' => self::canViewPersonalReportColumns(),
+            default    => true,
         };
     }
 
@@ -9708,6 +9855,80 @@ class Common
                                             return $array;
     }
 
+    /**
+     * W2-F (founder rule 2026-12-12): who reviews grievances. Master admin, rank 3 (HR), anyone in the HR
+     * department, or the designated HR position. Page permission is checked separately (the resort's choice).
+     * Not the GM — the GM only sees cases escalated to them ({@see scopeGrievancesForViewer}).
+     */
+    public static function isGrievanceHR($employee = null): bool
+    {
+        if ($employee === null) {
+            $user = \Auth::guard('resort-admin')->user();
+            if (!$user) return false;
+            if (($user->type ?? null) === 'super' || ($user->is_master_admin ?? 0)) {
+                return true;
+            }
+            $employee = $user->GetEmployee ?? null;
+        }
+        if (!$employee) return false;
+        $rank = (int) $employee->rank;
+        $hrDept = $rank !== 8 && self::isHRDepartment($employee->Dept_id ?? null, $employee->resort_id ?? null);
+        if (($hrDept && in_array($rank, [1, 2, 4], true)) || self::holdsDesignatedHrPosition($employee)) {
+            return true;
+        }
+        if ($rank !== 3 && !$hrDept) return false;
+        // Rank 3 and other HR-department staff: on the portal the resort's Grievance page permission decides;
+        // the mobile app has no page grid (no portal login there).
+        $me = optional(\Auth::guard('resort-admin')->user())->GetEmployee;
+        if ($me && (int) $me->id === (int) $employee->id) {
+            return self::checkRouteWisePermission('GrievanceAndDisciplinery.grivance.GrivanceIndex', config('settings.resort_permissions.view'));
+        }
+        return !\Auth::guard('resort-admin')->check();
+    }
+
+    /**
+     * W2-F: limit a grievance_submission_models query to the cases $employee may see — all for grievance HR,
+     * escalated (SentToGM) ones for the GM, and those assigned to a committee $employee sits on.
+     * $employee null = the logged-in portal user.
+     */
+    public static function scopeGrievancesForViewer($query, $employee = null)
+    {
+        if ($employee === null) {
+            if (self::isGrievanceHR()) return $query;
+            $employee = optional(\Auth::guard('resort-admin')->user())->GetEmployee;
+        } elseif (self::isGrievanceHR($employee)) {
+            return $query;
+        }
+        $empId = $employee->id ?? 0;
+        $isGm = $employee && (int) $employee->rank === 8;
+        $committeeIds = GrievanceCommitteeMemberChild::where('Committee_Member_Id', $empId)->pluck('Parent_id');
+        return $query->where(function ($q) use ($isGm, $committeeIds) {
+            $q->whereIn('grivance_submission_models.id', GrivanceInvestigationModel::whereIn('Committee_id', $committeeIds)->select('Grievance_s_id'))
+              ->orWhereIn('grivance_submission_models.Committee_id', $committeeIds);
+            if ($isGm) {
+                $q->orWhere('grivance_submission_models.SentToGM', 'Yes');
+            }
+        });
+    }
+
+    /** W2-F / R11-M3: one grievance case, same rule as {@see scopeGrievancesForViewer}. */
+    public static function canAccessGrievance($grievance, $employee = null): bool
+    {
+        if (!$grievance) return false;
+        return self::scopeGrievancesForViewer(
+            GrivanceSubmissionModel::where('grivance_submission_models.id', $grievance->id), $employee
+        )->exists();
+    }
+
+    /** W2-F: may $viewerEmployeeId see who filed this grievance (confidential/anonymous unless disclosed to them). */
+    public static function canViewGrievanceIdentity($grievance, $viewerEmployeeId): bool
+    {
+        $to = $grievance->Identity_Disclosed_To ?? [];
+        if (!is_array($to)) $to = json_decode($to ?: '[]', true) ?: [];
+        return !in_array($grievance->Grivance_Submission_Type, ['Yes', 'No'], true)
+            || in_array($viewerEmployeeId, $to);
+    }
+
     public static function ResortNotification($user_id,$resort_id)
     {
         // Notifications are always scoped to the explicit recipient (user_id).
@@ -10041,6 +10262,7 @@ class Common
         return Employee::where('resort_id', $resort_id)
             ->whereIn('Dept_id', $hrDeptIds)
             ->whereIn('rank', [1, 2])
+            ->where('status', 'Active')   // W2-C round 4: never a departed HR head
             ->orderBy('id')
             ->first();
     }
@@ -10196,6 +10418,10 @@ class Common
     public static function FilePermissions($File_id,$resort,$TypeOfFolder =null)
     {
         $array=[];
+        // R11-M1: whatever the caller's rank, the file must belong to their resort.
+        if (!ChildFileManagement::where('unique_id', $File_id)->where('resort_id', $resort->resort_id ?? null)->exists()) {
+            return false;
+        }
         if($resort->type == "Supper")
         {
             $hr = $this->FindResortHR($resort->resort->resort);
@@ -10326,12 +10552,16 @@ class Common
                     $Department_id = $resort->GetEmployee->Dept_id;
                     $Position_id = $resort->GetEmployee->Position_id;
                     $Emp_id = $resort->GetEmployee->Emp_id;
-                    $FolderExits = ChildFileManagement::join('filemangement_systems as t1','t1.id',"=",'child_file_management.Parent_File_ID')
-                                                        // ->where("child_file_management.Parent_File_ID",$File_structure->id)
-                                                        ->where("t1.resort_id"   , $resort->resort_id)
-                                                        ->where('child_file_management.unique_id', $File_id)
-                                                        ->first('t1.Folder_Name');
-                        if(isset($FolderExits) && $Emp_id == $FolderExits->Folder_Name)
+                    // W2-A: the owner is whoever's root (UnderON 0, categorized, named their Emp_id) the file sits
+                    // under at any depth — not whoever a sub-folder happens to be named after.
+                    $FolderExits = FilemangementSystem::where('resort_id', $resort->resort_id)
+                        ->where('id', ChildFileManagement::where('resort_id', $resort->resort_id)->where('unique_id', $File_id)->value('Parent_File_ID'))
+                        ->first();
+                    for ($depth = 0; $FolderExits && (int) $FolderExits->UnderON !== 0 && $depth < 50; $depth++) {
+                        $FolderExits = FilemangementSystem::where('resort_id', $resort->resort_id)->where('id', $FolderExits->UnderON)->first();
+                    }
+                        if(isset($FolderExits) && (int) $FolderExits->UnderON === 0 && $FolderExits->Folder_Type === 'categorized'
+                            && !empty($Emp_id) && $Emp_id == $FolderExits->Folder_Name)
                         {
                             $Employee = Employee::where("Dept_id",$Department_id)
                                         ->where("Position_id",$Position_id)
@@ -13177,7 +13407,8 @@ class Common
     public static function GetResortPositionWiseRank($position_id,$position_rank, $resort_id)
     {
 
-        $ResortPosition = ResortPosition::where('resort_id', $resort_id)->where('id', $position_id)->first(['position_title', 'employee_category']);
+        // 'Rank' was not selected, so the "not a GM position" check below was always true.
+        $ResortPosition = ResortPosition::where('resort_id', $resort_id)->where('id', $position_id)->first(['position_title', 'employee_category', 'Rank']);
         if($ResortPosition)
         {
             // WP1 — a Casual/Intern position must never be reassigned a
@@ -13185,6 +13416,12 @@ class Common
             // Officer" hire would otherwise silently become rank 10 here).
             if (!empty($ResortPosition->employee_category)) {
                 return 0;
+            }
+            // W2-C (round 4): the title stamps below hand out HR (3), Finance (7), Security (10), Engineering-head
+            // (11) and Clinic (12) rights — only the HR head / master admin may grant them; anyone else keeps the
+            // position's own rank.
+            if (!self::mayGrantHrRights()) {
+                return $position_rank;
             }
             if($ResortPosition->Rank != 8)   // not a gm rank
             {

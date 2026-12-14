@@ -11,8 +11,10 @@ use App\Models\SurveyEmployee;
 use App\Models\ParentSurvey;
 use App\Helpers\Common;
 
-class SurveyDownloadQuestionAndAns implements FromView
+class SurveyDownloadQuestionAndAns implements FromView, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $survey_id;
     protected $resort;
 

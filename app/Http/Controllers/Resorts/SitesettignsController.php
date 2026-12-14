@@ -143,7 +143,7 @@ class SitesettignsController extends Controller
                     //   served.
                     if ($request->hasFile('profile_picture')) {
                         $logoFile = $request->file('profile_picture');
-                        $ext      = $logoFile->getClientOriginalExtension();
+                        $ext      = Common::imageExtension($logoFile); // R11-D4: from the content, not the client name
                         $fileName = 'brand_logo_' . time() . '.' . $ext;
                         $basePath = config('settings.brand_logo_folder');
                         $driver   = config('settings.storage_driver');

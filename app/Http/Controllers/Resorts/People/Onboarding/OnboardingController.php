@@ -247,6 +247,10 @@ class OnboardingController extends Controller
                 'message' => 'Cannot create the employee: the vacancy for this candidate is not approved or is missing a department or position.',
             ], 422);
         }
+        // W2-B round 4: never into a Closed vacancy or beyond its headcount (this candidate not counted).
+        if ($why = \App\Helpers\Common::vacancyHireBlockReason($resort_id, $vacancy->id, $applicant->id)) {
+            return response()->json(['success' => false, 'message' => $why], 422);
+        }
         // Verify-2 M3: hiring into an HR-rights position is HR head / master admin only.
         if (!\App\Helpers\Common::canAssignToPosition($placement['position'])) {
             return response()->json([
@@ -274,21 +278,21 @@ class OnboardingController extends Controller
                 // Distinguish "the TA email itself collides" from "the HR-typed
                 // replacement also collides" so the prompt copy can adapt.
                 $isOverride = $overrideEmail !== '';
+                // R11-L7: name the holder only when the account is in this resort — never reveal who uses an email elsewhere.
+                $ownerName = (int) $emailOwner->resort_id === (int) $resort_id
+                    ? trim($emailOwner->first_name . ' ' . $emailOwner->last_name) : null;
+                $usedBy = $ownerName !== null ? $ownerName : 'another account';
                 return response()->json([
                     'success'           => false,
                     'code'              => 'email_collision',
                     'applicant_name'    => $applicantName,
                     'conflicting_email' => $applicantEmail,
-                    'owner_name'        => trim($emailOwner->first_name . ' ' . $emailOwner->last_name),
+                    'owner_name'        => $ownerName,
                     'is_override'       => $isOverride,
                     'message'           => $isOverride
-                        ? 'The email "' . $applicantEmail . '" is also taken (used by '
-                            . trim($emailOwner->first_name . ' ' . $emailOwner->last_name)
-                            . '). Try a different one.'
+                        ? 'The email "' . $applicantEmail . '" is also taken (used by ' . $usedBy . '). Try a different one.'
                         : 'Cannot create an employee record for ' . $applicantName
-                            . ' — the email "' . $applicantEmail . '" is already used by another account ('
-                            . trim($emailOwner->first_name . ' ' . $emailOwner->last_name)
-                            . ').',
+                            . ' — the email "' . $applicantEmail . '" is already used by ' . $usedBy . '.',
                 ], 422);
             }
         }
@@ -1389,8 +1393,9 @@ class OnboardingController extends Controller
                 'approx_time' => 'required|string|max:255',
 
                 // Employee assignments (always required)
-                'pickup_employee_id' => 'required|exists:employees,id',
-                'accompany_medical_employee_id' => 'required|exists:employees,id',
+                // R11-L8: escorts must be this resort's employees.
+                'pickup_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
+                'accompany_medical_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
 
                 // Files (always required)
                 'entry_pass_file' => 'required|file|mimes:pdf',
@@ -1594,7 +1599,7 @@ class OnboardingController extends Controller
             }
 
             // Notify pickup assigned employee
-            $pickupEmployee = Employee::find($onboardingItinerary->pickup_employee_id);
+            $pickupEmployee = Employee::where('resort_id', $this->resort->resort_id)->find($onboardingItinerary->pickup_employee_id);
             if ($pickupEmployee && $pickupEmployee->resortAdmin) {
                 $msg = "🚐 The onboarding itinerary for your pickup assignment has been {$verb}.\n" .
                     "👤 Employee: {$employee->resortAdmin->full_name}\n" .
@@ -1612,7 +1617,7 @@ class OnboardingController extends Controller
             }
 
             // Notify medical accompany employee
-            $medicalEmployee = Employee::find($onboardingItinerary->accompany_medical_employee_id);
+            $medicalEmployee = Employee::where('resort_id', $this->resort->resort_id)->find($onboardingItinerary->accompany_medical_employee_id);
             if ($medicalEmployee && $medicalEmployee->resortAdmin) {
                 $msg = "🏥 The onboarding itinerary for your medical accompaniment assignment has been {$verb}.\n" .
                     "👤 Employee: {$employee->resortAdmin->full_name}\n" .
@@ -2030,8 +2035,9 @@ class OnboardingController extends Controller
                 'approx_time' => 'required',
 
                 // Employee assignments (always required)
-                'pickup_employee_id' => 'required|exists:employees,id',
-                'accompany_medical_employee_id' => 'required|exists:employees,id',
+                // R11-L8: escorts must be this resort's employees.
+                'pickup_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
+                'accompany_medical_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
 
                 // Files (conditionally required)
                 'entry_pass_file' => 'sometimes|file|mimes:pdf',

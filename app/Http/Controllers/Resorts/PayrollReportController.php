@@ -36,6 +36,11 @@ class PayrollReportController extends Controller
         $this->middleware('payroll.access');
 
         $this->resort = auth()->guard('resort-admin')->user();
+        // R11-D1 (founder 2026-12-13): pay data only for HR / Finance department HOD/EXCOM and the master admin
+        // (payroll.access also admits every HR and Finance staff member).
+        if ($this->resort && !Common::canViewSalaryReportColumns()) {
+            abort(403, 'Unauthorized access');
+        }
     }
 
     private function registry(): array

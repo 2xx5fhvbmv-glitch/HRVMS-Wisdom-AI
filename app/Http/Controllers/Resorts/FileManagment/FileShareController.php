@@ -578,7 +578,9 @@ class FileShareController extends Controller
                 return false;
             }
             if ($folder->Folder_Type !== 'categorized') {
-                return true; // uncategorized/shared folders — resort scoping is enough
+                // R11-L3: sharing an uncategorized (admin) folder hands out everything in it past the
+                // permission grid, so only the File Management privileged group (HR heads, master admin) may.
+                return Common::isFileManagementPrivileged();
             }
             $actor = $this->resort->GetEmployee;
             // FM-04: privileged set is now Common::isFileManagementPrivileged()

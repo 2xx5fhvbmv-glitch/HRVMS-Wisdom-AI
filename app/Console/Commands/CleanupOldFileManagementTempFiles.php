@@ -19,25 +19,26 @@ class CleanupOldFileManagementTempFiles extends Command
 {
     protected $signature = 'filemanagement:cleanup-temp-files';
 
-    protected $description = 'Delete decrypted temp/decrypted_* and temp/share_* copies older than 1 hour.';
+    protected $description = 'Delete transient temp/ copies older than 1 hour (applicant draft videos: 1 day).';
 
     public function handle()
     {
         $cutoff = Carbon::now()->subHour();
         $deleted = 0;
 
+        // R11-D5: everything under temp/ is a transient copy, whatever its name (decrypted_*, share_*, older
+        // sig_view_* copies...). Applicant draft videos (temp/applicant-drafts/) live for a day so a half-filled
+        // public application form can still be finished.
+        $draftCutoff = Carbon::now()->subDay();
         foreach (StorageHelper::allFiles('temp') as $path) {
-            $basename = basename($path);
-            if (strpos($basename, 'decrypted_') !== 0 && strpos($basename, 'share_') !== 0) {
-                continue;
-            }
+            $limit = str_starts_with($path, 'temp/applicant-drafts/') ? $draftCutoff : $cutoff;
             $modified = StorageHelper::disk()->lastModified($path);
-            if ($modified !== false && Carbon::createFromTimestamp($modified)->lt($cutoff)) {
+            if ($modified !== false && Carbon::createFromTimestamp($modified)->lt($limit)) {
                 StorageHelper::delete($path);
                 $deleted++;
             }
         }
 
-        $this->info("Deleted {$deleted} decrypted temp file(s) older than 1 hour.");
+        $this->info("Deleted {$deleted} temp file(s).");
     }
 }

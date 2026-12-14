@@ -11,8 +11,10 @@ use DB;
 use Auth;
 use Common;
 
-class AllowanceTemplateExport implements FromCollection, WithHeadings, WithEvents
+class AllowanceTemplateExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function headings(): array
     {
         return [

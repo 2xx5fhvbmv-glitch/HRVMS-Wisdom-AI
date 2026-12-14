@@ -30,7 +30,7 @@ class AnnouncementReportController extends Controller
         // on the generic 'Reports' permission tick, so anyone HR granted
         // basic Reports access to could read this module's data regardless
         // of whether they have access to the module itself.
-        if ($this->resort && !Common::hasFullDataAccess()) {
+        if ($this->resort && Common::canRunReport('general') !== null) {   // R11-D1: HR / GM / master admin (hasFullDataAccess also admitted L&D leadership)
             abort(403, 'Unauthorized access');
         }
     }

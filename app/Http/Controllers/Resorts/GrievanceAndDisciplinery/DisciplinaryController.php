@@ -123,14 +123,14 @@ class DisciplinaryController extends Controller
         }
         else
         {
-            // HR / GM and any other rank with view permission see the
-            // resort-wide list (cases not yet resolved/rejected). The page
-            // itself is gated by the permission check above, so falling
-            // through here is safe.
+            // HR / GM see the resort-wide list (cases not yet resolved/rejected). Any other rank (W2-F round 4:
+            // was every MGR/SUP/line worker with the page tick) sees only the cases canAccessCase() allows —
+            // their committee's cases and the ones they created, the same rule as the case page.
             $DisciplinarySubmissionModel= disciplinarySubmit::with(['category','offence','GetEmployee'])
             ->whereNotIn('status',['resolved','rejected'])
             ->where('resort_id',$this->resort->resort_id)
-            ->get();
+            ->get()
+            ->filter(fn ($row) => $this->canAccessCase($row))->values();
         }
            
 

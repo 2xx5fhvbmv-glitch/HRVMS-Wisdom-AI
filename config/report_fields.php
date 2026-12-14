@@ -35,6 +35,10 @@
 |   'cast' => 'money'        -> number_format(2) + currency from 'currency_col'
 |                               (salaries are held per-employee in USD or MVR)
 |
+| Optional 'restrict' on any field (R11-D1, founder 2026-12-13) — Common::mayViewReportField():
+|   'restrict' => 'salary'   -> only HR / Finance department HOD/EXCOM (and master admin)
+|   'restrict' => 'personal' -> passport & personal data: only HR department EXCOM/HOD/Manager
+|
 | This list is ALSO the security allow-list: ReportController only ever runs a
 | query against a table/field that appears here, so the builder can never reach
 | a table or column that isn't deliberately exposed.
@@ -63,13 +67,13 @@ return [
                 'Contract Type'      => ['col' => 'contract_type'],
                 'Status'             => ['col' => 'status'],
                 'Joining Date'       => ['col' => 'joining_date', 'cast' => 'date'],
-                'Date of Birth'      => ['col' => 'dob', 'cast' => 'date'],
-                'Marital Status'     => ['col' => 'marital_status'],
+                'Date of Birth'      => ['col' => 'dob', 'cast' => 'date', 'restrict' => 'personal'],
+                'Marital Status'     => ['col' => 'marital_status', 'restrict' => 'personal'],
                 'Probation Status'   => ['col' => 'probation_status'],
                 'Probation End Date' => ['col' => 'probation_end_date', 'cast' => 'date'],
                 'Confirmation Date'  => ['col' => 'confirmation_date', 'cast' => 'date'],
-                'Basic Salary'       => ['col' => 'basic_salary', 'cast' => 'money', 'currency_col' => 'basic_salary_currency'],
-                'Passport Number'    => ['col' => 'passport_number'],
+                'Basic Salary'       => ['col' => 'basic_salary', 'cast' => 'money', 'currency_col' => 'basic_salary_currency', 'restrict' => 'salary'],
+                'Passport Number'    => ['col' => 'passport_number', 'restrict' => 'personal'],
                 'Work Location'      => ['col' => 'work_location'],
             ],
         ],
@@ -88,7 +92,7 @@ return [
                 'Reason'             => ['col' => 'reason_for_transfer'],
                 'Effective Date'     => ['col' => 'effective_date', 'cast' => 'date'],
                 'Transfer Status'    => ['col' => 'transfer_status'],
-                'Proposed Salary'    => ['col' => 'proposed_salary'],
+                'Proposed Salary'    => ['col' => 'proposed_salary', 'restrict' => 'salary'],
                 'Status'             => ['col' => 'status'],
             ],
         ],
@@ -103,10 +107,10 @@ return [
                 'Current Position'  => ['lookup' => 'resort_positions', 'fk' => 'current_position_id', 'name' => 'position_title'],
                 'New Position'      => ['lookup' => 'resort_positions', 'fk' => 'new_position_id',     'name' => 'position_title'],
                 'Effective Date'    => ['col' => 'effective_date', 'cast' => 'date'],
-                'Current Salary'    => ['col' => 'current_salary'],
-                'New Salary'        => ['col' => 'new_salary'],
-                'Increment Amount'  => ['col' => 'salary_increment_amount'],
-                'Increment Percent' => ['col' => 'salary_increment_percent'],
+                'Current Salary'    => ['col' => 'current_salary', 'restrict' => 'salary'],
+                'New Salary'        => ['col' => 'new_salary', 'restrict' => 'salary'],
+                'Increment Amount'  => ['col' => 'salary_increment_amount', 'restrict' => 'salary'],
+                'Increment Percent' => ['col' => 'salary_increment_percent', 'restrict' => 'salary'],
                 'Status'            => ['col' => 'status'],
             ],
         ],
@@ -253,11 +257,11 @@ return [
                 'First Name'         => ['col' => 'first_name'],
                 'Last Name'          => ['col' => 'last_name'],
                 'Gender'             => ['col' => 'gender'],
-                'Date of Birth'      => ['col' => 'dob', 'cast' => 'date'],
+                'Date of Birth'      => ['col' => 'dob', 'cast' => 'date', 'restrict' => 'personal'],
                 'Email'              => ['col' => 'email'],
                 'Mobile Number'      => ['col' => 'mobile_number'],
                 'Country'            => ['col' => 'country'],
-                'Marital Status'     => ['col' => 'marital_status'],
+                'Marital Status'     => ['col' => 'marital_status', 'restrict' => 'personal'],
                 'Application Date'   => ['col' => 'Application_date', 'cast' => 'date'],
                 'Employment Status'  => ['col' => 'employment_status'],
                 'Applicant Source'   => ['col' => 'Applicant_Source'],

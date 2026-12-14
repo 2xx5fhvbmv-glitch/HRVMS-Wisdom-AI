@@ -3551,9 +3551,11 @@ class ConfigurationController extends Controller
             ->rawColumns(['CreateNewTemplate','date','CommiteeMembers','Action'])
             ->make(true);
         }
+        // W2-F: HR may delegate a grievance to a committee of any rank — the edit list now offers the same
+        // people as the create form (any active employee of the resort), not only ranks 1/2/3/8.
         $CommitteeMembers = Employee::join('resort_admins as t1',"t1.id","=","employees.Admin_Parent_id")
                                     ->where("t1.resort_id",$this->resort->resort_id)
-                                    ->whereIn('employees.rank',[1,2,3,8])
+                                    ->where('employees.status', 'Active')
                                     ->get(['t1.first_name','t1.last_name','t1.profile_picture','employees.*']);
         return view('resorts.GrievanceAndDisciplinery.configuration.Grievance.IndexGrivanceCommittees',compact('CommitteeMembers','page_title'));
 

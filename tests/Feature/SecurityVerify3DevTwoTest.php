@@ -101,33 +101,41 @@ class SecurityVerify3DevTwoTest extends TestCase
         $this->api('hod.fnb');
         $this->getJson("/api/accommodation/maintenance-request-details/{$key}")->assertForbidden();
         $this->api('employee');
-        $this->getJson("/api/accommodation/maintenance-request-details/{$key}")->assertOk()->assertJsonMissing(['message' => 'You are not allowed to view this maintenance request.']);
+        // Verify-4: the content, not just a 200 (the 'not found' branch also answers 200).
+        $this->getJson("/api/accommodation/maintenance-request-details/{$key}")->assertOk()->assertJsonPath('status', true)
+            ->assertJsonPath('maintanace_request.id', $id)->assertJsonPath('maintanace_request.descriptionIssues', 'Leaking tap');
     }
 
-    // L2: removal and leaver cut-off tell the member's own channel; an orphaned group gets a new admin.
+    // L2: removal and leaver cut-off tell the member's own channel; an orphaned group gets a new admin — verify-4 W2-D:
+    // the most senior remaining member: GM (8) and EXCOM (1) before HOD (2) and MGR (4), not the earliest (Room Attendant, rank 6).
     public function test_l2_removed_member_is_told_and_orphaned_group_gets_an_admin()
     {
         Event::fake([ChatMemberRemoved::class]);
         $owner = $this->emp('hod.fnb');
         $first = $this->emp('employee')->resortAdmin;
         $second = $this->emp('supervisor')->resortAdmin;
+        $manager = $this->emp('manager')->resortAdmin;
+        $hod = $this->emp('hod.housekeeping')->resortAdmin;
+        $heir = $this->emp('gm')->resortAdmin;
+        $this->assertSame(8, (int) $this->emp('gm')->rank);
         $gid = DB::table('chat_group')->insertGetId(['resort_id' => $this->resortId, 'name' => 'V3', 'created_by' => $owner->resortAdmin->id, 'created_at' => now(), 'updated_at' => now()]);
         $row = fn ($id, $role) => ['chat_group_id' => $gid, 'user_id' => $id, 'role' => $role, 'joined_at' => now(), 'created_at' => now(), 'updated_at' => now()];
-        DB::table('chat_group_member')->insert([$row($owner->resortAdmin->id, 'admin'), $row($first->id, 'member'), $row($second->id, 'member')]);
+        DB::table('chat_group_member')->insert([$row($owner->resortAdmin->id, 'admin'), $row($first->id, 'member'), $row($second->id, 'member'), $row($manager->id, 'member'), $row($hod->id, 'member'), $row($heir->id, 'member')]);
 
         $this->as('hod.fnb')->postJson(route('resort.chat.removeMember', $gid), ['member_id' => $second->id])->assertOk();
         Event::assertDispatched(ChatMemberRemoved::class, fn ($e) => $e->userId === $second->id && $e->groupId === $gid
-            && $e->broadcastOn()->name === 'private-chat.' . $second->id);
+            && $e->broadcastOn()->name === 'private-chat.' . $second->id
+            && $e->broadcastWith() === ['type' => 'group', 'type_id' => $gid, 'status' => 'removed']);
 
         DB::table('employees')->where('id', $owner->id)->update(['status' => 'Inactive']);   // no model hook: call it directly
         Employee::cutOffLeaver($owner->id);
         Event::assertDispatched(ChatMemberRemoved::class, fn ($e) => $e->userId === $owner->resortAdmin->id && $e->groupId === $gid);
-        $this->assertSame($first->id, (int) DB::table('chat_group')->where('id', $gid)->value('created_by'));
-        $this->assertSame('admin', DB::table('chat_group_member')->where('chat_group_id', $gid)->where('user_id', $first->id)->whereNull('deleted_at')->value('role'));
+        $this->assertSame($heir->id, (int) DB::table('chat_group')->where('id', $gid)->value('created_by'));
+        $this->assertSame('admin', DB::table('chat_group_member')->where('chat_group_id', $gid)->where('user_id', $heir->id)->whereNull('deleted_at')->value('role'));
+        $this->assertSame('member', DB::table('chat_group_member')->where('chat_group_id', $gid)->where('user_id', $first->id)->whereNull('deleted_at')->value('role'));
+        // The new admin can now manage the group.
+        $this->as('gm')->postJson(route('resort.chat.removeMember', $gid), ['member_id' => $first->id])->assertOk();
         $this->assertFalse(DB::table('chat_group_member')->where('chat_group_id', $gid)->where('user_id', $owner->resortAdmin->id)->whereNull('deleted_at')->exists());
-
-        $js = file_get_contents(resource_path('views/resorts/partials/wisdom-chat.blade.php'));
-        $this->assertStringContainsString(".listen('ChatMemberRemoved', handleRemovedFromGroup)", $js);
     }
 
     // L3: reserved names on rename (web + mobile, incl. the next Emp_id); own root = UnderON 0; owner uploads/shares in
@@ -241,7 +249,8 @@ class SecurityVerify3DevTwoTest extends TestCase
         $ensure = require database_path('migrations/2026_12_07_100100_ensure_performance_menu_pages.php');
         DB::table('modules')->where('id', $moduleId)->update(['module_name' => 'Performance (renamed)']);
         $ensure->up();
-        $this->assertFalse(DB::table('module_pages')->where('internal_route', 'Performance.bonusConfig')->exists(), 'no Performance module, nothing inserted');
+        // Verify-4 W1-C: a renamed module is still found through its Performance.Hrdashboard page.
+        $this->assertSame((int) $moduleId, (int) DB::table('module_pages')->where('internal_route', 'Performance.bonusConfig')->value('Module_Id'), 'renamed module found by its dashboard page');
         DB::table('modules')->where('id', $moduleId)->update(['module_name' => 'Performance']);
         $ensure->up();
         $this->assertSame((int) $moduleId, (int) DB::table('module_pages')->where('internal_route', 'Performance.bonusConfig')->value('Module_Id'));

@@ -388,7 +388,12 @@ class PayslipController extends Controller
 
             // Send the email
             if (file_exists($pdfPath)) {
-                Mail::to($employee->resortAdmin->email)->send(new SharePayslipMail($employee, $month, $year, $pdfPath, $fileName));
+                // Temp copy only — never leave payslips in storage/app (R11-H1).
+                try {
+                    Mail::to($employee->resortAdmin->email)->send(new SharePayslipMail($employee, $month, $year, $pdfPath, $fileName));
+                } finally {
+                    @unlink($pdfPath);
+                }
                 return response()->json(['success' => true, 'message' => 'Payslip shared successfully.']);
 
             } else {
@@ -1287,6 +1292,9 @@ class PayslipController extends Controller
         $filename = preg_replace('/[^A-Za-z0-9_-]/', '_', $finalSettlement->reference_no ?? ('FS-' . $finalSettlement->id)) . '.pdf';
         $pdfPath  = $dir . '/' . $filename;
         file_put_contents($pdfPath, $pdf->output());
+        if (empty(optional(optional($finalSettlement->employee)->resortAdmin)->email)) {
+            @unlink($pdfPath); // nobody to send to; don't leave it on disk (R11-H1)
+        }
 
         // Persist the path on the settlement row so the list page can
         // surface a "Download PDF" button without re-rendering.
@@ -1328,7 +1336,11 @@ class PayslipController extends Controller
         if (!empty($financeCc)) {
             $pending->cc($financeCc);
         }
-        $pending->send($mailable);
+        try {
+            $pending->send($mailable);
+        } finally {
+            @unlink($pdfPath); // temp copy only (R11-H1)
+        }
     }
 
     public function settlementList()

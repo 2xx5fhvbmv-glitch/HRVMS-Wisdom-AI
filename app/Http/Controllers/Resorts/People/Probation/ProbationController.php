@@ -1055,7 +1055,12 @@ class ProbationController extends Controller
         // (the short notification) instead of $letterContent (the full
         // formal letter) per HR's separation request.
         if (file_exists($pdfPath)) {
-            Mail::to($employee->resortAdmin->email)->send(new ProbationLetterMail($employee, $pdfPath, $type, $resort, $fileName, $emailBody));
+            // Temp copy only — never leave letters in storage/app (R11-H1).
+            try {
+                Mail::to($employee->resortAdmin->email)->send(new ProbationLetterMail($employee, $pdfPath, $type, $resort, $fileName, $emailBody));
+            } finally {
+                @unlink($pdfPath);
+            }
             return response()->json(['success' => true, 'message' => 'Letter sent successfully.']);
         } else {
             // Log or return error

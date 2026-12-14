@@ -14,8 +14,10 @@ use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use Illuminate\Support\Enumerable;
 
-class LeaveSheet implements FromCollection, WithHeadings, WithEvents
+class LeaveSheet implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public $resort_id, $division, $department, $section, $position, $start_date, $end_date;
 
     public function __construct($resort_id, $division, $department, $section, $position, $start_date = null, $end_date = null)

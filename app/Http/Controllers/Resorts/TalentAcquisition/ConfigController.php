@@ -81,15 +81,21 @@ class ConfigController extends Controller
         return $rank;
     }
 
-    /** Verify-3 M3: the caller's own Active stage row of the request $childId belongs to (this resort only). */
-    private function ownActiveStageRow($childId, int $effectiveRank): ?TAnotificationChild
+    /**
+     * Verify-3 M3: the caller's own open stage row of the request $childId belongs to (this resort only).
+     * W2-B round 4: only once every earlier stage (lower rank code: 3 HR -> 7 Finance -> 8 GM) is Approved /
+     * ForwardedToNext — the same order check approval has; $statuses lets the stage holder act on their own Hold row.
+     */
+    private function ownActiveStageRow($childId, int $effectiveRank, array $statuses = ['Active']): ?TAnotificationChild
     {
         $parentId = TAnotificationChild::where('id', $childId)
             ->whereIn('Parent_ta_id', TAnotificationParent::where('Resort_id', $this->resort->resort_id)->select('id'))
             ->value('Parent_ta_id');
-        return $parentId
-            ? TAnotificationChild::where('Parent_ta_id', $parentId)->where('Approved_By', $effectiveRank)->where('status', 'Active')->first()
-            : null;
+        if (!$parentId || TAnotificationChild::where('Parent_ta_id', $parentId)->where('Approved_By', '<', $effectiveRank)
+                ->whereNotIn('status', ['Approved', 'ForwardedToNext'])->exists()) {
+            return null;
+        }
+        return TAnotificationChild::where('Parent_ta_id', $parentId)->where('Approved_By', $effectiveRank)->whereIn('status', $statuses)->first();
     }
 
     /**
@@ -580,7 +586,8 @@ class ConfigController extends Controller
             // can't reject another resort's hiring-request notification.
             // Verify-3 M3: as hold — only the caller's own Active stage row of this request.
             $effectiveRank = $this->effectiveRank();
-            $taupdaet = $this->ownActiveStageRow($request->Rejectio_ta_id, $effectiveRank);
+            // W2-B round 4: a stage holder may still reject the request they put on hold.
+            $taupdaet = $this->ownActiveStageRow($request->Rejectio_ta_id, $effectiveRank, ['Active', 'Hold']);
             if (!$taupdaet) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'This hiring request is not waiting for your approval.'], 422);
@@ -682,7 +689,8 @@ class ConfigController extends Controller
                 ->where('Approved_By', '<', $effectiveRank)
                 ->whereNotIn('status', ['Approved', 'ForwardedToNext'])
                 ->exists();
-            if ($taupdaet->status !== 'Active' || $earlierOpen) {
+            // W2-B round 4: a held request resumes when the same stage holder approves it.
+            if (!in_array($taupdaet->status, ['Active', 'Hold'], true) || $earlierOpen) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'msg' => 'This hiring request is not waiting for your approval.', 'message' => 'This hiring request is not waiting for your approval.'], 422);
             }

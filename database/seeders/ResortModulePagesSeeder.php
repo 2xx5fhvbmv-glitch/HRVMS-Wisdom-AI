@@ -91,14 +91,6 @@ class ResortModulePagesSeeder extends Seeder
               "place_order"     => "0"
             ],
            [
-              "page_name"       => "Settings",
-              "Module_Id"       => "22",
-              "internal_route"  => "resort.sitesettings",
-              "TypeOfPage"      => "InsideOfPage",
-              "type"            => "normal",
-              "place_order"     => "0"
-            ],
-           [
               "page_name"       => "Dashboard",
               "Module_Id"       => "3",
               "internal_route"  => "resort.recruitement.hrdashboard",

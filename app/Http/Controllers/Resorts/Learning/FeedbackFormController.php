@@ -254,6 +254,10 @@ class FeedbackFormController extends Controller
                     $q->where('resort_id', $this->resort->resort_id);
                 })
                 ->firstOrFail();
+            // Verify-4: HR / L&D / GM (the forms screens' rule, LR-06) or the participant who gave the feedback.
+            if (!Common::hasFullDataAccess() && (int) $response->participant_id !== (int) optional($this->resort->GetEmployee)->id) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
+            }
 
             // Decode the stored JSON responses
             $responses = $response->responses;

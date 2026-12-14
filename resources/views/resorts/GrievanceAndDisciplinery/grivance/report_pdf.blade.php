@@ -68,7 +68,7 @@
     <div class="title">GRIEVANCE CASE REPORT</div>
 
     <table class="details">
-        <tr><td class="label">Employee</td><td>{{ optional(optional($grievance->GetEmployee)->resortAdmin)->full_name ?? '—' }}</td></tr>
+        <tr><td class="label">Employee</td><td>{{ ($canViewIdentity ?? false) ? (optional(optional($grievance->GetEmployee)->resortAdmin)->full_name ?? '—') : 'Confidential' }}</td></tr>
         <tr><td class="label">Category</td><td>{{ optional($grievance->category)->Category_Name ?? '—' }}</td></tr>
         <tr><td class="label">Description</td><td>{{ $grievance->Grivance_description ?? '—' }}</td></tr>
         <tr><td class="label">Location</td><td>{{ $grievance->location ?? '—' }}</td></tr>

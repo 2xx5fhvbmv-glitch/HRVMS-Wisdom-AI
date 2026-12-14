@@ -169,6 +169,9 @@
         });
     });
 
+    // Saved answers are user input: escape before putting them into HTML/attributes.
+    function escAttr(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
     function renderForm() {
         var html = '';
         if (!Array.isArray(formStructure)) return;
@@ -190,13 +193,13 @@
 
             switch(field.type) {
                 case 'text':
-                    html += '<input type="text" name="' + fieldName + '" value="' + value + '" ' + disabled + '>'; break;
+                    html += '<input type="text" name="' + fieldName + '" value="' + escAttr(value) + '" ' + disabled + '>'; break;
                 case 'textarea':
-                    html += '<textarea name="' + fieldName + '" rows="4" ' + disabled + '>' + value + '</textarea>'; break;
+                    html += '<textarea name="' + fieldName + '" rows="4" ' + disabled + '>' + escAttr(value) + '</textarea>'; break;
                 case 'number':
-                    html += '<input type="number" name="' + fieldName + '" value="' + value + '" ' + disabled + '>'; break;
+                    html += '<input type="number" name="' + fieldName + '" value="' + escAttr(value) + '" ' + disabled + '>'; break;
                 case 'date':
-                    html += '<input type="date" name="' + fieldName + '" value="' + value + '" ' + disabled + '>'; break;
+                    html += '<input type="date" name="' + fieldName + '" value="' + escAttr(value) + '" ' + disabled + '>'; break;
                 case 'select':
                 case 'radio-group':
                     var tickSvg = '<svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>';
@@ -235,21 +238,21 @@
                         var active = (i <= parseInt(value || 0)) ? 'active' : '';
                         html += '<span class="' + active + '" data-val="' + i + '">&#9733;</span>';
                     }
-                    html += '<input type="hidden" name="' + fieldName + '" value="' + value + '"></div>'; break;
+                    html += '<input type="hidden" name="' + fieldName + '" value="' + escAttr(value) + '"></div>'; break;
                 case 'file':
                     if (isReadOnly) {
                         // Saved files appear under 'value' as a relative path on the local disk.
                         if (value) {
                             var fileUrl = "{{ url('resort/performance/' . $kind . '/' . $plan->id . '/file') }}/" + encodeURIComponent(fieldName);
                             var name = String(value).split('/').pop().replace(/^\d+_/, '');
-                            html += '<a href="' + fileUrl + '" class="btn perf-btn-secondary btn-sm"><i class="fa-solid fa-file-arrow-down me-1"></i>' + name + '</a>';
+                            html += '<a href="' + fileUrl + '" class="btn perf-btn-secondary btn-sm"><i class="fa-solid fa-file-arrow-down me-1"></i>' + escAttr(name) + '</a>';
                         } else {
                             html += '<span class="text-muted">No file uploaded</span>';
                         }
                     } else {
                         html += '<input type="file" name="' + fieldName + '" accept="' + (field.accept || '*/*') + '">';
                         if (value) {
-                            html += '<div class="small text-muted mt-1">Current: ' + String(value).split('/').pop().replace(/^\d+_/, '') + ' (upload a new file to replace)</div>';
+                            html += '<div class="small text-muted mt-1">Current: ' + escAttr(String(value).split('/').pop().replace(/^\d+_/, '')) + ' (upload a new file to replace)</div>';
                         }
                     }
                     break;
@@ -265,13 +268,13 @@
                         cols.forEach(function(c, ci) {
                             var cellName = fieldName + '_' + ri + '_' + ci;
                             var cellVal = existingData[cellName] || '';
-                            html += '<td><input type="text" name="' + cellName + '" value="' + cellVal + '" ' + disabled + '></td>';
+                            html += '<td><input type="text" name="' + cellName + '" value="' + escAttr(cellVal) + '" ' + disabled + '></td>';
                         });
                         html += '</tr>';
                     });
                     html += '</tbody></table></div>'; break;
                 default:
-                    html += '<input type="text" name="' + fieldName + '" value="' + value + '" ' + disabled + '>';
+                    html += '<input type="text" name="' + fieldName + '" value="' + escAttr(value) + '" ' + disabled + '>';
             }
             html += '<div class="field-error">This field is required.</div>';
             html += '</div>';

@@ -8,8 +8,10 @@ use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Illuminate\Support\Enumerable;
 
-class ResortShopkeeperPaymentsExport implements FromCollection, WithHeadings
+class ResortShopkeeperPaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $shopkeeperId;
     protected $startDate;
     protected $endDate;

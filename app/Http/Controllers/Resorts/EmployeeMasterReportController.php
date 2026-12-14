@@ -33,7 +33,7 @@ class EmployeeMasterReportController extends Controller
         // on the generic 'Reports' permission tick, so anyone HR granted
         // basic Reports access to could read this module's data regardless
         // of whether they have access to the module itself.
-        if ($this->resort && !Common::hasFullDataAccess()) {
+        if ($this->resort && Common::canRunReport('general') !== null) {   // R11-D1: HR / GM / master admin (hasFullDataAccess also admitted L&D leadership)
             abort(403, 'Unauthorized access');
         }
     }
@@ -118,6 +118,12 @@ class EmployeeMasterReportController extends Controller
         $registry = $this->registry();
         if (!isset($registry[$key])) return null;
         $res = $this->{$registry[$key]['handler']}($filters);
+        // R11-D1: passport & personal-data columns only for HR department EXCOM/HOD/Manager (and the master admin).
+        if (!Common::canViewPersonalReportColumns()) {
+            $keep = array_values(array_filter($res['columns'], fn ($c) => !preg_match('/date of birth|marital|passport/i', $c)));
+            $res['rows'] = array_map(fn ($r) => array_intersect_key($r, array_flip($keep)), $res['rows']);
+            $res['columns'] = $keep;
+        }
         return ['name' => $registry[$key]['name'], 'description' => $registry[$key]['description'],
             'columns' => $res['columns'], 'rows' => $this->appendTotalsRow($res['columns'], $res['rows'])];
     }

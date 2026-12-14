@@ -19,8 +19,10 @@ use App\Models\ResortPosition;
  * separate, lighter template rather than reusing the Master (permanent)
  * Employee Import template.
  */
-class CasualInternEmployeeTemplateExport implements FromCollection, WithHeadings, WithEvents
+class CasualInternEmployeeTemplateExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $resort;
 
     public function __construct()

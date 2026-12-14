@@ -221,13 +221,40 @@ class AttendanceController extends Controller
         if (!$employee) {
             abort(404, 'Employee not found.');
         }
+        if ($this->historyAccess($employee->id) === null) {
+            abort(403, 'You are not allowed to view this attendance history.');
+        }
         return view('resorts.learning.attendance.history', compact('employee','page_title'));
+    }
+
+    /**
+     * Verify-4 W2-D: who may read an employee's training attendance history. 'all' = HR / L&D (Common::canManageLearning,
+     * L&D department), the employee, or someone in their reporting line; 'trainer' = only the sessions this user trains;
+     * null = refused.
+     */
+    private function historyAccess($employeeId): ?string
+    {
+        $me = $this->resort->GetEmployee ?? null;
+        if (Common::canManageLearning() || ($me && Common::isLDDepartment($me->Dept_id ?? null))) {
+            return 'all';
+        }
+        if (!$me) {
+            return null;
+        }
+        if ((int) $me->id === (int) $employeeId || in_array((int) $employeeId, array_map('intval', (array) $this->underEmp_id), true)) {
+            return 'all';
+        }
+        return LearningProgram::where('resort_id', $this->resort->resort_id)->where('trainer', $me->id)->exists() ? 'trainer' : null;
     }
 
     public function getAttendanceHistoryData(Request $request, $employee_id)
     {
-        // dd(base64_decode($employee_id));
+        $access = $this->historyAccess(base64_decode($employee_id));
+        if ($access === null) {
+            return response()->json(['data' => [], 'message' => 'You are not allowed to view this attendance history.'], 403);
+        }
         $query = TrainingAttendance::with(['schedule.learningProgram'])
+            ->when($access === 'trainer', fn ($q) => $q->whereHas('schedule.learningProgram', fn ($p) => $p->where('trainer', $this->resort->GetEmployee->id)))
             ->where('employee_id', base64_decode($employee_id))
             // Scope through the owning schedule so another resort's attendance
             // records can't be read even if employee_id collides across tenants.

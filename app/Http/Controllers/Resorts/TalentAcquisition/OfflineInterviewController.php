@@ -191,7 +191,7 @@ class OfflineInterviewController extends Controller
             ->join('resort_departments as d', 'd.id', '=', 'v.department')
             ->join('t_anotification_parents as tap', 'tap.V_id', '=', 'v.id')
             ->join('t_anotification_children as tac', 'tac.Parent_ta_id', '=', 'tap.id')
-            ->join('application_links as al', 'al.ta_child_id', '=', 'tac.id')
+            ->join('application_links as al', fn ($j) => $j->on('al.ta_child_id', '=', 'tac.id')->on('al.Resort_id', '=', 'v.Resort_id')) /* R11-L5 */
             ->leftJoin('applicant_form_data as a', function ($join) {
                 // Don't count applicants whose LATEST status is Rejected
                 // (matches fresh-applicant's leftJoin pattern).
@@ -379,6 +379,11 @@ class OfflineInterviewController extends Controller
         $placement = Common::approvedVacancyPlacement($resort_id, $vacancy->id);
         if (!$placement) {
             return response()->json(['success' => false, 'message' => 'This vacancy has not been approved yet.'], 422);
+        }
+        // W2-B round 4: an offline hire never starts against a Closed vacancy or one whose headcount is filled
+        // (the interview row keeps no vacancy id, so this is the point where the vacancy is known).
+        if ($why = Common::vacancyHireBlockReason($resort_id, $vacancy->id)) {
+            return response()->json(['success' => false, 'message' => $why], 422);
         }
 
         // Reuse existing offline interview (continuing draft) or start new.

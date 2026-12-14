@@ -6,8 +6,10 @@ use Maatwebsite\Excel\Concerns\FromCollection;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Illuminate\Support\Enumerable;
 
-class PromotionHistoryExport implements FromCollection, WithHeadings
+class PromotionHistoryExport implements FromCollection, WithHeadings, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $resortid;
 
     public function collection(): Enumerable

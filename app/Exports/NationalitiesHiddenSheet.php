@@ -7,8 +7,10 @@ use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
 
-class NationalitiesHiddenSheet implements FromArray, WithTitle, WithEvents
+class NationalitiesHiddenSheet implements FromArray, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function array(): array
     {
         $list = array_values(config('settings.visa_countries'));

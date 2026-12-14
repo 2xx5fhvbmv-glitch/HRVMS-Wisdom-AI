@@ -13,8 +13,10 @@ use Maatwebsite\Excel\Concerns\FromCollection;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 use Illuminate\Support\Enumerable;
 
-class AvailableAccommodationExport implements FromCollection, WithHeadings, WithEvents
+class AvailableAccommodationExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public $resort;
 
     public function __construct()

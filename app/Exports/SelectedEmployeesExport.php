@@ -21,8 +21,10 @@ use Illuminate\Support\Enumerable;
  * between records so Excel stays single-sheet and HR can sort/filter
  * the result like a normal spreadsheet.
  */
-class SelectedEmployeesExport implements FromCollection, WithHeadings, ShouldAutoSize
+class SelectedEmployeesExport implements FromCollection, WithHeadings, ShouldAutoSize, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $ids;
 
     public function __construct(array $ids)

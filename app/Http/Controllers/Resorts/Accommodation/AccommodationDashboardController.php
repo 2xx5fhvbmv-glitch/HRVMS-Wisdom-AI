@@ -53,6 +53,8 @@ class AccommodationDashboardController extends Controller
                                                 ->join("resort_departments as t4","t4.id","t3.Dept_id")
                                                 ->where('maintanace_requests.resort_id', $this->globalUser->resort_id)
                                                 ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold']);
+                                                // W1-A (round 4): same who-may-see rule as the request detail page.
+                                                Common::scopeMaintenanceRequestsForViewer($MaintanaceRequest);
                                                 if( $request->filled('ResortDepartment'))
                                                 {
                                                     $MaintanaceRequest ->where('t4.id',$request->ResortDepartment);
@@ -360,6 +362,8 @@ class AccommodationDashboardController extends Controller
                                                 ->join("resort_departments as t4","t4.id","t3.Dept_id")
                                                 ->where('maintanace_requests.resort_id', $this->globalUser->resort_id)
                                                 ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold']);
+                                                // W1-A (round 4): same who-may-see rule as the request detail page.
+                                                Common::scopeMaintenanceRequestsForViewer($MaintanaceRequest);
                                                 if( $request->filled('ResortDepartment'))
                                                 {
                                                     $MaintanaceRequest ->where('t4.id',$request->ResortDepartment);
@@ -809,7 +813,7 @@ class AccommodationDashboardController extends Controller
                 $femalePct = ($fo + $fv) > 0 ? round($fo / ($fo + $fv) * 100, 1) : 0;
                 // Per-building occupancy (BuildingName stores the building id).
                 $byBuilding = AvailableAccommodationModel::join('assing_accommodations as a', 'a.available_a_id', '=', 'available_accommodation_models.id')
-                    ->leftJoin('building_models as b', 'b.id', '=', 'available_accommodation_models.BuildingName')
+                    ->leftJoin('building_models as b', fn ($j) => $j->on('b.id', '=', 'available_accommodation_models.BuildingName')->on('b.resort_id', '=', 'available_accommodation_models.resort_id')) // W1-B round 4
                     ->where('available_accommodation_models.resort_id', $resortId)
                     ->groupBy('available_accommodation_models.BuildingName', 'b.BuildingName')
                     ->select(DB::raw("COALESCE(b.BuildingName,'Unnamed') as bname"),
@@ -1247,7 +1251,7 @@ class AccommodationDashboardController extends Controller
             $InventoryCategory = $request->InventoryCategory;
             $InventoryModule = AvailableAccommodationModel::join('available_accommodation_inv_items as t1', 't1.Available_Acc_id', '=', 'available_accommodation_models.id')
                                                             ->join('inventory_modules as t2', 't2.id', '=', 't1.Item_id')
-                                                            ->join('building_models as t3', 't3.id', '=', 'available_accommodation_models.BuildingName');
+                                                            ->join('building_models as t3', fn ($j) => $j->on('t3.id', '=', 'available_accommodation_models.BuildingName')->on('t3.resort_id', '=', 'available_accommodation_models.resort_id')); // W1-B round 4
                                                             if(isset($InventoryCategory))
                                                             {
                                                                 $InventoryModule->where('t2.Inv_Cat_id',$InventoryCategory);
@@ -1337,6 +1341,8 @@ class AccommodationDashboardController extends Controller
                                                     ->join("resort_departments as t4","t4.id","t3.Dept_id")
                                                     ->where('maintanace_requests.resort_id', $this->globalUser->resort_id)
                                                     ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold']);
+                                                    // W1-A (round 4): same who-may-see rule as the request detail page.
+                                                    Common::scopeMaintenanceRequestsForViewer($MaintanaceRequest);
                                                     if( isset($request->ResortDepartment))
                                                     {
                                                         $MaintanaceRequest ->where('t4.id',$request->ResortDepartment);

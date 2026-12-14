@@ -30,34 +30,20 @@ class GrievanceAppealController extends Controller
     }
 
     /**
-     * Visibility rule for the appeals module:
-     *  - HR / GM / master admin → all appeals in the resort
-     *  - Submitter → their own appeals only
-     *  - Everyone else → 403 (the page is permission-gated anyway)
+     * Visibility rule for the appeals module (W2-F founder rule 2026-12-12, same as the grievance itself):
+     *  - grievance HR / master admin → all appeals in the resort
+     *  - anyone else → the appeals they filed, plus appeals on cases they may see
+     *    (GM: escalated cases; committee members: their committee's cases) — Common::scopeGrievancesForViewer
      */
     private function visibleAppealsQuery()
     {
-        $resortId = $this->resort->resort_id;
-        $q = GrievanceAppeal::where('resort_id', $resortId);
+        $q = GrievanceAppeal::where('resort_id', $this->resort->resort_id);
+        if (Common::isGrievanceHR()) return $q;
 
-        $emp = $this->resort->GetEmployee ?? $this->resort->getEmployee ?? null;
-        if (!$emp || ($this->resort->is_master_admin ?? 0)) return $q;
-
-        $rank = (int) ($emp->rank ?? 0);
-        $rankMap = config('settings.Position_Rank');
-        $available = $rankMap[$emp->rank ?? null] ?? '';
-
-        // HR + GM see everything.
-        if ($rank === 3 || $available === 'HR' || $rank === 8 || $available === 'GM') {
-            return $q;
-        }
-        // HR-dept HOD/EXCOM also see everything (matches the L&D/incident
-        // pattern Common::isHRDepartment).
-        if (in_array($rank, [1, 2], true) && Common::isHRDepartment($emp->Dept_id ?? null)) {
-            return $q;
-        }
-        // Otherwise restrict to appeals the user submitted themselves.
-        return $q->where('submitted_by', $emp->id);
+        $emp = $this->resort->GetEmployee ?? null;
+        if (!$emp) return $q->whereRaw('1 = 0');
+        return $q->where(fn ($w) => $w->where('submitted_by', $emp->id)
+            ->orWhereHas('grievance', fn ($g) => Common::scopeGrievancesForViewer($g)));
     }
 
     public function index()
@@ -131,7 +117,7 @@ class GrievanceAppealController extends Controller
 
         // Audit run-5 W14: only the employee who raised the grievance (or HR-equivalent) may appeal it.
         $isOwner = $emp && (int) $grievance->Employee_id === (int) $emp->id;
-        if (!$isOwner && !$this->isHrEquivalent()) {
+        if (!$isOwner && !($this->isHrEquivalent() && Common::canAccessGrievance($grievance))) {
             return response()->json(['success' => false, 'message' => 'Only the employee who raised this grievance, or HR, can appeal it.'], 403);
         }
 
@@ -342,23 +328,18 @@ class GrievanceAppealController extends Controller
         abort_unless(!$hrOnly || $this->isHrEquivalent(), 403, 'Only HR can decide appeals or set hearings.');
         $decoded = base64_decode($id, true);
         if ($decoded === false || !is_numeric($decoded)) abort(404);
-        $appeal = GrievanceAppeal::where('resort_id', $this->resort->resort_id)
+        // W2-F: only an appeal this viewer may see (the GM acts on appeals of cases escalated to them).
+        $appeal = $this->visibleAppealsQuery()
             ->where('id', (int) $decoded)
             ->first();
         if (!$appeal) abort(404, 'Appeal not found.');
         return $appeal;
     }
 
+    /** Grievance HR (W2-F: HR-dept EXCOM/HOD/Manager, rank 3 / HR staff with the page, master admin) or the GM. */
     private function isHrEquivalent(): bool
     {
-        $emp = $this->resort->GetEmployee ?? $this->resort->getEmployee ?? null;
-        if (!$emp) return (bool) ($this->resort->is_master_admin ?? 0);
-        $rank = (int) ($emp->rank ?? 0);
-        $rankMap = config('settings.Position_Rank');
-        $available = $rankMap[$emp->rank ?? null] ?? '';
-        if ($rank === 3 || $available === 'HR' || $rank === 8 || $available === 'GM') return true;
-        if (in_array($rank, [1, 2], true) && Common::isHRDepartment($emp->Dept_id ?? null)) return true;
-        return false;
+        return Common::isGrievanceHR() || (int) optional($this->resort->GetEmployee)->rank === 8;
     }
 
     private function fireBellNotification($empId, $title, $message, $requestId = null): void

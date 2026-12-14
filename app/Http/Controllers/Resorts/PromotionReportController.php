@@ -32,7 +32,8 @@ class PromotionReportController extends Controller
         // on the generic 'Reports' permission tick, so anyone HR granted
         // basic Reports access to could read this module's data regardless
         // of whether they have access to the module itself.
-        if ($this->resort && !Common::hasFullDataAccess()) {
+        // R11-D1: whole-resort report access (HR / GM / master admin), not hasFullDataAccess() (L&D leadership).
+        if ($this->resort && Common::canRunReport('general') !== null) {
             abort(403, 'Unauthorized access');
         }
     }
@@ -124,6 +125,12 @@ class PromotionReportController extends Controller
         $registry = $this->registry();
         if (!isset($registry[$key])) return null;
         $res = $this->{$registry[$key]['handler']}($filters);
+        // R11-D1: salary columns only for HR / Finance department HOD/EXCOM (and the master admin).
+        if (!Common::canViewSalaryReportColumns()) {
+            $keep = array_values(array_filter($res['columns'], fn ($c) => stripos($c, 'salary') === false));
+            $res['rows'] = array_map(fn ($r) => array_intersect_key($r, array_flip($keep)), $res['rows']);
+            $res['columns'] = $keep;
+        }
         return ['name' => $registry[$key]['name'], 'description' => $registry[$key]['description'],
             'columns' => $res['columns'], 'rows' => $this->appendTotalsRow($res['columns'], $res['rows'])];
     }

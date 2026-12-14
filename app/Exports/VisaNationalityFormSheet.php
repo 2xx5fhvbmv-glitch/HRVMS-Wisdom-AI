@@ -8,8 +8,10 @@ use Maatwebsite\Excel\Concerns\WithTitle;
 use Maatwebsite\Excel\Concerns\WithEvents;
 use Maatwebsite\Excel\Events\AfterSheet;
 
-class VisaNationalityFormSheet implements FromArray, WithHeadings, WithTitle, WithEvents
+class VisaNationalityFormSheet implements FromArray, WithHeadings, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function array(): array
     {
         return [

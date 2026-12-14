@@ -12,8 +12,15 @@ use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class ExportEmployeeMainSheet implements FromArray, WithHeadings, WithTitle, WithEvents
+class ExportEmployeeMainSheet implements FromArray, WithHeadings, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    // This sheet writes its own lookup formulas, so it keeps the default binder — set explicitly because the binder is
+    // a static that a formula-escaping export (R11-D2, EscapesFormulas) earlier in the same process may have left set.
+    public function bindValue(\PhpOffice\PhpSpreadsheet\Cell\Cell $cell, mixed $value): bool
+    {
+        return (new \Maatwebsite\Excel\DefaultValueBinder())->bindValue($cell, $value);
+    }
+
     public function __construct(protected int $resortId)
     {
     }

@@ -235,7 +235,8 @@ class ProfileController extends Controller
   {
     // Verify-3 L14: only a changed name is checked, so a legacy stored name (saved before the rule) does not
     // block an unrelated save such as a new phone number.
-    $nameRule = fn ($field) => trim((string) $request->input($field)) === trim((string) ($this->user->{$field} ?? ''))
+    // Verify-4 W2-D: a non-string (array) value is a 400 from the 'string' rule, not a 500 from the (string) cast.
+    $nameRule = fn ($field) => is_string($request->input($field)) && trim($request->input($field)) === trim((string) ($this->user->{$field} ?? ''))
       ? [] : [Common::PERSON_NAME_RULE];
 
     $validator = Validator::make($request->all(), [
@@ -252,7 +253,7 @@ class ProfileController extends Controller
       // further backend change.
       'middle_name'                                  => array_merge(['nullable', 'string', 'max:255'], $nameRule('middle_name')),
       'last_name'                                   => array_merge(['required', 'string', 'max:255'], $nameRule('last_name')),
-      'personal_phone'                              => ['required', function ($attr, $value, $fail) {
+      'personal_phone'                              => ['required', 'bail', 'string', function ($attr, $value, $fail) {
         if (Common::normalizePhone($value) === null) {
           $fail('Enter the phone number with its country code, e.g. +960 7654321.');
         }

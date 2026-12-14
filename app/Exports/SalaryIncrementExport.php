@@ -9,8 +9,10 @@ use Maatwebsite\Excel\Concerns\WithMapping;
 use App\Helpers\Common;
 use Illuminate\Support\Enumerable;
 
-class SalaryIncrementExport implements FromCollection, WithHeadings, WithMapping
+class SalaryIncrementExport implements FromCollection, WithHeadings, WithMapping, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     /**
      * Fetch the data to be exported.
      *

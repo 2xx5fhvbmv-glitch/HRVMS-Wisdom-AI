@@ -294,8 +294,8 @@ class DashboardController extends Controller
             ]);
         }
 
-        $grievanceQuery = GrivanceSubmissionModel::where('resort_id', $resort_id)
-            ->when($deptId, fn($q) => $q->whereHas('GetEmployee', fn($sq) => $sq->where('Dept_id', $deptId)));
+        // W2-F: grievances are not department data — HR, the GM (escalated) and the case's committee only.
+        $grievanceQuery = Common::scopeGrievancesForViewer(GrivanceSubmissionModel::where('resort_id', $resort_id));
         $disciplinaryQuery = \App\Models\disciplinarySubmit::where('resort_id', $resort_id)
             ->when($deptId, fn($q) => $q->whereHas('GetEmployee', fn($sq) => $sq->where('Dept_id', $deptId)));
 

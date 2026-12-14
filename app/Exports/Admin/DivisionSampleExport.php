@@ -6,8 +6,10 @@ use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\WithHeadings;
 use Maatwebsite\Excel\Concerns\WithTitle;
 
-class DivisionSampleExport implements FromArray, WithHeadings, WithTitle
+class DivisionSampleExport implements FromArray, WithHeadings, WithTitle, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function title(): string { return 'Divisions'; }
 
     public function headings(): array

@@ -16,8 +16,10 @@ use App\Models\ResortBenifitGridChild;
 use Carbon\Carbon;
 use Illuminate\Support\Enumerable;
 
-class EmployeeAttendanceExport implements FromCollection, WithHeadings, WithEvents
+class EmployeeAttendanceExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public $resort;
     public $startDate;
     public $endDate;

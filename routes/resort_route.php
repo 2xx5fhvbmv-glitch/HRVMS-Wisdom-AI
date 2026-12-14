@@ -1224,7 +1224,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
 
 
 
-    Route::get('grievance-and-disciplinary/grievance-index', 'GrievanceAndDisciplinery\GrivanceController@GrivanceIndex')->name('GrievanceAndDisciplinery.grivance.GrivanceIndex');
+    Route::get('grievance-and-disciplinary/grievance-index', 'GrievanceAndDisciplinery\GrivanceController@GrivanceIndex')->name('GrievanceAndDisciplinery.grivance.GrivanceIndex')->withoutMiddleware('checkResortPermission'); // W2-F: the controller checks the page tick OR committee membership
     Route::get('grievance-and-disciplinary/create-grievance', 'GrievanceAndDisciplinery\GrivanceController@CreateGrivance')->name('GrievanceAndDisciplinery.grivance.CreateGrivance');
     Route::post('grievance-and-disciplinary/grievance-submit-store', 'GrievanceAndDisciplinery\GrivanceController@GrievanceSubmiteStore')->name('GrievanceAndDisciplinery.grivance.GrievanceSubmiteStore');
     Route::get('grievance-and-disciplinary/get-employee-details', 'GrievanceAndDisciplinery\GrivanceController@GetEmployeeDetails')->name('GrievanceAndDisciplinery.grivance.GetEmployeeDetails');

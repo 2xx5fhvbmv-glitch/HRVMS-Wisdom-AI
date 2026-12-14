@@ -15,9 +15,13 @@ return new class extends Migration
 {
     public function up(): void
     {
-        $moduleId = DB::table('modules')->whereRaw('LOWER(TRIM(module_name)) = ?', ['performance'])->value('id');
+        $moduleId = DB::table('modules')->whereRaw('LOWER(TRIM(module_name)) = ?', ['performance'])->value('id')
+            // Verify-4 W1-C: renamed module — the one that owns the My Reviews page.
+            ?: DB::table('module_pages')->where('internal_route', 'Performance.Review.mySelf')->value('Module_Id');
         $viewPerm = config('settings.resort_permissions.view');
         if (!$moduleId || !$viewPerm) {
+            \Illuminate\Support\Facades\Log::warning('2026_12_11_100000: no Performance module / view permission found — My Reviews / Team Reviews view NOT granted.');
+            fwrite(STDERR, "WARNING 2026_12_11_100000: no Performance module found — My/Team Reviews view not granted.\n");
             return;
         }
         $pageIds = DB::table('module_pages')

@@ -17,8 +17,10 @@ use App\Models\Employee;
 use App\Helpers\Common;
 use Illuminate\Support\Enumerable;
 
-class QuickAssignmentTempleteExport implements FromCollection, WithHeadings, WithEvents
+class QuickAssignmentTempleteExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public $resort;
 
     public function __construct()

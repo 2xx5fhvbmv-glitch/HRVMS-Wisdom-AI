@@ -15,8 +15,10 @@ use DB;
 use Auth;
 use Common;
 
-class ServiceChargeExport implements FromCollection, WithHeadings, WithEvents
+class ServiceChargeExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function headings(): array
     {
         return [

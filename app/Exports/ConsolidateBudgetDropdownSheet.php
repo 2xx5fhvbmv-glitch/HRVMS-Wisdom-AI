@@ -14,8 +14,10 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\NamedRange;
 use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
 
-class ConsolidateBudgetDropdownSheet implements FromArray, WithTitle, WithEvents, WithHeadings
+class ConsolidateBudgetDropdownSheet implements FromArray, WithTitle, WithEvents, WithHeadings, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected array $data = [];
     protected array $headings = [];
     protected array $divisionMapping = [];

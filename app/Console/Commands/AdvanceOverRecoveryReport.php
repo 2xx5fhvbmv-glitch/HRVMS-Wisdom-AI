@@ -78,7 +78,7 @@ class AdvanceOverRecoveryReport extends Command
             $fh = fopen($path, 'w');
             fputcsv($fh, $rows ? array_keys($rows[0]) : ['no rows']);
             foreach ($rows as $r) {
-                fputcsv($fh, $r);
+                fputcsv($fh, \App\Helpers\Common::csvSafeRow((array) $r)); // R11-D2
             }
             fclose($fh);
             $this->info("Written to {$path}");

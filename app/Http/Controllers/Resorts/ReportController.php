@@ -104,7 +104,8 @@ class ReportController extends Controller
                 }
                 $catalog[$module][$entity] = [
                     'table'  => $table,
-                    'fields' => array_keys($def['fields'] ?? []),
+                    // R11-D1: salary / passport & personal columns only for the people allowed to see them.
+                    'fields' => array_keys(array_filter($def['fields'] ?? [], fn ($fd) => Common::mayViewReportField($fd))),
                 ];
             }
         }
@@ -308,9 +309,11 @@ class ReportController extends Controller
         $employeeFk  = $def['employee_fk'] ?? null;
         $fieldDefs   = $def['fields'];
         // Honour the saved field order, but only for fields still in the catalog.
+        // R11-D1: a restricted (salary / personal) column is dropped for a viewer without that right — this is
+        // the single choke point for on-screen, export (xlsx/csv/pdf) and AI-insights data.
         $labels = array_values(array_filter(
             $params['fields'] ?? [],
-            fn ($label) => isset($fieldDefs[$label])
+            fn ($label) => isset($fieldDefs[$label]) && Common::mayViewReportField($fieldDefs[$label])
         ));
         $filters = $params['filters'] ?? [];
 
@@ -541,7 +544,9 @@ class ReportController extends Controller
                 return Excel::download(new ReportExport($data, $columns, $this->markdownToLines($insights)), $report->name.'.xlsx');
 
             case 'csv':
-                return Excel::download(new ReportExport($data, $columns, $this->markdownToLines($insights)), $report->name.'.csv');
+                $export = new ReportExport($data, $columns, $this->markdownToLines($insights));
+                $export->prefixFormulas = true; // R11-D2: Excel evaluates raw CSV text
+                return Excel::download($export, $report->name.'.csv');
 
             default:
                 abort(400, 'Unsupported export format');

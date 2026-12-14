@@ -879,6 +879,10 @@ class IncidentController extends Controller
         $incident = Incidents::with(['reporter.resortAdmin', 'reporter.position'])
             ->where('resort_id', $this->resort->resort_id)
             ->findOrFail($id);
+        // R11-M5: same viewer rule as the incident investigation page.
+        if (!Common::canViewIncidentInvestigation($incident)) {
+            abort(403, 'Unauthorized access');
+        }
 
         if ($incident->status !== 'Approved') {
             abort(403, 'The incident report is not yet finalized (GM-approved).');

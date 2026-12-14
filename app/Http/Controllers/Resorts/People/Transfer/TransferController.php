@@ -1959,6 +1959,7 @@ class TransferController extends Controller
                 \Log::error('Transfer letter email failed for transfer #' . $transfer->id . ': ' . $e->getMessage());
             }
         }
+        @unlink($localPath); // the kept copy lives in File Management (R11-H1)
     }
 
     /**

@@ -29,9 +29,17 @@ class GrievanceReportController extends Controller
         // anyone HR granted basic Reports access to could read every
         // Grievance & Disciplinary case in the resort regardless of
         // whether they have access to that module itself.
-        if ($this->resort && !Common::hasFullDataAccess()) {
+        // W2-F (founder rule 2026-12-12): grievance HR, plus the GM (who sees escalated grievances only, gScope()).
+        // Was hasFullDataAccess(), which also let L&D leadership read every case.
+        if ($this->resort && !Common::isGrievanceHR() && !Common::isDisciplinaryGM()) {
             abort(403, 'Unauthorized access');
         }
+    }
+
+    /** W2-F: grievances are not department data — HR sees all, the GM only the cases escalated to them. */
+    private function gScope($q)
+    {
+        return Common::isGrievanceHR() ? $q : $q->where('g.SentToGM', 'Yes');
     }
 
     private function registry(): array
@@ -153,7 +161,6 @@ class GrievanceReportController extends Controller
     private function grievanceQuery(array $f)
     {
         $rid = $this->resort->resort_id;
-        $scoped = Common::getScopedDepartmentIds();
         return DB::table('grivance_submission_models as g')
             ->leftJoin('grievance_categories as gc', 'gc.id', '=', 'g.Grivance_Cat_id')
             ->leftJoin('employees as e', 'e.id', '=', 'g.Employee_id')
@@ -162,7 +169,7 @@ class GrievanceReportController extends Controller
             ->leftJoin('grievance_committee_member_parents as gcm', 'gcm.id', '=', 'g.Committee_id')
             ->where('g.resort_id', $rid)
             ->whereNull('g.deleted_at')   // audit run-4: soft-deleted cases stay out of reports
-            ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
+            ->tap(fn($q) => $this->gScope($q))
             ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when($f['employee'] ?? null, fn($q) => $q->where('g.Employee_id', $f['employee']))
             // Audit run-5: filtering by person/department would point at a confidential complainant — leave those out.
@@ -441,7 +448,7 @@ class GrievanceReportController extends Controller
         if (($f['case_type'] ?? null) !== 'Disciplinary') {
             $g = DB::table('grivance_investigation_child_models as c')
                 ->join('grivance_investigation_models as ip', 'ip.id', '=', 'c.investigation_p_id')
-                ->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')
+                ->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')->tap(fn($q) => $this->gScope($q))
                 ->where('g.resort_id', $rid)->when(true, fn($q) => $this->applyDuration($q, $f, 'g.created_at'))->get(['g.Grivance_id', 'c.investigation_stage', 'c.resolution_date']);
             foreach ($g as $r) $rows->push(['Case ID' => $r->Grivance_id, 'Investigator' => 'Committee', 'Current Stage' => $r->investigation_stage ?? 'N/A', 'Completion Percentage' => $r->resolution_date ? '100%' : 'In Progress']);
         }
@@ -460,7 +467,7 @@ class GrievanceReportController extends Controller
         $rid = $this->resort->resort_id;
         $rows = DB::table('grivance_investigation_child_models as c')
             ->join('grivance_investigation_models as ip', 'ip.id', '=', 'c.investigation_p_id')
-            ->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')
+            ->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')->tap(fn($q) => $this->gScope($q))
             ->where('g.resort_id', $rid)->whereNotNull('c.resolution_date')
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'c.resolution_date'))
             ->orderByDesc('c.resolution_date')
@@ -477,7 +484,7 @@ class GrievanceReportController extends Controller
         $rid = $this->resort->resort_id;
         $rows = collect();
         if (($f['case_type'] ?? null) !== 'Disciplinary') {
-            $g = DB::table('grivance_investigation_child_models as c')->join('grivance_investigation_models as ip', 'ip.id', '=', 'c.investigation_p_id')->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')->where('g.resort_id', $rid)->whereNotNull('c.follow_up_action')->when(true, fn($q) => $this->applyDuration($q, $f, 'g.created_at'))->get(['g.Grivance_id', 'c.follow_up_action', 'c.follow_up_description', 'c.resolution_date']);
+            $g = DB::table('grivance_investigation_child_models as c')->join('grivance_investigation_models as ip', 'ip.id', '=', 'c.investigation_p_id')->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')->tap(fn($q) => $this->gScope($q))->where('g.resort_id', $rid)->whereNotNull('c.follow_up_action')->when(true, fn($q) => $this->applyDuration($q, $f, 'g.created_at'))->get(['g.Grivance_id', 'c.follow_up_action', 'c.follow_up_description', 'c.resolution_date']);
             foreach ($g as $r) $rows->push(['Case ID' => $r->Grivance_id, 'Action Description' => $r->follow_up_action ?? ($r->follow_up_description ?? 'N/A'), 'Responsible Person' => 'Committee', 'Due Date' => 'N/A', 'Status' => $r->resolution_date ? 'Completed' : 'Open']);
         }
         if (($f['case_type'] ?? null) !== 'Grievance') {

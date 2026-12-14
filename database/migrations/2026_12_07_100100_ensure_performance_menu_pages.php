@@ -18,8 +18,13 @@ return new class extends Migration
         $now = now();
         // Verify-3 L12: by name, not a hard-coded 7 (a fresh install has no row 7 yet; a drifted database may number it
         // differently). No Performance module = nothing to attach the pages to.
-        $moduleId = DB::table('modules')->whereRaw('LOWER(TRIM(module_name)) = ?', ['performance'])->value('id');
+        $moduleId = DB::table('modules')->whereRaw('LOWER(TRIM(module_name)) = ?', ['performance'])->value('id')
+            // Verify-4 W1-C: renamed module — the one that owns the Performance dashboard page.
+            ?: DB::table('module_pages')->where('internal_route', 'Performance.Hrdashboard')->value('Module_Id');
         if (!$moduleId) {
+            // Fresh install (modules are seeded later): nothing to attach to. Say so instead of doing nothing silently.
+            \Illuminate\Support\Facades\Log::warning('2026_12_07_100100: no Performance module found (by name or by Performance.Hrdashboard page) — Performance menu pages NOT inserted; run database/seeders/PerformanceMenuPagesSeeder.php after seeding modules.');
+            fwrite(STDERR, "WARNING 2026_12_07_100100: no Performance module found — Performance menu pages not inserted.\n");
             return;
         }
         $pages = [

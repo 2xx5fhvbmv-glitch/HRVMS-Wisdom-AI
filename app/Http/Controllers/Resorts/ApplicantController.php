@@ -367,6 +367,10 @@ class ApplicantController extends Controller
             $request->merge(['resort_id' => $linkContext['resort_id'], 'vacancy_id' => $linkContext['vacancy_id']]);
             $vacancy_id = $request->vacancy_id;
 
+            // Matches the DB::commit() below / rollBack() in the catch (the begin used to sit, dead, after the return).
+            DB::beginTransaction();
+            try {
+
             // Fetch country and timezone
             $country = Country::where('id', $request->country)->first();
             $timezone = Common::getTimezoneByCountry($country->shortname);
@@ -578,15 +582,18 @@ class ApplicantController extends Controller
                 if (str_starts_with($key, 'tempVideoReference_')) {
                     $questionId = str_replace('tempVideoReference_', '', $key);
                     // $questionId = str_replace($questionId, '', 'video_questionid_');
-                     $tempVideo = Temp_language_video_store::find($value); // Use video ID from the request
+                    // R11-L4: only a video THIS session uploaded, for this resort — the id used to be any row's.
+                    $tempVideo = is_scalar($value) && in_array((int) $value, Session::get('applicant_temp_video_ids', []), true)
+                        ? Temp_language_video_store::where('id', (int) $value)->where('resort_id', $request->resort_id)->first()
+                        : null;
                     if ($tempVideo) {
                         $videoLanguage = $request->get("language_$key");
-                        $extension = pathinfo($tempVideo->video, PATHINFO_EXTENSION);
-                        $fileName = "{$videoLanguage}_test_video.{$extension}";
-                        $sourcePath = public_path($tempVideo->video);
+                        $sourcePath = null;
 
-                        // Upload to AWS using your helper
-                        $awsResult = Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                        // The temp upload already sits in this vacancy's talent-acquisition folder (TalentAcquisitionFolder,
+                        // keyed by the same session link) — keep that file. This used to re-upload "$file", i.e. whatever
+                        // document the form handled last, so the applicant's video was never saved.
+                        $awsResult = ['path' => $tempVideo->video];
 
                         if (!empty($awsResult['path'])) {
                             Applicant_form_job_assessment::create([
@@ -598,10 +605,6 @@ class ApplicantController extends Controller
                             ]);
                             // Delete the temporary video record after uploading
                             $tempVideo->delete();
-                            // Optionally, delete the local file
-                            if (file_exists($sourcePath)) {
-                                @unlink($sourcePath);
-                            }
                         } else {
                             \Log::error("AWS upload failed for video: $sourcePath");
                         }
@@ -659,7 +662,10 @@ class ApplicantController extends Controller
 
                 if (str_starts_with($key, 'video_file_')) {
                     $questionId = str_replace('tempVideoReference_', '', $key);
-                    $tempVideo = Temp_language_video_store::find($value); // Use video ID from the request
+                    // R11-L4: same own-session + resort rule as tempVideoReference_ above.
+                    $tempVideo = is_scalar($value) && in_array((int) $value, Session::get('applicant_temp_video_ids', []), true)
+                        ? Temp_language_video_store::where('id', (int) $value)->where('resort_id', $request->resort_id)->first()
+                        : null;
                     if ($tempVideo) {
                         $videoLanguage = $request->get("language_$key");
                         $file = $request->file($key);
@@ -762,24 +768,20 @@ class ApplicantController extends Controller
                 'message' => 'Application submitted successfully!',
                 'application_id' => $applicant->id,
             ]);
-
-
-        DB::beginTransaction();
-
-        try {  } catch (\Exception $e) {
-            DB::rollBack();
-            \Log::error('Job Assessment Error', [
-                'message' => $e->getMessage(),
-                'file' => $e->getFile(),
-                'line' => $e->getLine()
-            ]);
-            return response()->json([
-                'success' => false,
-                'status' => 'error',
-                'message' => 'Failed to submit application. Please try again.',
-                'error' => $e->getMessage(),
-            ]);
-        }
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                \Log::error('Job Assessment Error', [
+                    'message' => $e->getMessage(),
+                    'file' => $e->getFile(),
+                    'line' => $e->getLine()
+                ]);
+                // Public endpoint: no exception text in the response (it is in the log).
+                return response()->json([
+                    'success' => false,
+                    'status' => 'error',
+                    'message' => 'Failed to submit application. Please try again.',
+                ]);
+            }
     }
 
 

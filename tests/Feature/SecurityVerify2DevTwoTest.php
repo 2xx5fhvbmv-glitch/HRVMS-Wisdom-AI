@@ -258,14 +258,17 @@ class SecurityVerify2DevTwoTest extends TestCase
         $defs = [];
         foreach (['web', 'api', 'resort_route', 'admin_route', 'shopkeeper_route'] as $file) {
             $src = preg_replace('~/\*.*?\*/~s', '', file_get_contents(base_path("routes/{$file}.php")));
-            foreach (explode("\n", $src) as $i => $line) {
-                if (preg_match('~^\s*//~', $line) || !preg_match('~->name\(\s*[\'"]([^\'"]+)[\'"]~', $line, $n)) {
-                    continue;
-                }
-                preg_match('~Route::(\w+)\(\s*[\'"]([^\'"]*)[\'"]~', $line, $r);
-                $defs[$n[1]][strtolower($r[1] ?? '?') . ' ' . trim($r[2] ?? '?', '/')] = "{$file}.php:" . ($i + 1);
+            $src = preg_replace('~^\s*//.*$~m', '', $src);
+            // Verify-4: one route STATEMENT at a time (up to its `;`, never into another Route::), so a definition whose
+            // ->name() sits on a later line is counted too.
+            preg_match_all('~Route::(\w+)\(\s*[\'"]([^\'"]*)[\'"](?:(?!Route::)[^;])*?->name\(\s*[\'"]([^\'"]+)[\'"]~', $src, $m, PREG_SET_ORDER | PREG_OFFSET_CAPTURE);
+            foreach ($m as $r) {
+                $defs[$r[3][0]][strtolower($r[1][0]) . ' ' . trim($r[2][0], '/')] = "{$file}.php:" . (substr_count($src, "\n", 0, $r[0][1]) + 1);
             }
         }
+        // Multi-line definitions are read with their method + URI (the old line-by-line scan recorded them as '? ?').
+        $this->assertSame(['get resorts/{resortId}/budget/consolidated'], array_keys($defs['resort.budget.viewconsolidated'] ?? []));
+        $this->assertSame(['get people/benefit-grid/view/{level}'], array_keys($defs['benefit.grid.view'] ?? []));
         $this->assertCount(1, $defs['Performance.HODdashboard'] ?? []);
         $this->assertSame([], array_filter($defs, fn ($d) => count($d) > 1), 'one route name declared for two different routes breaks route:cache');
 

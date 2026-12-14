@@ -132,6 +132,7 @@ class EmployeeController extends Controller
 
     public function AddEmployee()
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // R11-L6
 
         try {
 
@@ -216,6 +217,7 @@ class EmployeeController extends Controller
 
     public function exportRelatedDepartment()
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // R11-L6
 
 
         // $departments = ResortDepartment::with('positions')->get();
@@ -234,6 +236,7 @@ class EmployeeController extends Controller
     }
     public function ImportEmployee(Request $request)
     {
+        abort_unless(Common::canManageEmployeeRecords(), 403, 'Unauthorized action.'); // R11-L6: HR only, as the Casual/Intern import
         abort_unless(Common::checkRouteWisePermission('resort.masterimport.index', config('settings.resort_permissions.create')), 403);
         $validator = Validator::make($request->all(), [
             'Employeefile' => 'required|file|mimes:xls,xlsx', // Accept only Excel files up to 5MB

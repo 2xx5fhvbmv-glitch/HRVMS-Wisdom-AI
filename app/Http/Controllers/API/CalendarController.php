@@ -959,8 +959,12 @@ class CalendarController extends Controller
 
                 'request_kept_on_hold'                          =>  PayrollAdvance::where('resort_id', $this->resort_id)->where('status','Approved'),
 
-                'grievance_resolution_date'                     =>  GrivanceSubmissionModel::join('grivance_investigation_models as gim', 'gim.Grievance_s_id', '=', 'grivance_submission_models.id')
-                                                                    ->where('gim.resort_id', $this->resort_id),
+                // W2-F: only cases this employee may see (HR / GM escalated / their committee), and never the
+                // complainant of a confidential or anonymous grievance (the event carries the employee's details).
+                'grievance_resolution_date'                     =>  Common::scopeGrievancesForViewer(GrivanceSubmissionModel::join('grivance_investigation_models as gim', 'gim.Grievance_s_id', '=', 'grivance_submission_models.id')
+                                                                    ->where('gim.resort_id', $this->resort_id)
+                                                                    ->where(fn ($w) => $w->whereNull('grivance_submission_models.Grivance_Submission_Type')
+                                                                        ->orWhereNotIn('grivance_submission_models.Grivance_Submission_Type', ['Yes', 'No'])), $this->user->GetEmployee),
 
                 'payroll_processing'                            =>  Payroll::where('resort_id', $this->resort_id)->where('status','draft'),
 
@@ -1020,7 +1024,7 @@ class CalendarController extends Controller
 
                  'interview_link_expiry'                        =>  Vacancies::join('t_anotification_parents as tap', 'tap.V_id', '=', 'vacancies.id')
                                                                         ->join('t_anotification_children as tac', 'tac.Parent_ta_id', '=', 'tap.id')
-                                                                        ->join('application_links as al', 'al.ta_child_id', '=', 'tac.id')
+                                                                        ->join('application_links as al', fn ($j) => $j->on('al.ta_child_id', '=', 'tac.id')->on('al.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                                                                         ->where('vacancies.resort_id', $this->resort_id)
                                                                         ->where('al.link_Expiry_date', '>', now()->format('Y-m-d'))
             ];

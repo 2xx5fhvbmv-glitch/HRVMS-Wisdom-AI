@@ -129,7 +129,10 @@ class ResortSetupAccessTest extends TestCase
             'name' => $name, 'code' => substr($name, 0, 3), 'short_name' => substr($name, 0, 3)]);
         $hr = $dept('HUMAN RESOURCES');
         $finance = $dept('FINANCE');
-        $perms = fn ($positionId) => DB::table('resort_interal_pages_permissions')->where('resort_id', $this->resortId)->where('position_id', $positionId);
+        // Verify-4 W1-C: every new position also gets View on My/Team Reviews (grantSelfServicePageAccess) — not counted here.
+        $selfService = DB::table('module_pages')->whereIn('internal_route', \App\Helpers\Common::SELF_SERVICE_PAGE_ROUTES)->pluck('id');
+        $perms = fn ($positionId) => DB::table('resort_interal_pages_permissions')->where('resort_id', $this->resortId)->where('position_id', $positionId)
+            ->whereNotIn('page_id', $selfService);
         $store = fn ($deptId, $title, $rank) => $this->postJson(route('manning.positions.store'), ['dept_id' => $deptId, 'position_title' => $title,
             'status' => 'active', 'Rank' => $rank, 'no_of_positions' => 1]);
         $id = fn ($title) => DB::table('resort_positions')->where('resort_id', $this->resortId)->where('position_title', $title)->value('id');

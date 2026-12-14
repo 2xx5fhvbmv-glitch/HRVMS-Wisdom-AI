@@ -531,6 +531,10 @@ class InterviewAssessmentController extends Controller
                 ->where('form_id', $formId)
                 ->whereHas('form', function ($q) {
                     $q->where('resort_id', $this->resort->resort_id);
+                    // R11-M5: same visibility as listResponses() — rank 1/2 outside HR only their own department's forms.
+                    if (in_array((int) $this->rank, [1, 2], true) && !Common::hasFullDataAccess()) {
+                        $q->whereIn('position', \App\Models\ResortPosition::select('id')->where('dept_id', $this->resort->GetEmployee->Dept_id));
+                    }
                 })
                 ->firstOrFail();
 
@@ -544,6 +548,8 @@ class InterviewAssessmentController extends Controller
             $formStructure = json_decode(json_decode($form->form_structure), true) ?: [];
 
             return view('resorts.talentacquisition.interview-assessment.viewResponse', compact('response', 'responses', 'formStructure','page_title'));
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+            abort(404);   // R11-M5: was swallowed below into an empty 200 page
         } catch (\Exception $e) {
             \Log::error('Error saving interview response: ' . $e->getMessage());
 
@@ -569,6 +575,10 @@ class InterviewAssessmentController extends Controller
             ->where('form_id', $formId)
             ->whereHas('form', function ($q) {
                 $q->where('resort_id', $this->resort->resort_id);
+                // R11-M5: same visibility as listResponses() — rank 1/2 outside HR only their own department's forms.
+                if (in_array((int) $this->rank, [1, 2], true) && !Common::hasFullDataAccess()) {
+                    $q->whereIn('position', \App\Models\ResortPosition::select('id')->where('dept_id', $this->resort->GetEmployee->Dept_id));
+                }
             })
             ->firstOrFail();
 

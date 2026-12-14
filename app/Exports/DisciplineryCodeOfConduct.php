@@ -10,8 +10,10 @@ use Illuminate\Support\Facades\Auth;
 use PhpOffice\PhpSpreadsheet\Style\Border;
 use PhpOffice\PhpSpreadsheet\Style\Alignment;
 
-class DisciplineryCodeOfConduct implements FromCollection, WithHeadings, WithEvents
+class DisciplineryCodeOfConduct implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $resort_id;
 
     public function __construct()

@@ -53,33 +53,13 @@ class AccommodationController extends Controller
         return Common::getScopedDepartmentIds($this->user->GetEmployee);
     }
 
-    /**
-     * Verify-3 M7: same rule as the web detail page — HR (HR department / rank 3), the requester, the assignee
-     * or someone in the caller's reporting line who is assigned, or an HOD/EXCOM whose scoped departments include
-     * the requester's department.
-     */
+    /** W2-D (round 4): the same rule as the web lists and detail page — Common::scopeMaintenanceRequestsForViewer(). */
     private function mayViewMaintenanceRequest($req): bool
     {
         $me = $this->user->GetEmployee;
-        if (!$me) {
-            return false;
-        }
-        if (Common::isHRDepartment($me->Dept_id, $this->resort_id) || (int) $me->rank === 3) {
-            return true;
-        }
-        $assignee = (int) $req->Assigned_To;
-        if ((int) $req->Raised_By === (int) $me->id || ($assignee && $assignee === (int) $me->id)) {
-            return true;
-        }
-        if ($assignee && in_array($assignee, array_map('intval', (array) $this->underEmp_id), true)) {
-            return true;
-        }
-        if (in_array((int) $me->rank, [1, 2], true)) {
-            $scoped = $this->scopedDeptIds();
-            $requesterDept = Employee::where('resort_id', $this->resort_id)->where('id', $req->Raised_By)->value('Dept_id');
-            return $scoped === null || ($requesterDept && in_array((int) $requesterDept, $scoped, true));
-        }
-        return false;
+        return $me && Common::scopeMaintenanceRequestsForViewer(
+            MaintanaceRequest::where('maintanace_requests.id', $req->id), $me
+        )->exists();
     }
 
     public function HR_Dashobard()
@@ -236,7 +216,7 @@ class AccommodationController extends Controller
                                                                     ->join("resort_admins as t1", "t1.id", "t3.Admin_Parent_id")
                                                                     ->join("resort_departments as t4", "t4.id", "t3.Dept_id")
                                                                     ->where('maintanace_requests.resort_id', $this->resort_id) // run-5: was every resort's latest requests
-                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t3.Dept_id', $d))
+                                                                    ->tap(fn ($q) => Common::scopeMaintenanceRequestsForViewer($q, $this->user->GetEmployee)) // W1-A round 4: shared rule
                                                                     ->orderBy('maintanace_requests.created_at', 'desc') // Order by latest
                                                                     ->take(2) // Get only the last 2 records
                                                                     ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold']);
@@ -445,6 +425,7 @@ class AccommodationController extends Controller
             $building_id                                    =   $request->building_id;
             $floor                                          =   $request->floor;
             $room                                           =   $request->room;
+            $scopedOccupants                                =   $this->scopedDeptIds() !== null;
 
             $accommodations                                 =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
                                                                     ->join('employees as t2', 't2.id', '=', 't1.emp_id')
@@ -518,6 +499,9 @@ class AccommodationController extends Controller
                 $groupedData[$key]['AssingAccommodation']       =   $assingAccomData;
                 $groupedData[$key]['AssingAccommodationCount']  =   $assingAccomData->count();
                 $groupedData[$key]['AvailableBedCount']         =   $acc->Capacity - $assingAccomData->count();
+                if ($scopedOccupants) { // W1-B round 4: room capacity/free beds belong to no department (as Verify-3 L10)
+                    $groupedData[$key]['Capacity'] = $groupedData[$key]['AssingAccommodationCount'] = $groupedData[$key]['AvailableBedCount'] = null;
+                }
             }
 
             $response['status']                             =   true;
@@ -618,7 +602,7 @@ class AccommodationController extends Controller
                                                                     ->join("resort_admins as t1", "t1.id", "=", "t3.Admin_Parent_id")
                                                                     ->join("resort_departments as t4", "t4.id", "=", "t3.Dept_id")
                                                                     ->where('maintanace_requests.resort_id', $this->resort_id)
-                                                                    ->when(($d = $this->scopedDeptIds()) !== null, fn ($q) => $q->whereIn('t3.Dept_id', $d));
+                                                                    ->tap(fn ($q) => Common::scopeMaintenanceRequestsForViewer($q, $this->user->GetEmployee)); // W1-A round 4: shared rule
 
             $MaintanaceReqOpenCount                         =   (clone $baseQuery)->where('maintanace_requests.Status', 'Open')->count();
             $MaintanaceReqHighCount                         =   (clone $baseQuery)->where('maintanace_requests.priority', 'High')->count();
@@ -968,6 +952,12 @@ class AccommodationController extends Controller
                                                                 })
                                                                 ->collapse() // Flatten back to a single array
                                                                 ->toArray();
+
+            // W1-B round 4: free beds / room capacity belong to no department and only HR assigns beds (AC-03) —
+            // a department-scoped HOD/EXCOM gets the same empty list as a resort with no free bed.
+            if ($this->scopedDeptIds() !== null) {
+                $availableAccommodation = [];
+            }
 
             $response['status']                             =   true;
             $response['message']                            =   'Bed assignments data retrieved successfully';
@@ -1511,7 +1501,10 @@ class AccommodationController extends Controller
                 ->whereNull('t3.available_a_id')
                 ->get();
 
-            $AssingAccommodation                                =  AssingAccommodation::where('resort_id', $this->resort_id)->where("emp_id", 0)->where("available_a_id", $available_a_id)->get();
+            // W1-B round 4: a room's free beds belong to no department — empty for a department-scoped HOD/EXCOM.
+            $AssingAccommodation                                =  $this->scopedDeptIds() !== null
+                ? collect()
+                : AssingAccommodation::where('resort_id', $this->resort_id)->where("emp_id", 0)->where("available_a_id", $available_a_id)->get();
 
             $accomodationData['employee_data']                  =   $Employees;
             $accomodationData['bed_data']                       =   $AssingAccommodation;
@@ -2551,6 +2544,7 @@ class AccommodationController extends Controller
                 ]);
                 
                 $hrEmployee                             =   Common::FindResortHR($this->user);
+                $hrEmpCode                              =   $hrEmployee->Emp_id ?? ''; // W2-C round 4: a resort with no active HR head
 
                 // Send Mobile Notification to Engineering Department HOD
                 Common::sendMobileNotification(
@@ -2559,7 +2553,7 @@ class AccommodationController extends Controller
                     null,
                     null,
                     'Maintenance Request Assigned',
-                    "The Maintenance Request for #{$hrEmployee->Emp_id} has been Approved and assigned to you.{$maintanance->descriptionIssues}",
+                    "The Maintenance Request for #{$hrEmpCode} has been Approved and assigned to you.{$maintanance->descriptionIssues}",
                     'Maintenance',
                     [$engineeringDepHOD->id],
                     $maintanance->id,

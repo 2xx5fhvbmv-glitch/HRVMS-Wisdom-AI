@@ -870,6 +870,15 @@ class AdvanceSalaryController extends Controller
      */
     public function downloadApprovalPdf($id)
     {
+        // R11-M5: same HR / Finance / GM gate as index() and show().
+        $emp = $this->resort->getEmployee ?? null;
+        $current_rank = $emp->rank ?? null;
+        if (!in_array((int) $current_rank, [3, 7, 8], true)) {
+            $current_rank = Common::isHRDepartment($emp->Dept_id ?? null) ? 3 : (Common::isFinanceDepartment($emp->Dept_id ?? null) ? 7 : $current_rank);
+        }
+        if (!in_array(config('settings.Position_Rank')[$current_rank] ?? '', ['HR', 'Finance', 'GM'], true)) {
+            abort(403, 'Unauthorized access');
+        }
         $payrollAdvance = PayrollAdvance::with(['employee.resortAdmin', 'employee.department', 'employee.position'])
             ->where('id', $id)
             ->where('resort_id', $this->resort->resort_id)

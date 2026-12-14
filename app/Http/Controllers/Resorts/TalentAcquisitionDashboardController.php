@@ -58,7 +58,7 @@ class TalentAcquisitionDashboardController extends Controller
                             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
                             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
                             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-                            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+                            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                             ->leftJoin("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
                             ->where("vacancies.resort_id", $resort_id)
                             ->where("t4.status", "ForwardedToNext")
@@ -204,7 +204,7 @@ class TalentAcquisitionDashboardController extends Controller
                             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
                             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
                             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-                            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+                            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
                             ->leftJoin("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
                             ->leftJoin("applicant_wise_statuses as t8", function($join) {
                                 $join->on("t8.Applicant_id", "=", "t6.id")

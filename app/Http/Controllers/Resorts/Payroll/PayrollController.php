@@ -1772,13 +1772,16 @@ class PayrollController extends Controller
         $approver = null;
         if ($stepOrder == 1) {
             // Verify-3 M5: the Finance department by the shared alias rule, not an exact name.
-            $approver = Employee::where('resort_id', $resortId)->where('rank', 1)->orderBy('id')->get()
+            $approver = Employee::where('resort_id', $resortId)->where('rank', 1)->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))->orderBy('id')->get()
                 ->first(fn ($e) => Common::isFinanceDepartment($e->Dept_id, $resortId));
         } elseif ($stepOrder == 2) {
             $approver = Employee::where('resort_id', $resortId)->where('rank', 1)
+                ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))
                 ->whereIn('Dept_id', Common::hrDepartmentIds($resortId))->orderBy('id')->first(); // Verify-3 M5: isHRDepartment alias rule
         } elseif ($stepOrder == 3) {
-            $approver = Employee::where('resort_id', $resortId)->where('rank', 8)->first();
+            // W2-C round 4: active approvers only (a departed EXCOM/GM was picked before).
+            $approver = Employee::where('resort_id', $resortId)->where('rank', 8)
+                ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))->orderBy('id')->first();
         }
 
         if ($approver) {
@@ -4451,7 +4454,8 @@ class PayrollController extends Controller
 
     private function exportReviewExcel($rows, $payroll, $symbol, $allowanceTypes, $filename)
     {
-        return Excel::download(new class($rows, $symbol, $allowanceTypes, $payroll) implements \Maatwebsite\Excel\Concerns\WithMultipleSheets, \Maatwebsite\Excel\Concerns\Export {
+        return Excel::download(new class($rows, $symbol, $allowanceTypes, $payroll) implements \Maatwebsite\Excel\Concerns\WithMultipleSheets, \Maatwebsite\Excel\Concerns\Export, \Maatwebsite\Excel\Concerns\WithCustomValueBinder {
+            use \App\Exports\Concerns\EscapesFormulas; // R11-D2: covers every sheet below
             private $rows;
             private $symbol;
             private $allowanceTypes;

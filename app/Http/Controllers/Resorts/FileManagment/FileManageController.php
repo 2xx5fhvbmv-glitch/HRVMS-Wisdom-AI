@@ -396,6 +396,9 @@ class FileManageController extends Controller
                     if (!in_array(strtolower($file->getClientOriginalExtension()), Common::UPLOAD_EXTENSIONS, true)) {
                         return response()->json(['success' => false, 'message' => 'File type not allowed: ' . e($file->getClientOriginalName())], 422);
                     }
+                    if (preg_match('/[<>]/', $file->getClientOriginalName())) { // R11-M2
+                        return response()->json(['success' => false, 'message' => 'File names may not contain < or >.'], 422);
+                    }
                 }
                 foreach ($FolderFiles as $file) 
                 {
@@ -874,6 +877,9 @@ class FileManageController extends Controller
         
             $file_id  = $request->file_id;
             $renameFile  = $request->renameFile;
+            if (!is_string($renameFile) || trim($renameFile) === '' || preg_match('/[<>]/', $renameFile)) { // R11-M2
+                return response()->json(['success' => false, 'message' => 'Please enter a name without < or >.'], 422);
+            }
 
             $File = ChildFileManagement::where('resort_id', $this->resort->resort_id)
                                         ->where('unique_id',  $request->file_id)->first();
@@ -1214,8 +1220,11 @@ class FileManageController extends Controller
             if ($parent && !$this->canManageFolder($parent)) {
                 return response()->json(['success' => false, 'message' => 'You do not have permission to add to this folder.'], 403);
             }
-            if (!$existing && $type === 'categorized' && (int) $UnderON === 0 && !Common::isFileManagementPrivileged()
-                && $newName !== optional($this->resort->GetEmployee)->Emp_id) {
+            // W2-A: also when an existing sub-folder is turned into a top-level folder (not only a new one) — else a
+            // non-HR owner could share a sub-folder, then convert it into a root named like a future employee code.
+            $effectiveType = $existing ? $existing->Folder_Type : $type;
+            if ((!$existing || !$this->isEmployeeRootFolder($existing)) && $effectiveType === 'categorized' && (int) $UnderON === 0
+                && !Common::isFileManagementPrivileged() && $newName !== optional($this->resort->GetEmployee)->Emp_id) {
                 return response()->json(['success' => false, 'message' => 'You do not have permission to create this folder.'], 403);
             }
             return $this->policyFolderGuard([$UnderON, $id], (int) $UnderON === 0 ? $newName : null);
@@ -1900,8 +1909,9 @@ class FileManageController extends Controller
                 }
                 // L3: a sub-folder may not carry an employee code — that name is reserved for the person's own root folder.
                 // Verify-3 L3: nor may any new folder take the code the next new employee will get.
+                // W2-A: the next-code rule applies to edits too.
                 if (((int) $UnderON !== 0 && $this->isReservedFolderName($Folder_Name))
-                    || (!$existing && strcasecmp(trim((string) $Folder_Name), Common::nextEmployeeId($resortId)) === 0)) {
+                    || strcasecmp(trim((string) $Folder_Name), Common::nextEmployeeId($resortId)) === 0) {
                     return response()->json(['success' => false, 'errors' => ['Folder_Name' => ['This name is an employee code and is reserved for that employee\'s own folder.']]], 422);
                 }
 
@@ -1911,6 +1921,10 @@ class FileManageController extends Controller
                         // An edit keeps the folder's type and storage id (W2-1): only name and parent change.
                         FilemangementSystem::updateOrCreate(["id"=>$id], ['resort_id' => $resortId, 'Folder_Name' => $Folder_Name, 'UnderON' => $UnderON]
                             + ($existing ? [] : ['Folder_unique_id' => $uniqueString, 'Folder_Type' => 'categorized']));
+                        // W2-A: a share made under the old parent must not follow the folder to its new place.
+                        if ($existing && (int) $existing->UnderON !== (int) $UnderON) {
+                            FileShare::where('resort_id', $resortId)->where('shareable_type', 'folder')->where('shareable_id', $existing->id)->delete();
+                        }
                     
                         
                         if($UnderON !=0)
@@ -2363,8 +2377,11 @@ class FileManageController extends Controller
                 $childQuery = ChildFileManagement::where("resort_id", $this->resort->resort_id)
                     ->where("Parent_File_ID", $parent->id);
                     if (!empty($file_name)) {
-                        $childQuery->where("file_name", "LIKE", "%{$file_name}%")
-                        ->orWhere("NewFileName", "LIKE", "%{$file_name}%");
+                        // Grouped: a bare orWhere escaped the resort/folder filter (R11-M1).
+                        $childQuery->where(function ($q) use ($file_name) {
+                            $q->where("file_name", "LIKE", "%{$file_name}%")
+                              ->orWhere("NewFileName", "LIKE", "%{$file_name}%");
+                        });
                     }
                     
                     if (!empty($file_type)) 
@@ -2502,6 +2519,7 @@ class FileManageController extends Controller
 
         public function AuditLogsList(Request $request)
         {
+            abort_unless(Common::isFileManagementPrivileged(), 403); // R11-D3: HR (and master admin) only
             // Was setting ModifiedBy to the avatar URL only, with no join to
             // resort_admins, so the column rendered just an avatar img and
             // the name never showed up. Join resort_admins to pull the name
@@ -2530,10 +2548,10 @@ class FileManageController extends Controller
                                     {
                                         return datatables()->of($ChildFiles)
                                             ->editColumn('ActionType', function ($row) {
-                                                return $row->TypeofAction;
+                                                return e($row->TypeofAction);
                                             })
                                             ->editColumn('FileName', function ($row) {
-                                                return $row->FileName;
+                                                return e($row->FileName); // R11-M2: user-chosen file name
                                             })
                                             ->editColumn('ModifiedBy', function ($row)
                                             {
@@ -2563,6 +2581,7 @@ class FileManageController extends Controller
 
         public function FileVersionList(Request $request)
         {
+            abort_unless(Common::isFileManagementPrivileged(), 403); // R11-D3: HR (and master admin) only
             $existingVersion = FileVersion::join('child_file_management as t1', 't1.id', '=', 'file_versions.file_id')
                                             ->join('resort_admins as t2', 't2.id', '=', 'file_versions.created_by')
                                             ->where('file_versions.resort_id', $this->resort->resort_id)
@@ -2628,11 +2647,11 @@ class FileManageController extends Controller
                                         return datatables()->of($existingVersion)
                                     
                                             ->editColumn('FileName', function ($row) {
-                                                return '<img src="'.$row->File_img.'" alt="images" class="me-2"> '. $row->FileName;
+                                                return '<img src="'.$row->File_img.'" alt="images" class="me-2"> '. e($row->FileName); // R11-M2
                                             })
                                             ->editColumn('ModifiedBy', function ($row) 
                                             {
-                                            return $row->ModifiedBy;
+                                            return e($row->ModifiedBy);
                                             })
                                             ->editColumn('Timestamp', function ($row) {
                                                 return $row->Timestamp;

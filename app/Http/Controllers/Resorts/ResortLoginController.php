@@ -301,7 +301,8 @@ class ResortLoginController extends Controller
             // W1-4: names are shown across the app (notifications, chat, PDFs) — letters, spaces, dots, hyphens and apostrophes only.
             // Verify-3 L14: only a changed name is checked — a legacy stored name must not block an unrelated save.
             $me = Auth::guard('resort-admin')->user();
-            $nameRule = fn ($field) => trim((string) $request->input($field)) === trim((string) ($me->{$field} ?? ''))
+            // Verify-4 W2-D: an array value fails 'string' (422) instead of a 500 from the (string) cast.
+            $nameRule = fn ($field) => is_string($request->input($field)) && trim($request->input($field)) === trim((string) ($me->{$field} ?? ''))
                 ? [] : [Common::PERSON_NAME_RULE];
             $nameCheck = \Validator::make($request->all(), [
                 'first_name'  => array_merge(['required', 'string', 'max:255'], $nameRule('first_name')),

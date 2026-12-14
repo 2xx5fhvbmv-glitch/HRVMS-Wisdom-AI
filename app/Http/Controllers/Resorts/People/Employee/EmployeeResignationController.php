@@ -37,6 +37,37 @@ class EmployeeResignationController extends Controller
         if(!$this->resort) return;
     }
 
+    /**
+     * R11-M5 (round 4): one resignation's detail page / approval PDF — the master admin, the GM, the
+     * resignation's own HOD or HR approver (or someone they delegated to), or the employee themselves.
+     * Same people the index() list shows it to.
+     */
+    private function canViewResignation(EmployeeResignation $r): bool
+    {
+        if (($this->resort->type ?? null) === 'super' || (int) ($this->resort->is_master_admin ?? 0) === 1) {
+            return true;
+        }
+        $me = $this->resort->GetEmployee;
+        if (!$me) {
+            return false;
+        }
+        if ((int) $me->rank === 8 || $this->isHrHead($me) || in_array((int) $me->id, array_map('intval', array_filter([$r->hod_id, $r->hr_id, $r->employee_id])), true)) {
+            return true;
+        }
+        foreach (array_filter([$r->hod_id, $r->hr_id]) as $approverId) {
+            if (Common::hasDelegationAuthority($me->id, $approverId, $this->resort->resort_id)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** HR department EXCOM/HOD: every resignation of the resort (incl. legacy rows with no hr_id). */
+    private function isHrHead($me): bool
+    {
+        return $me && in_array((int) $me->rank, [1, 2], true) && Common::isHRDepartment($me->Dept_id, $me->resort_id);
+    }
+
     public function index(Request $request)
     {
         
@@ -60,10 +91,16 @@ class EmployeeResignationController extends Controller
                 // unfiltered instead of just their own department's queue.
                 // HR (Common::isHR — rank 3, HR-dept HOD/EXCOM or the designated HR position) sees the
                 // resignations it is HR approver for, plus any it heads as HOD.
-                if (Common::isHR($employee)) {
+                if ($this->isHrHead($employee)) {
+                    // whole resort
+                } elseif (Common::isHR($employee)) {
                     $empResignations = $empResignations->where(fn ($q) => $q->where('hr_id', $employee->id)->orWhere('hod_id', $employee->id));
                 } elseif (in_array((int) $employee->rank, [1, 2], true)) {
                     $empResignations = $empResignations->where('hod_id', $employee->id);
+                } elseif ((int) $employee->rank !== 8) {
+                    // R11-M5 round 4: anyone else (was: every resignation in the resort) — the ones they approve or filed.
+                    $empResignations = $empResignations->where(fn ($q) => $q->where('hod_id', $employee->id)
+                        ->orWhere('hr_id', $employee->id)->orWhere('employee_id', $employee->id));
                 }
             }
 
@@ -245,6 +282,7 @@ class EmployeeResignationController extends Controller
             ])
             ->where('resort_id', $this->resort->resort_id)
             ->findOrFail($resignationId);
+        abort_unless($this->canViewResignation($employeeResignation), 403, 'Unauthorized access');   // R11-M5
 
         // Some resignations were created before hod_id / hr_id started
         // being captured (or via a code path that skipped FindResortHOD /
@@ -602,6 +640,7 @@ class EmployeeResignationController extends Controller
         $employeeResignation = EmployeeResignation::with(['employee.resortAdmin', 'employee.department'])
             ->where('resort_id', $this->resort->resort_id)
             ->findOrFail($id);
+        abort_unless($this->canViewResignation($employeeResignation), 403, 'Unauthorized access');   // R11-M5
 
         $signatures = [];
         foreach (['hod' => 'HOD', 'hr' => 'HR'] as $prefix => $label) {

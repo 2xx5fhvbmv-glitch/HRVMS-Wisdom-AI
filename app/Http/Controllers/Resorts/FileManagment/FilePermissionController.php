@@ -102,7 +102,7 @@ class FilePermissionController extends Controller
                                 <input class="form-check-input Resort_parent_checkbox"  name="Permission[]" type="checkbox" value="'.$file->unique_id.'"  '.$string.'>
                             </div>
                         </td>
-                        <td>'.$file->File_Name.'</td>
+                        <td>'.e($file->File_Name).'</td>
                         <td>'.$file->File_Size.'</td>
                         <td>'.$file->LastModified.'</td>
                     </tr>';
@@ -246,7 +246,7 @@ class FilePermissionController extends Controller
                                     <input class="form-check-input Resort_parent_checkbox"  name="Permission[]" type="checkbox" value="'.$file->unique_id.'"  '.$string.'>
                                 </div>
                             </td>
-                            <td>'.$file->File_Name.'</td>
+                            <td>'.e($file->File_Name).'</td>
                             <td>'.$file->File_Size.'</td>
                             <td>'.$file->LastModified.'</td>
                         </tr>';

@@ -123,30 +123,9 @@ class MaintananceContorller extends Controller
         if (!$req) {
             abort(404);
         }
-        if (($this->resort->type ?? null) === 'super' || (int) ($this->resort->is_master_admin ?? 0) === 1) {
+        // W2-D (round 4): the same rule as every maintenance list — Common::scopeMaintenanceRequestsForViewer().
+        if (Common::scopeMaintenanceRequestsForViewer(MaintanaceRequest::where('maintanace_requests.id', $req->id))->exists()) {
             return;
-        }
-        $me = $this->resort->GetEmployee;
-        if (!$me) {
-            abort(403, 'Unauthorized access');
-        }
-        if (Common::isHRDepartment($me->Dept_id) || (int) $me->rank === 3) {
-            return;
-        }
-        $assignee = (int) $req->Assigned_To;
-        if ((int) $req->Raised_By === (int) $me->id || ($assignee && $assignee === (int) $me->id)) {
-            return;
-        }
-        // The HOD lists also show requests assigned to someone in the viewer's reporting line.
-        if ($assignee && in_array($assignee, array_map('intval', (array) $this->underEmp_id), true)) {
-            return;
-        }
-        if (in_array((int) $me->rank, [1, 2], true)) {
-            $scoped = Common::getScopedDepartmentIds();
-            $requesterDept = Employee::where('resort_id', $this->resort->resort_id)->where('id', $req->Raised_By)->value('Dept_id');
-            if ($scoped === null || ($requesterDept && in_array((int) $requesterDept, $scoped, true))) {
-                return;
-            }
         }
         abort(403, 'Unauthorized access');
     }
@@ -1134,6 +1113,8 @@ class MaintananceContorller extends Controller
                 ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
                 ->where('maintanace_requests.resort_id', $this->resort->resort_id)
                 ->whereIn('maintanace_requests.Status', [ 'On-Hold']);
+            // W1-A (round 4): same who-may-see rule as the request detail page.
+            Common::scopeMaintenanceRequestsForViewer($MaintanaceRequest);
 
             if(!empty($ResortDepartment))
             {

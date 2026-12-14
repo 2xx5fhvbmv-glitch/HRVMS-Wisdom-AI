@@ -42,12 +42,10 @@
             $gviConfType = $Grivance_Parent->Grivance_Submission_Type ?? 'NotApplicable';
             $gviIsConfidential = $gviConfType == 'Yes';
 
-            // Unlike the interactive Investigation Report page, this
-            // read-only "View Report" screen has never gated Attachments
-            // behind $canViewIdentity — it's always shown here, existing
-            // behaviour preserved exactly, not something introduced by
-            // this redesign.
-            $gviAttachments = \App\Helpers\Common::resolveGrievanceAttachments($Grivance_Parent->Attachements, $path."/".$Grivance_Parent->Grivance_id, $Grivance_Parent->resort_id);
+            // R11-M3: complainant attachments can identify them — same $canViewIdentity gate as the Investigation Report page.
+            $gviAttachments = $canViewIdentity
+                ? \App\Helpers\Common::resolveGrievanceAttachments($Grivance_Parent->Attachements, $path."/".$Grivance_Parent->Grivance_id, $Grivance_Parent->resort_id)
+                : [];
 
             $gviActionLabels = [
                 'GatherWitnessStatements' => 'Gather witness statements',

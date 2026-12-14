@@ -274,7 +274,7 @@ class JobAdvertisementController extends Controller
         $jobLink = DB::table('vacancies')
             ->join('t_anotification_parents as t3', 't3.V_id', '=', 'vacancies.id')
             ->join('t_anotification_children as t4', 't4.Parent_ta_id', '=', 't3.id')
-            ->join('application_links as t5', 't5.ta_child_id', '=', 't4.id')
+            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
             ->where('vacancies.resort_id', $resortId)
             ->where('vacancies.id', $vacancyId)
             ->max('t5.link');
@@ -401,6 +401,24 @@ class JobAdvertisementController extends Controller
                 }
                 else // New Application Link Genrate
                 {
+                    // R11-L5: the TA notification (ta_child_id) must belong to a vacancy of the caller's resort, and
+                    // the link must point at this application (a stored link is shown to candidates as-is).
+                    $ownsChild = DB::table('t_anotification_children as c')
+                        ->join('t_anotification_parents as p', 'p.id', '=', 'c.Parent_ta_id')
+                        ->join('vacancies as v', 'v.id', '=', 'p.V_id')
+                        ->where('c.id', $request->ta_child_id)
+                        ->where('v.Resort_id', $this->resort->resort_id)
+                        ->exists();
+                    if (!$ownsChild) {
+                        DB::rollBack();
+                        return response()->json(['success' => false, 'message' => 'Vacancy not found.'], 404);
+                    }
+                    $linkHost = parse_url((string) $request->link, PHP_URL_HOST);
+                    if (!filter_var($request->link, FILTER_VALIDATE_URL) || !in_array(strtolower((string) $linkHost),
+                            array_filter([strtolower($request->getHost()), strtolower((string) parse_url(config('app.url'), PHP_URL_HOST))]), true)) {
+                        DB::rollBack();
+                        return response()->json(['success' => false, 'message' => 'The application link is not valid.'], 422);
+                    }
                     // Resort_id must be the authenticated caller's own resort —
                     // it was previously taken straight from the request body,
                     // letting a client create/overwrite an application link

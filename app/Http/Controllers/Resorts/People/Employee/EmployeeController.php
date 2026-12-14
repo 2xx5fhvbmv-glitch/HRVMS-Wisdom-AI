@@ -440,7 +440,7 @@ class EmployeeController extends Controller
                 ->leftJoin('resort_divisions as dv', 'dv.id', '=', 'd.division_id')
                 ->join('t_anotification_parents as tap', 'tap.V_id', '=', 'v.id')
                 ->join('t_anotification_children as tac', 'tac.Parent_ta_id', '=', 'tap.id')
-                ->join('application_links as al', 'al.ta_child_id', '=', 'tac.id');
+                ->join('application_links as al', fn ($j) => $j->on('al.ta_child_id', '=', 'tac.id')->on('al.Resort_id', '=', 'v.Resort_id')) /* R11-L5 */;
 
             // Always join the filled-count sub — even without the
             // employees.vacancy_id column, the TA-flow ("Contract
@@ -559,6 +559,9 @@ class EmployeeController extends Controller
                 ], 403);
             }
             $vacancy = $placement['vacancy'];
+            if (($vacancy->status ?? null) === 'Closed') {   // W2-B round 4: never into a Closed vacancy
+                return response()->json(['success' => false, 'message' => 'This vacancy is closed. Reopen it before hiring into it.']);
+            }
             $hasVacancyIdCol = \Schema::hasColumn('employees', 'vacancy_id');
             if ($hasVacancyIdCol) {
                 $alreadyFilled = (int) Employee::where('vacancy_id', $vacancyId)
@@ -1538,7 +1541,11 @@ class EmployeeController extends Controller
             return response()->json(['success' => false, 'message' => 'Letter PDF could not be generated.'], 500);
         }
 
-        Mail::to($employee->resortAdmin->email)->send(new ProbationLetterMail($employee, $pdfPath, 'experience', $resort, $fileName, $emailBody));
+        try {
+            Mail::to($employee->resortAdmin->email)->send(new ProbationLetterMail($employee, $pdfPath, 'experience', $resort, $fileName, $emailBody));
+        } finally {
+            @unlink($pdfPath); // temp copy only (R11-H1)
+        }
 
         $pendingRequest = PayrollAdvance::where('resort_id', $resort_id)
             ->where('employee_id', $employee->id)
@@ -2060,9 +2067,13 @@ class EmployeeController extends Controller
                 $fail('Enter the phone number with its country code, e.g. +960 7654321.');
             }
         };
+        $employee = Employee::where('resort_id', $this->resort->resort_id)->findOrFail($request->employee_id);
+        // Verify-4 W2-D: an unchanged (legacy) name is not re-checked, so it doesn't block saving a new phone number.
+        $nameRule = fn ($field) => is_string($request->input($field)) && trim($request->input($field)) === trim((string) ($employee->{$field} ?? ''))
+            ? [] : [\App\Helpers\Common::PERSON_NAME_RULE];
         $v = \Illuminate\Support\Facades\Validator::make($request->all(), [
-            'emg_cont_first_name' => ['nullable', 'string', 'max:255', \App\Helpers\Common::PERSON_NAME_RULE],
-            'emg_cont_last_name'  => ['nullable', 'string', 'max:255', \App\Helpers\Common::PERSON_NAME_RULE],
+            'emg_cont_first_name' => array_merge(['nullable', 'string', 'max:255'], $nameRule('emg_cont_first_name')),
+            'emg_cont_last_name'  => array_merge(['nullable', 'string', 'max:255'], $nameRule('emg_cont_last_name')),
             'emg_cont_no'         => ['nullable', $phone],
             'emg_cont_email'      => 'nullable|email|max:255',
         ], [
@@ -2073,7 +2084,6 @@ class EmployeeController extends Controller
             return response()->json(['success' => false, 'message' => $v->errors()->first(), 'errors' => $v->errors()], 422);
         }
 
-        $employee = Employee::where('resort_id', $this->resort->resort_id)->findOrFail($request->employee_id);
         $employee->emg_cont_first_name = $request->emg_cont_first_name;
         $employee->emg_cont_last_name = $request->emg_cont_last_name;
         $employee->emg_cont_no = $request->filled('emg_cont_no') ? \App\Helpers\Common::normalizePhone($request->emg_cont_no) : null;

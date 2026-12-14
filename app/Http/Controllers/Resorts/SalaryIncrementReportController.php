@@ -49,7 +49,9 @@ class SalaryIncrementReportController extends Controller
         // on the generic 'Reports' permission tick, so anyone HR granted
         // basic Reports access to could read this module's data regardless
         // of whether they have access to the module itself.
-        if ($this->resort && !Common::hasFullDataAccess()) {
+        // R11-D1 (founder 2026-12-13): every report here is salary data — HR / Finance department HOD/EXCOM and
+        // the master admin only (was hasFullDataAccess(), which also admitted the GM, rank-3 HR and L&D leadership).
+        if ($this->resort && !Common::canViewSalaryReportColumns()) {
             abort(403, 'Unauthorized access');
         }
     }

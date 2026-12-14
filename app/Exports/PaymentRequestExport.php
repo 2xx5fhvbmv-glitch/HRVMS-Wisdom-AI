@@ -9,8 +9,10 @@ use Maatwebsite\Excel\Events\AfterSheet;
 use Illuminate\Support\Collection;
 use Carbon\Carbon;
 
-class PaymentRequestExport implements FromCollection, WithHeadings, WithEvents
+class PaymentRequestExport implements FromCollection, WithHeadings, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $paymentRequest;
     protected $paymentRequestChildren;
 

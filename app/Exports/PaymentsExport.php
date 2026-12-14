@@ -9,8 +9,10 @@ use Maatwebsite\Excel\Concerns\WithHeadings;
 use Illuminate\Support\Enumerable;
 
 
-class PaymentsExport implements FromCollection, WithHeadings
+class PaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     protected $month;
     protected $year;
     protected $startDate;

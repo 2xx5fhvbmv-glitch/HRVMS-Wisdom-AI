@@ -47,6 +47,15 @@ class ImportEmployeesJob implements ShouldQueue
             return;
         }
 
+        // R11-L6: re-check HR rights for the acting admin when the job runs (rights may have changed since queueing).
+        if (!\App\Helpers\Common::canManageEmployeeRecords()) {
+            $history->update(['status' => 'failed', 'failure_message' => 'The user who started this import no longer has HR rights.']);
+            if (File::exists($this->filePath)) {
+                File::delete($this->filePath);
+            }
+            return;
+        }
+
         $history->update(['status' => 'processing']);
 
         try {

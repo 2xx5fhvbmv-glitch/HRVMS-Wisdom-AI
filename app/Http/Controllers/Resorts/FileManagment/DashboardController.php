@@ -210,6 +210,7 @@ class DashboardController extends Controller
     }
     public function AuditLogsDashboardList(Request $request)
     {
+        abort_unless(Common::isFileManagementPrivileged(), 403); // R11-D3: HR (and master admin) only
         // Mirror of FileManageController@AuditLogsList — was setting
         // ModifiedBy to just the avatar URL with no resort_admins join, so
         // the user's name never appeared in the column.
@@ -238,10 +239,10 @@ class DashboardController extends Controller
             {
                 return datatables()->of($ChildFiles)
                     ->editColumn('ActionType', function ($row) {
-                        return $row->TypeofAction;
+                        return e($row->TypeofAction);
                     })
                     ->editColumn('FileName', function ($row) {
-                        return $row->FileName;
+                        return e($row->FileName); // R11-M2: user-chosen file name
                     })
                     ->editColumn('ModifiedBy', function ($row)
                     {
@@ -269,6 +270,7 @@ class DashboardController extends Controller
     }
     public function FileVersionDashboardList(Request $request)
     {
+        abort_unless(Common::isFileManagementPrivileged(), 403); // R11-D3: HR (and master admin) only
         
         $existingVersion = FileVersion::join('child_file_management as t1', 't1.id', '=', 'file_versions.file_id')
                                         ->join('resort_admins as t2', 't2.id', '=', 'file_versions.created_by')
@@ -335,11 +337,11 @@ class DashboardController extends Controller
                                     return datatables()->of($existingVersion)
                                    
                                         ->editColumn('FileName', function ($row) {
-                                            return '<img src="'.$row->File_img.'" alt="images" class="me-2"> '. $row->FileName;
+                                            return '<img src="'.$row->File_img.'" alt="images" class="me-2"> '. e($row->FileName); // R11-M2
                                         })
                                         ->editColumn('ModifiedBy', function ($row) 
                                         {
-                                           return $row->ModifiedBy;
+                                           return e($row->ModifiedBy);
                                         })
                                         ->editColumn('Timestamp', function ($row) {
                                             return $row->Timestamp;

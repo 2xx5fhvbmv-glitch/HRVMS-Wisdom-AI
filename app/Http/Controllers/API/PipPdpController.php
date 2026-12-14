@@ -8,6 +8,7 @@ use App\Models\EmployeePipPlan;
 use App\Models\EmployeePdpPlan;
 use App\Models\Professionalform;
 use App\Helpers\Common;
+use App\Services\PipPdpResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
@@ -182,22 +183,9 @@ class PipPdpController extends Controller
 
         $structure = $this->decodeFormStructure(optional($plan->template)->form_structure);
 
-        $payload = $request->except(['_token']);
         $existing = $plan->response_data ? json_decode($plan->response_data, true) : [];
         if (!is_array($existing)) $existing = [];
-
-        foreach ($structure as $idx => $field) {
-            if (($field['type'] ?? null) !== 'file') continue;
-            $name = $field['name'] ?? ('field_' . $idx);
-
-            if ($request->hasFile($name)) {
-                $file = $request->file($name);
-                $dir = 'pip_pdp_responses/' . $kind . '/' . $plan->id;
-                $payload[$name] = $file->storeAs($dir, time() . '_' . $file->getClientOriginalName());
-            } elseif (isset($existing[$name]) && empty($payload[$name])) {
-                $payload[$name] = $existing[$name];
-            }
-        }
+        $payload = PipPdpResponse::build($structure, $request, $existing, $kind, $plan->id);
 
         $errors = $this->validateAgainstTemplate($structure, $payload);
         if (!empty($errors)) {
@@ -268,7 +256,8 @@ class PipPdpController extends Controller
         }
 
         $data = $plan->response_data ? json_decode($plan->response_data, true) : [];
-        $path = is_array($data) ? ($data[$field] ?? null) : null;
+        $structure = $this->decodeFormStructure(optional($plan->template)->form_structure);
+        $path = PipPdpResponse::filePath($structure, $data, $field, $kind, $plan->id);
         if (!$path || !Storage::disk('local')->exists($path)) {
             return response()->json(['success' => false, 'message' => 'File not found.'], 404);
         }

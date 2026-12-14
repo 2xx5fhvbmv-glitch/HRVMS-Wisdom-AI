@@ -74,6 +74,7 @@ class OnBoardingController extends Controller
             $getEmployeeDetails                             =   function ($employeeId) {
                                                                 return Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
                                                                     ->where('employees.id', $employeeId)
+                                                                    ->where('employees.resort_id', $this->resort_id) // R11-L8
                                                                     ->where('employees.status', 'Active')
                                                                     ->select('employees.id', 'ra.first_name', 'ra.last_name', 'ra.personal_phone', 'ra.profile_picture', 'employees.Admin_Parent_id')
                                                                     ->first();
@@ -85,18 +86,18 @@ class OnBoardingController extends Controller
             $EmployeeItineraries->pickup_employee_name      =   $pickupEmployee ? "{$pickupEmployee->first_name} {$pickupEmployee->last_name}" : '';
             $EmployeeItineraries->pickup_employee_phone     =   $pickupEmployee->personal_phone ?? '';
             $EmployeeItineraries->pickup_employee_profile   =   $pickupEmployee ? Common::getResortUserPicture($pickupEmployee->Admin_Parent_id) : '';
-            $pickupSelfiImage                               =   Employee::where('id', $EmployeeItineraries->pickup_employee_id)->select('selfie_image','Emp_id')->first();
+            $pickupSelfiImage                               =   Employee::where('id', $EmployeeItineraries->pickup_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
             $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$pickupSelfiImage->Emp_id;
-            $EmployeeItineraries->pick_up_view_selfie_image =   asset('/' . $dynamic_path . '/' . $pickupSelfiImage->selfie_image)  ?? '';
+            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$pickupSelfiImage?->Emp_id;
+            $EmployeeItineraries->pick_up_view_selfie_image =   asset('/' . $dynamic_path . '/' . $pickupSelfiImage?->selfie_image)  ?? '';
             $EmployeeItineraries->medical_employee_name     =   $medicalEmployee ? "{$medicalEmployee->first_name} {$medicalEmployee->last_name}" : '';
             $EmployeeItineraries->medical_employee_phone    =   $medicalEmployee->personal_phone ?? '';
             $EmployeeItineraries->medical_employee_profile  =   $medicalEmployee ? Common::getResortUserPicture($medicalEmployee->Admin_Parent_id) : '';
 
-            $medicalEmpSelfiImage                           =   Employee::where('id', $EmployeeItineraries->accompany_medical_employee_id)->select('selfie_image','Emp_id')->first();
+            $medicalEmpSelfiImage                           =   Employee::where('id', $EmployeeItineraries->accompany_medical_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
             $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$medicalEmpSelfiImage->Emp_id;
-            $EmployeeItineraries->medical_view_selfie_image =   asset('/' . $dynamic_path . '/' . $medicalEmpSelfiImage->selfie_image)  ?? '';
+            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$medicalEmpSelfiImage?->Emp_id;
+            $EmployeeItineraries->medical_view_selfie_image =   asset('/' . $dynamic_path . '/' . $medicalEmpSelfiImage?->selfie_image)  ?? '';
 
             // Extracted into shared private helpers — reused as-is by the
             // dedicated Employee-Accommodation and Employee-Key-Contacts
@@ -449,6 +450,7 @@ class OnBoardingController extends Controller
                 // Common user details fetch
                 $user                                   =   Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
                                                                 ->where('employees.id', $itinerary->employee_id)
+                                                                ->where('employees.resort_id', $this->resort_id) // R11-L8
                                                                 ->select('ra.first_name', 'ra.last_name', 'ra.profile_picture', 'employees.Admin_Parent_id','employees.selfie_image','employees.Emp_id')
                                                                 ->first();
 
@@ -1396,7 +1398,7 @@ class OnBoardingController extends Controller
                 $assignedTasks[] = [
                     'task_type'     => 'pickup',
                     'title'         => 'Pick up at the Airport',
-                    'assigned_to'   => optional(Employee::find($itinerary->pickup_employee_id)->resortAdmin ?? null)->full_name,
+                    'assigned_to'   => optional(Employee::where('resort_id', $itinerary->resort_id)->find($itinerary->pickup_employee_id)->resortAdmin ?? null)->full_name,
                     'status'        => $itinerary->pickup_status,
                 ];
             }
@@ -1404,7 +1406,7 @@ class OnBoardingController extends Controller
                 $assignedTasks[] = [
                     'task_type'     => 'medical',
                     'title'         => 'Escort to Medical Center',
-                    'assigned_to'   => optional(Employee::find($itinerary->accompany_medical_employee_id)->resortAdmin ?? null)->full_name,
+                    'assigned_to'   => optional(Employee::where('resort_id', $itinerary->resort_id)->find($itinerary->accompany_medical_employee_id)->resortAdmin ?? null)->full_name,
                     'status'        => $itinerary->medical_escort_status,
                 ];
             }

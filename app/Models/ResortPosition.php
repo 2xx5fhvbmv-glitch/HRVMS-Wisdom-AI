@@ -50,21 +50,35 @@ class ResortPosition extends Model
             }
             if (!Common::mayGrantHrRights()) {
                 $dirty = fn ($c) => !$model->exists || $model->isDirty($c);
-                if (($dirty('Rank') && in_array((int) $model->Rank, self::PRIVILEGED_RANKS, true))
-                    || ($dirty('dept_id') && Common::isHRDepartment($model->dept_id, $model->resort_id))
-                    // Verify-3 M4: any Finance-department employee gets payroll, Engineering staff/leaders get the
-                    // maintenance screens, Executive Office leaders resort-wide scope — and moving an existing
-                    // HOD/EXCOM position there would not touch Rank.
-                    || ($dirty('dept_id') && (Common::isFinanceDepartment($model->dept_id, $model->resort_id)
-                        || Common::isEngineeringDepartment($model->dept_id, $model->resort_id)
-                        || Common::isExecutiveOfficeDepartment($model->dept_id, $model->resort_id)
-                        || Common::isLDDepartment($model->dept_id) || Common::isSecurityDepartment($model->dept_id)))
-                    // Titles that grant rights by themselves (Finance approver, Security Manager, GM, L&D/HR leadership).
-                    || ($dirty('position_title') && Common::isPrivilegedPositionTitle($model->position_title))
-                    || ($dirty('position_title') && Common::isDesignatedHrPositionTitle($model->resort_id, $model->position_title))) {
+                $was = fn ($c) => $model->exists ? $model->getOriginal($c) : null;
+                $r = $model->resort_id;
+                // Verify-3 M4: any Finance-department employee gets payroll, Engineering staff/leaders get the
+                // maintenance screens, Executive Office leaders resort-wide scope, L&D/Security their modules.
+                $privDept = fn ($d) => $d && (Common::isHRDepartment($d, $r) || Common::isFinanceDepartment($d, $r)
+                    || Common::isEngineeringDepartment($d, $r) || Common::isExecutiveOfficeDepartment($d, $r)
+                    || Common::isLDDepartment($d) || Common::isSecurityDepartment($d));
+                // W2-C round 4: a Manager (rank 4) in HR reviews grievances and in Engineering runs maintenance.
+                $privRank = fn ($rank, $d) => $rank !== null && $rank !== '' && (in_array((int) $rank, self::PRIVILEGED_RANKS, true)
+                    || ((int) $rank === 4 && $d && (Common::isHRDepartment($d, $r) || Common::isEngineeringDepartment($d, $r))));
+                // Titles that grant rights by themselves (Finance approver, Security Manager, GM, L&D/HR leadership).
+                $privTitle = fn ($t) => $t !== null && $t !== '' && (Common::isPrivilegedPositionTitle($t) || Common::isDesignatedHrPositionTitle($r, $t));
+                // W2-C round 4: taking rights away (demoting, moving out of, or renaming a privileged position)
+                // changes who holds them just as much as granting them — judged on the old values too.
+                if (($dirty('Rank') && ($privRank($model->Rank, $model->dept_id) || $privRank($was('Rank'), $was('dept_id'))))
+                    || ($dirty('dept_id') && ($privDept($model->dept_id) || $privDept($was('dept_id'))
+                        || $privRank($model->Rank, $model->dept_id)))
+                    || ($dirty('position_title') && ($privTitle($model->position_title) || $privTitle($was('position_title'))))) {
                     abort(403, 'Only the HR head or the master admin can create or change a position with this rank or department.');
                 }
             }
+        });
+    }
+
+    // W1-C: a position created after 2026_12_11_100000 still gets View on My Reviews / Team Reviews.
+    protected static function booted(): void
+    {
+        static::created(function ($model) {
+            Common::grantSelfServicePageAccess((int) $model->resort_id, (int) $model->id);
         });
     }
 

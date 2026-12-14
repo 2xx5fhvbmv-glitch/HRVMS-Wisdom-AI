@@ -2286,9 +2286,9 @@ public function attandanceHisotryExport(Request $request)
     if ($AttendanceHistroy->isEmpty()) {
         $callback = function() use ($start, $end) {
             $file = fopen('php://output', 'w');
-            fputcsv($file, ['No attendance records found for the selected period.']);
-            fputcsv($file, ['Start Date:', $start]);
-            fputcsv($file, ['End Date:', $end]);
+            fputcsv($file, Common::csvSafeRow(['No attendance records found for the selected period.']));
+            fputcsv($file, Common::csvSafeRow(['Start Date:', $start]));
+            fputcsv($file, Common::csvSafeRow(['End Date:', $end]));
             fclose($file);
         };
         return response()->stream($callback, 200, $headers);
@@ -2306,14 +2306,14 @@ public function attandanceHisotryExport(Request $request)
         $employeeName = $firstRow->first_name . ' ' . $firstRow->last_name;
 
         // Employee Info Section
-        fputcsv($file, ['Employee Name:', $employeeName]);
-        fputcsv($file, ['Employee Code:', $firstRow->Emp_Code ?? '-']);
-        fputcsv($file, ['Position:', $firstRow->position_title ?? '-']);
-        fputcsv($file, ['Department:', $firstRow->department_name ?? '-']);
-        fputcsv($file, []);
+        fputcsv($file, Common::csvSafeRow(['Employee Name:', $employeeName]));
+        fputcsv($file, Common::csvSafeRow(['Employee Code:', $firstRow->Emp_Code ?? '-']));
+        fputcsv($file, Common::csvSafeRow(['Position:', $firstRow->position_title ?? '-']));
+        fputcsv($file, Common::csvSafeRow(['Department:', $firstRow->department_name ?? '-']));
+        fputcsv($file, Common::csvSafeRow([]));
 
         // Table Header
-        fputcsv($file, [
+        fputcsv($file, Common::csvSafeRow([
             'Date',
             'Shift',
             'Check In Time',
@@ -2321,7 +2321,7 @@ public function attandanceHisotryExport(Request $request)
             'Total Hours',
             'Over Time',
             'Status'
-        ]);
+        ]));
 
         foreach ($AttendanceHistroy as $row) {
 
@@ -2335,7 +2335,7 @@ public function attandanceHisotryExport(Request $request)
                 ? Carbon::parse($row->CheckingOutTime)->format('h:i A')
                 : '-';
 
-            fputcsv($file, [
+            fputcsv($file, Common::csvSafeRow([
                 $date,
                 ucfirst($row->ShiftName),
                 $checkIn,
@@ -2343,7 +2343,7 @@ public function attandanceHisotryExport(Request $request)
                 $row->DayWiseTotalHours ?? '-',
                 $row->OverTime ?? '-',
                 $row->Status
-            ]);
+            ]));
         }
 
         fclose($file);

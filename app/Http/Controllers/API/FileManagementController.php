@@ -428,6 +428,11 @@ class FileManagementController extends Controller
         $validator = Validator::make($request->all(), [
             'file' => 'required|file|max:20480|mimes:' . implode(',', Common::UPLOAD_EXTENSIONS),
         ]);
+        $validator->after(function ($v) use ($request) { // R11-M2
+            if ($request->hasFile('file') && preg_match('/[<>]/', $request->file('file')->getClientOriginalName())) {
+                $v->errors()->add('file', 'File names may not contain < or >.');
+            }
+        });
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
@@ -516,7 +521,7 @@ class FileManagementController extends Controller
         $validator = Validator::make($request->all(), [
             'type'      => 'required|in:file,folder',
             'unique_id' => 'required|string',
-            'new_name'  => 'required|string|max:255',
+            'new_name'  => ['required', 'string', 'max:255', 'not_regex:/[<>]/'], // R11-M2
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);

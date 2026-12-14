@@ -2140,6 +2140,7 @@ class LeaveController extends Controller
                     $gmApprover = Employee::select('id', 'rank', 'reporting_to')
                         ->where('resort_id', $this->resort->resort_id)
                         ->where('rank', 8) // GM
+                        ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary'])) // W2-C round 4: never a departed approver
                         ->where('id', '!=', $emp_id)
                         ->first();
                     if ($gmApprover && !in_array($gmApprover->id, $approvalIds)) {
@@ -2166,6 +2167,7 @@ class LeaveController extends Controller
                     $gmApprover = Employee::select('id', 'rank', 'reporting_to')
                         ->where('resort_id', $this->resort->resort_id)
                         ->where('rank', 8) // GM
+                        ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary'])) // W2-C round 4: never a departed approver
                         ->where('id', '!=', $emp_id)
                         ->first();
                     if ($gmApprover && !in_array($gmApprover->id, $approvalIds)) {
@@ -2194,6 +2196,7 @@ class LeaveController extends Controller
                     $gmApprover = Employee::select('id', 'rank', 'reporting_to')
                         ->where('resort_id', $this->resort->resort_id)
                         ->where('rank', 8) // GM
+                        ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary'])) // W2-C round 4: never a departed approver
                         ->where('id', '!=', $emp_id)
                         ->first();
                     if ($gmApprover && !in_array($gmApprover->id, $approvalIds)) {

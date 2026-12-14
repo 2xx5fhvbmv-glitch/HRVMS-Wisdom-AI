@@ -86,6 +86,23 @@ class ApplicantsController extends Controller
         return $dept && (int) $emp->Dept_id === (int) $dept;
     }
 
+    /**
+     * R11-M4 (round 4): one guard for the by-id applicant endpoints (sidebar, notes, AI analysis, WAI insights):
+     * HR/GM (hasFullDataAccess), or someone in the vacancy's department / holding one of its interview rounds.
+     */
+    private function mayViewApplicant($applicant): bool
+    {
+        if (Common::hasFullDataAccess()) {
+            return true;
+        }
+        $emp = optional($this->resort)->GetEmployee;
+        if (!$emp || !$applicant) {
+            return false;
+        }
+        $dept = Vacancies::where('id', $applicant->Parent_v_id)->where('Resort_id', $applicant->resort_id)->value('department');
+        return ($dept && (int) $emp->Dept_id === (int) $dept) || self::holdsRound($this->resort, (int) $emp->rank, $applicant);
+    }
+
     public function VacnacyWiseApplicants(Request $request, $id)
     {
         $page_title="Applicants";
@@ -116,7 +133,7 @@ class ApplicantsController extends Controller
         $applicantId = (int) base64_decode($request->id);
         $applicant   = Applicant_form_data::where('resort_id', $resort_id)->find($applicantId);
 
-        if (!$applicant) {
+        if (!$applicant || !$this->mayViewApplicant($applicant)) {   // R11-M4
             return response()->json(['success' => false, 'message' => 'Applicant not found.']);
         }
 
@@ -498,7 +515,7 @@ class ApplicantsController extends Controller
         {
 
             $Applicant_form_data = Applicant_form_data::where('resort_id', $this->resort->resort_id)->find( $Applicant_id);
-            if (!$Applicant_form_data) {
+            if (!$Applicant_form_data || !$this->mayViewApplicant($Applicant_form_data)) {   // R11-M4
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
             }
@@ -609,7 +626,8 @@ class ApplicantsController extends Controller
                     ->where('applicant_form_data.resort_id', $this->resort->resort_id)
                     ->first();
 
-            if (!$Applicant_form_data) {
+            // R11-M4: department / interview-round scope, same as the other by-id endpoints.
+            if (!$Applicant_form_data || !$this->mayViewApplicant(Applicant_form_data::where('resort_id', $this->resort->resort_id)->find($Applicant_form_data->ApplicantID))) {
                 return response()->json(['success' => false, 'message' => 'Applicant record not found.'], 404);
             }
 
@@ -699,7 +717,7 @@ class ApplicantsController extends Controller
 
                                                             // dd(  $InterviewComments,$Applicant_form_data->ApplicantID);
 
-            $CurrentRank= $this->resort->GetEmployee->rank;
+            $CurrentRank= $this->resort->GetEmployee->rank ?? null;
             $interview_assesment_response = InterviewAssessmentResponseForm::join('employees as t1','t1.Admin_Parent_id','=','interview_assessment_responses.interviewer_id')
             ->where('interviewee_id',$Applicant_form_data->ApplicantID)->get(['interview_assessment_responses.id','interview_assessment_responses.form_id','interview_assessment_responses.interviewer_id','interview_assessment_responses.interviewee_id','interview_assessment_responses.interviewer_signature','interview_assessment_responses.responses','t1.rank']);
 
@@ -707,7 +725,7 @@ class ApplicantsController extends Controller
 
             $ApplicantLanguage = ApplicantLanguage::where('applicant_form_id', $Applicant_form_data->ApplicantID)->get(['language','level']);
             $WorkExperiences = \App\Models\Work_experience_applicant_form::where('applicant_form_id', $Applicant_form_data->ApplicantID)->get(['job_title','employer_name','job_description_work','work_start_date','work_end_date','currently_working']);
-            $CurrentRankOFUser = $this->resort->GetEmployee->rank;
+            $CurrentRankOFUser = $this->resort->GetEmployee->rank ?? null;
             $userDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? null)->value('name');
             $isHrDepartment = Common::isHRDepartment($this->resort->GetEmployee->Dept_id ?? null);
 
@@ -746,6 +764,15 @@ class ApplicantsController extends Controller
             ->where('resort_id', $resortId)
             ->first();
 
+        // R11-M4: salary allocation, budget and offer/contract records are HR's — not sent to an interviewer.
+        if (!Common::hasFullDataAccess()) {
+            $offerContract = collect();
+            $positionBudget = null;
+            $budgetCosts = collect();
+            $salaryAllocation = null;
+            $Applicant_form_data->vacancy_salary = $Applicant_form_data->vacancy_budgeted_salary = $Applicant_form_data->vacancy_allowance = null;
+        }
+
         $view =  view('resorts.renderfiles.TaUserApplicantsSideBar',compact('currentUserId','getFileapplicant','CurrentRankOFUser','isHrDepartment','ApplicantLanguage','WorkExperiences','InterviewComments','CurrentRank','HrSortlisted','completeRound','ApplicantWiseStatusFinal','Applicant_form_data','InterViewRound','SimpleQuestions','VideoQuestions','interview_assesment_response','finalRoundRank','offerContract','positionBudget','budgetCosts','salaryAllocation'))->render();
         return response()->json([
             'success' => true,
@@ -760,7 +787,7 @@ class ApplicantsController extends Controller
     {
         $applicantId = base64_decode($id);
         $applicant = Applicant_form_data::where('resort_id', $this->resort->resort_id)->find($applicantId);
-        if (!$applicant) {
+        if (!$applicant || !$this->mayViewApplicant($applicant)) {   // R11-M4
             return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
         }
 
@@ -957,7 +984,7 @@ class ApplicantsController extends Controller
 
         try{
             $Applicant_form_data =  Applicant_form_data::where('resort_id', $this->resort->resort_id)->find(base64_decode($id));
-            if (!$Applicant_form_data) {
+            if (!$Applicant_form_data || !$this->mayViewApplicant($Applicant_form_data)) {   // R11-M4
                 return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
             }
             return response()->json(['success' => true, 'notes' => $Applicant_form_data->notes], 200);
@@ -981,7 +1008,7 @@ class ApplicantsController extends Controller
             $EmailTamplete = TaEmailTemplate::where('Resort_id',$this->resort->resort_id)
                                         ->orderByDesc("id")
                                         ->get();
-            $rank = $this->resort->GetEmployee->rank;
+            $rank = $this->resort->GetEmployee->rank ?? null;
 
             $resort_id = $this->resort->resort_id;
             $config = config('settings.Position_Rank');
@@ -1524,7 +1551,7 @@ class ApplicantsController extends Controller
             DB::commit();
 
             // Get effective rank for Todo data (EXCOM in HR → rank 3, etc.)
-            $rank = $this->resort->GetEmployee->rank;
+            $rank = $this->resort->GetEmployee->rank ?? null;
             $effectiveRank = $rank;
             if (!in_array($rank, [3, 7, 8])) {
                 $empDeptName = \App\Models\ResortDepartment::where('id', $this->resort->GetEmployee->Dept_id ?? null)->value('name');
@@ -1929,7 +1956,7 @@ class ApplicantsController extends Controller
             $Approved_By = $finalRoundRank;
         } else {
             // Extract round rank from "RoundName Round", "RoundName Complete", or just "RoundName" (JS strips " Complete")
-            $Approved_By = $this->resort->GetEmployee->rank; // fallback
+            $Approved_By = $this->resort->GetEmployee->rank ?? null; // fallback
             foreach ($positionRounds as $rankKey => $roundName) {
                 if (str_starts_with($interviewRound, $roundName . ' ') || $interviewRound == $roundName) {
                     $Approved_By = (int) $rankKey;

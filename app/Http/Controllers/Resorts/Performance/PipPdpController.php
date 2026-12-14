@@ -410,24 +410,11 @@ class PipPdpController extends Controller
         // Build payload of scalar/array fields, then handle file uploads separately —
         // store each uploaded file on the local disk and write the saved path into the
         // payload so the same field name resolves to a path on read-back.
-        $payload = $request->except(['_token']);
+        // Only template-defined keys are kept; file fields only ever hold this
+        // plan's own server-stored upload (R11-H1).
         $existing = $plan->response_data ? json_decode($plan->response_data, true) : [];
         if (!is_array($existing)) $existing = [];
-
-        foreach ($structure as $idx => $field) {
-            if (($field['type'] ?? null) !== 'file') continue;
-            $name = $field['name'] ?? ('field_' . $idx);
-
-            if ($request->hasFile($name)) {
-                $file = $request->file($name);
-                $dir  = 'pip_pdp_responses/' . $kind . '/' . $plan->id;
-                $stored = $file->storeAs($dir, time() . '_' . $file->getClientOriginalName());
-                $payload[$name] = $stored;
-            } elseif (isset($existing[$name]) && empty($payload[$name])) {
-                // No new upload — preserve any path stored on a previous draft.
-                $payload[$name] = $existing[$name];
-            }
-        }
+        $payload = \App\Services\PipPdpResponse::build($structure, $request, $existing, $kind, $plan->id);
 
         $errors = $this->validatePlanAgainstTemplate($structure, $payload);
         if (!empty($errors)) {
@@ -549,7 +536,13 @@ class PipPdpController extends Controller
         }
 
         $data = $plan->response_data ? json_decode($plan->response_data, true) : [];
-        $path = is_array($data) ? ($data[$field] ?? null) : null;
+        $structure = [];
+        if ($plan->template && $plan->template->form_structure) {
+            $decoded = json_decode($plan->template->form_structure, true);
+            if (is_string($decoded)) $decoded = json_decode($decoded, true);
+            $structure = is_array($decoded) ? $decoded : [];
+        }
+        $path = \App\Services\PipPdpResponse::filePath($structure, $data, $field, $kind, $plan->id);
         if (!$path) abort(404, 'File not found in this response.');
 
         if (!\Illuminate\Support\Facades\Storage::disk('local')->exists($path)) {

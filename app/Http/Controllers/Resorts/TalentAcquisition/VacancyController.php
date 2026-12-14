@@ -1352,6 +1352,10 @@ class VacancyController extends Controller
         if (!Common::canAssignToPosition($placement['position'])) {
             return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can hire into an HR position.'], 403);
         }
+        // W2-B round 4: never into a Closed vacancy or beyond its headcount.
+        if ($why = Common::vacancyHireBlockReason($this->resort->resort_id, $vacancy->id)) {
+            return response()->json(['success' => false, 'message' => $why], 422);
+        }
 
         $isIntern = $vacancy->employee_type === 'Trainee / Intern';
 
@@ -1624,7 +1628,7 @@ class VacancyController extends Controller
         ->join('resort_departments as t4','t4.id','=','vacancies.department')
         ->join('resort_positions as t5','t5.id','=','vacancies.position')
         ->join('resort_admins as t6','t6.id','=','t1.Admin_Parent_id')
-        ->leftjoin('application_links as t8', 't8.ta_child_id', '=', 't3.id')
+        ->leftjoin('application_links as t8', fn ($j) => $j->on('t8.ta_child_id', '=', 't3.id')->on('t8.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
         ->leftjoin('applicant_form_data as t9', 't9.Parent_v_id', '=', 'vacancies.id')
         ->where('vacancies.Resort_id',$resort_id)
         ->whereIn('t3.status',["Approved","ForwardedToNext"])
@@ -1880,7 +1884,7 @@ class VacancyController extends Controller
             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
             ->leftjoin("applicant_form_data as t6", function($join) {
                 $join->on("t6.Parent_v_id", "=", "vacancies.id")
                     ->whereNotExists(function($q) {
@@ -2068,7 +2072,7 @@ class VacancyController extends Controller
         //     ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
         //     ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
         //     ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-        //     ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+        //     ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
         //     ->join("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
         //     ->join('job_advertisements as t7', 't7.Resort_id', '=', 'vacancies.Resort_id')
         //     ->where("vacancies.resort_id", $resort_id)
@@ -2117,7 +2121,7 @@ class VacancyController extends Controller
             ->join("resort_positions as t2", "t2.id", "=", "vacancies.position")
             ->join("t_anotification_parents as t3", "t3.V_id", "=", "vacancies.id")
             ->join("t_anotification_children as t4", "t4.Parent_ta_id", "=", "t3.id")
-            ->join("application_links as t5", "t5.ta_child_id", "=", "t4.id")
+            ->join('application_links as t5', fn ($j) => $j->on('t5.ta_child_id', '=', 't4.id')->on('t5.Resort_id', '=', 'vacancies.Resort_id')) /* R11-L5 */
             ->leftjoin("applicant_form_data as t6", "t6.Parent_v_id", "=", "vacancies.id")
             ->where("vacancies.resort_id", $resort_id)
             ->where("t4.Approved_By", Common::TaFinalApproval($resort_id))

@@ -187,10 +187,10 @@ class SecurityVerify3DevOneTest extends TestCase
         $this->assertSame('Active', $this->chainStatus($child[8]));
 
         DB::table('t_anotification_children')->where('id', $child[7])->update(['status' => 'Approved']);
-        DB::table('t_anotification_children')->where('id', $child[8])->update(['status' => 'Hold']);
+        DB::table('t_anotification_children')->where('id', $child[8])->update(['status' => 'Rejected']);
         $this->as('gm');
-        $approve()->assertStatus(422);   // own row on hold
-        $this->assertSame('Hold', $this->chainStatus($child[8]));
+        $approve()->assertStatus(422);   // own row closed (verify-4 W2-B: a Hold row resumes on approve)
+        $this->assertSame('Rejected', $this->chainStatus($child[8]));
 
         DB::table('t_anotification_children')->where('id', $child[8])->update(['status' => 'Active']);
         $this->as('gm');

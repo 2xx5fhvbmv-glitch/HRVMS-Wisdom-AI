@@ -11,8 +11,22 @@ use Maatwebsite\Excel\Events\AfterSheet;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Style\Fill;
 
-class ConsolidateBudgetMainSheet implements FromArray, WithHeadings, WithTitle, WithEvents
+class ConsolidateBudgetMainSheet implements FromArray, WithHeadings, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas { bindValue as escapedBindValue; } // R11-D2
+
+    /**
+     * This sheet writes its own Total / subtotal / roll-up formulas (totalFormula, subtotalRow, sumRefsFormula) —
+     * those stay live formulas (cell references only); any other formula-like text (names typed by users) is escaped.
+     */
+    public function bindValue(\PhpOffice\PhpSpreadsheet\Cell\Cell $cell, mixed $value): bool
+    {
+        if (is_string($value) && preg_match('/^=(IF\([A-Z]+\d+>0,[A-Z]+\d+,[A-Z]+\d+\)\+)?SUM\([A-Z]+\d+([:,][A-Z]+\d+)*\)$/', $value)) {
+            return (new \Maatwebsite\Excel\DefaultValueBinder())->bindValue($cell, $value);
+        }
+        return $this->escapedBindValue($cell, $value);
+    }
+
     private const FIXED_COLUMNS = [
         'Division', 'Department', 'Position', 'Rank', 'Employee/Vacant Name',
         'NATION', 'NoOfPosition', 'Current Salary', 'Proposed Salary', 'Allowance',

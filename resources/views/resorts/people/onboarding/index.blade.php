@@ -833,11 +833,14 @@
         // candidate's TA email collides with an existing account. Calls
         // onSubmit(newEmail) on confirm or onCancel() on dismiss.
         function promptForReplacementEmail(body, onSubmit, onCancel) {
+            // Applicant name/email come from the public application form: escape before building HTML.
+            const esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+            const email = esc(body.conflicting_email), owner = esc(body.owner_name || 'another account'), applicant = esc(body.applicant_name);
             const intro = body.is_override
-                ? `<p>The email <strong>${body.conflicting_email}</strong> is also in use (by <strong>${body.owner_name}</strong>).</p>
-                   <p>Enter a different unique email for <strong>${body.applicant_name}</strong>.</p>`
-                : `<p>The email <strong>${body.conflicting_email}</strong> on this candidate's Talent Acquisition record is already used by <strong>${body.owner_name}</strong>.</p>
-                   <p>Enter a unique email to use for <strong>${body.applicant_name}</strong>'s new account.</p>`;
+                ? `<p>The email <strong>${email}</strong> is also in use (by <strong>${owner}</strong>).</p>
+                   <p>Enter a different unique email for <strong>${applicant}</strong>.</p>`
+                : `<p>The email <strong>${email}</strong> on this candidate's Talent Acquisition record is already used by <strong>${owner}</strong>.</p>
+                   <p>Enter a unique email to use for <strong>${applicant}</strong>'s new account.</p>`;
 
             wisdomConfirm({
                 role: 'confirm',

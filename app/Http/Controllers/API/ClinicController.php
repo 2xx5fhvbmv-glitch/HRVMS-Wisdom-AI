@@ -1205,6 +1205,7 @@ class ClinicController extends Controller
             // foreign employee's name/photo/dob/gender/position when the
             // certificate was later viewed.
             'employee_id'                               =>  ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
+            'leave_request_id'                          =>  ['required', Rule::exists('employees_leaves', 'id')->where('resort_id', $this->resort_id)->where('emp_id', (int) $request->employee_id)],
             'start_date'                                =>  'required',
             'end_date'                                  =>  'required',
             'appointment_category_id'                   =>  'required',
@@ -1229,7 +1230,11 @@ class ClinicController extends Controller
             }
         }
 
-          $leave                                      =   EmployeeLeave::find($request->leave_request_id);
+          // R11-L1: the leave must be this resort's AND the certificate's employee's — find() took any row.
+          $leave                                      =   EmployeeLeave::where('id', $request->leave_request_id)
+                                                                ->where('resort_id', $this->resort_id)
+                                                                ->where('emp_id', $request->employee_id)
+                                                                ->first();
 
             if (!$leave) {
                 return response()->json([

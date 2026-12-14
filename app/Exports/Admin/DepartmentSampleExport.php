@@ -16,8 +16,10 @@ use Maatwebsite\Excel\Events\AfterSheet;
  * that column with all currently-active divisions, so the user picks a real
  * value instead of free-typing a misspelt one.
  */
-class DepartmentSampleExport implements FromArray, WithHeadings, WithTitle, WithEvents
+class DepartmentSampleExport implements FromArray, WithHeadings, WithTitle, WithEvents, \Maatwebsite\Excel\Concerns\WithCustomValueBinder
 {
+    use \App\Exports\Concerns\EscapesFormulas; // R11-D2
+
     public function title(): string { return 'Departments'; }
 
     public function headings(): array
