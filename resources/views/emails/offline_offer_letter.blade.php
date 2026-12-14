@@ -1,10 +1,6 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>Offer Letter</title>
-</head>
-<body style="font-family: Arial, sans-serif; color: #222; line-height: 1.5;">
+@extends('emails.layouts.content')
+
+@section('emailContent')
     <p>Dear {{ $candidateName }},</p>
 
     <p>Congratulations! We are delighted to confirm your selection for the position of
@@ -19,5 +15,4 @@
     <p>Warm regards,<br>
        Human Resources Department<br>
        {{ $resortName }}</p>
-</body>
-</html>
+@endsection
