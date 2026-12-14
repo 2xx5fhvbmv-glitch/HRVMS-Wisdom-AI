@@ -2046,12 +2046,14 @@ class EmployeeController extends Controller
     {
         if (!$oldEmail || strcasecmp($oldEmail, (string) $newEmail) === 0) return;
         try {
-            \Illuminate\Support\Facades\Mail::raw(
-                "The email address used to sign in to your Wisdom AI account was changed to {$newEmail} by "
-                . trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? '')) . ' on ' . now()->format('d M Y H:i')
-                . ". If you did not expect this, contact your HR department straight away.",
-                fn ($m) => $m->to($oldEmail)->subject('Your sign-in email was changed')
-            );
+            $by = trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? ''));
+            $html = '<p>The email address used to sign in to your Wisdom AI account was changed to ' . e($newEmail) . ' by '
+                . e($by) . ' on ' . now()->format('d M Y H:i') . '.</p>'
+                . '<p>If you did not expect this, contact your HR department straight away.</p>';
+            \Illuminate\Support\Facades\Mail::send('emails.commonEmail', [
+                'mainbody'   => $html,
+                'resortName' => optional($this->resort->resort)->resort_name,
+            ], fn ($m) => $m->to($oldEmail)->subject('Your sign-in email was changed'));
         } catch (\Throwable $e) {
             \Log::warning('Contact-email change notice failed: ' . $e->getMessage());
         }

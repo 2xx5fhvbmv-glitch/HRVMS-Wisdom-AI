@@ -148,6 +148,15 @@ return [
             'expire' => 60,
             'throttle' => 60,
         ],
+        // Set-password link for a temporary clinic doctor (HR create/reset,
+        // TemporaryClinicDoctorCredentials). 24h: an agency doctor may not
+        // read the email within the hour the portal users get.
+        'temp-clinic-doctor' => [
+            'provider' => 'temporary-clinic-doctors',
+            'table' => 'temp_clinic_doctor_password_resets',
+            'expire' => 1440,
+            'throttle' => 60,
+        ],
     ],
 
     /*

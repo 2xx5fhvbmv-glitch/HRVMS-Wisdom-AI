@@ -108,7 +108,7 @@
                         <div class="col-md-6">
                             <label class="form-label">Email <span class="red-mark">*</span></label>
                             <input type="email" class="form-control" name="email" id="doctor_email" required>
-                            <small class="text-muted">Login credentials are emailed here. Cannot be changed after creation.</small>
+                            <small class="text-muted">A link to set their password is emailed here. Cannot be changed after creation.</small>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">Contact No</label>
@@ -228,7 +228,7 @@ $(document).ready(function () {
     });
 
     $(document).on('click', '.btn-reset-password', function () {
-        if (!confirm('Generate a new password and email it to this doctor? Any device already logged in will be signed out.')) return;
+        if (!confirm('Disable the current password and email this doctor a link to set a new one? Any device already logged in will be signed out.')) return;
         var id = $(this).data('id');
         $.post("{{ url('resort/clinic/temporary-doctors') }}/" + id + "/reset-password", { _token: '{{ csrf_token() }}' }, function (res) {
             toastr[res.success ? 'success' : 'error'](res.message, res.success ? 'Success' : 'Error', { positionClass: 'toast-bottom-right' });

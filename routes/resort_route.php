@@ -12,6 +12,9 @@ Route::prefix('resort')->namespace('Resort')->group(function () {
   Route::post('/request-password-submit', ['App\Http\Controllers\Resorts\ResortforgotPasswordController','requestPasswordSubmit'])->middleware('throttle:resort-password-reset')->name('resort.password.request-submit');
   Route::get('/reset-password/{token}', ['App\Http\Controllers\Resorts\ResortforgotPasswordController','resetPassword'])->name('resort.password.reset');
   Route::post('/reset-password-submit', ['App\Http\Controllers\Resorts\ResortforgotPasswordController','resetPasswordSubmit'])->middleware('throttle:resort-password-reset')->name('resort.password.reset-submit');
+  // Temporary clinic doctor: set-password link from the account email (the account itself is mobile-app-only).
+  Route::get('/clinic-doctor/set-password/{token}', [\App\Http\Controllers\Resorts\Clinic\TemporaryDoctorSetPasswordController::class, 'show'])->name('resort.clinic-doctor.set-password');
+  Route::post('/clinic-doctor/set-password', [\App\Http\Controllers\Resorts\Clinic\TemporaryDoctorSetPasswordController::class, 'submit'])->middleware('throttle:resort-password-reset')->name('resort.clinic-doctor.set-password.submit');
   Route::get('/permission-denied', ['App\Http\Controllers\Resorts\ResortLoginController','permissionDenied'])->name('resort.permission.denied');
 
   Route::get('/applicant-form/{id?}', ['App\Http\Controllers\Resorts\ApplicantController','showapplicantForm'])->name('resort.applicantForm');

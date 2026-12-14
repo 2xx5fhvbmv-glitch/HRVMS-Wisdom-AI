@@ -335,10 +335,15 @@ class WisdomChatController extends Controller
             Log::warning('Wisdom AI budget alert has no recipient', ['resort_id' => $ctx['resort_id']]);
             return;
         }
-        Mail::raw(sprintf(
-            "Wisdom AI spend for %s (resort id %d) is USD %.2f this month, %d%% of its USD %.2f monthly budget. AI calls stop at 100%%; raise the budget on the resort's edit page in the admin console.",
-            $ctx['resort_name'], $ctx['resort_id'], $spent, (int) floor($spent / $budget * 100), $budget
-        ), fn ($m) => $m->to($to)->subject("Wisdom AI budget 80% reached — {$ctx['resort_name']}"));
+        $html = sprintf(
+            "<p>Wisdom AI spend for %s (resort id %d) is USD %.2f this month, %d%% of its USD %.2f monthly budget.</p><p>AI calls stop at 100%%; raise the budget on the resort's edit page in the admin console.</p>",
+            e($ctx['resort_name']), $ctx['resort_id'], $spent, (int) floor($spent / $budget * 100), $budget
+        );
+        Mail::send('emails.commonEmail', [
+            'mainbody'   => $html,
+            'resortName' => $ctx['resort_name'],
+            'resortLogo' => \App\Helpers\Common::GetResortLogo($ctx['resort_id']),
+        ], fn ($m) => $m->to($to)->subject("Wisdom AI budget 80% reached — {$ctx['resort_name']}"));
     }
 
     private function trim(array $history): array

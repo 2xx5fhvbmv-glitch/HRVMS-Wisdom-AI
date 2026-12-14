@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
 use App\Models\TemporaryClinicDoctor;
 use App\Helpers\Common;
 use Carbon\Carbon;
@@ -65,13 +66,12 @@ class TemporaryDoctorController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
 
-        $plainPassword = Common::generateUniquePassword(10);
-
         $doctor = TemporaryClinicDoctor::create([
             'resort_id' => $this->resort->resort_id,
             'name' => $request->name,
             'email' => $request->email,
-            'password' => Hash::make($plainPassword),
+            // Unusable until the doctor sets their own from the emailed link.
+            'password' => Hash::make(Str::random(64)),
             'contact_no' => $request->contact_no,
             'agency_name' => $request->agency_name,
             'expires_at' => $request->expires_at,
@@ -83,11 +83,14 @@ class TemporaryDoctorController extends Controller
             'created_by' => $this->resort->id,
         ]);
 
-        $doctor->sendCredentialsEmail($plainPassword);
+        // A mail failure must not turn a saved account into a 500; HR can resend with Reset Password.
+        $mailed = $this->mailSetPasswordLink($doctor);
 
         return response()->json([
             'success' => true,
-            'message' => 'Temporary doctor account created. Login credentials have been emailed.',
+            'message' => $mailed
+                ? 'Temporary doctor account created. A link to set their password has been emailed.'
+                : 'Temporary doctor account created, but the email could not be sent. Use Reset Password to resend the link.',
             'redirect_url' => route('resort.clinic.temporary-doctors.index'),
         ]);
     }
@@ -139,10 +142,10 @@ class TemporaryDoctorController extends Controller
             return response()->json(['success' => false, 'message' => 'Not found.'], 404);
         }
 
-        $plainPassword = Common::generateUniquePassword(10);
-        $doctor->password = Hash::make($plainPassword);
+        // The old password stops working now; the doctor picks a new one
+        // from the emailed link.
+        $doctor->password = Hash::make(Str::random(64));
         $doctor->save();
-        $doctor->sendCredentialsEmail($plainPassword);
 
         // A password reset should also kill any session the old password
         // was still valid for — otherwise a leaked/expired-contract login
@@ -151,7 +154,22 @@ class TemporaryDoctorController extends Controller
             $token->revoke();
         });
 
-        return response()->json(['success' => true, 'message' => 'New password generated and emailed.']);
+        $mailed = $this->mailSetPasswordLink($doctor);
+
+        return response()->json(['success' => true, 'message' => $mailed
+            ? 'Old password disabled. A link to set a new one has been emailed.'
+            : 'Old password disabled, but the email could not be sent. Try Reset Password again.']);
+    }
+
+    private function mailSetPasswordLink(TemporaryClinicDoctor $doctor): bool
+    {
+        try {
+            $doctor->sendCredentialsEmail();
+            return true;
+        } catch (\Throwable $e) {
+            \Log::warning("Clinic doctor set-password email failed for #{$doctor->id}: " . $e->getMessage());
+            return false;
+        }
     }
 
     public function revokeSessions($id)

@@ -44,7 +44,7 @@ class SecurityRound2PeopleTest extends TestCase
         $old = $target->resortAdmin->email;
         $post(['email' => 'employee.new@demo.thewisdom.ai'])->assertOk()->assertJson(['success' => true]);
         $this->assertSame('employee.new@demo.thewisdom.ai', $target->resortAdmin->fresh()->email);
-        Mail::assertSentCount(0);   // Mail::raw isn't a Mailable; check the message went to the old address instead
+        Mail::assertSentCount(0);   // MailFake drops Mail::send view mail (only Mailables are recorded); SystemNoticeEmailsTest checks the notice itself
     }
 
     public function test_h2_only_hr_changes_probation_or_completes_exit_clearance()

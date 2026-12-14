@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Password;
 use Laravel\Passport\HasApiTokens;
 use App\Notifications\TemporaryClinicDoctorCredentials;
 
@@ -65,8 +66,12 @@ class TemporaryClinicDoctor extends Authenticatable
         return $this->status === 'Active' && (!$this->expires_at || $this->expires_at->isFuture());
     }
 
-    public function sendCredentialsEmail($plainPassword)
+    // Emails a one-time set-password link (no plaintext password). A new
+    // token replaces any earlier one for this email, so only the latest
+    // link works.
+    public function sendCredentialsEmail()
     {
-        $this->notify(new TemporaryClinicDoctorCredentials($plainPassword));
+        $token = Password::broker('temp-clinic-doctor')->createToken($this);
+        $this->notify(new TemporaryClinicDoctorCredentials($token));
     }
 }
