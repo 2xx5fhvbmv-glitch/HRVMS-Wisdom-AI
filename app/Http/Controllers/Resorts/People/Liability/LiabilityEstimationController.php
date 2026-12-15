@@ -349,7 +349,7 @@ class LiabilityEstimationController extends Controller
             ->unique()
             ->values();
         $employees = Employee::with(['resortAdmin', 'position', 'department'])
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->where('status', 'Active')
             ->where('resort_id', $resortId)
             ->whereIn('id', $employeeIdsWithRenewals)
@@ -463,7 +463,7 @@ class LiabilityEstimationController extends Controller
                 }
 
                 foreach ($activeEmpsForFood as $emp) {
-                    $isLocal   = strtolower((string) $emp->nationality) === 'maldivian';
+                    $isLocal   = Common::isLocal($emp);
                     $isMuslim  = strtolower((string) $emp->religion)    === 'muslim';
                     $gridLevel = (int) ($emp->benefit_grid_level ?? 0);
 
@@ -759,7 +759,7 @@ class LiabilityEstimationController extends Controller
                     : [];
 
                 foreach ($activeEmpsForFood as $emp) {
-                    $isLocal  = strtolower((string) $emp->nationality) === 'maldivian';
+                    $isLocal  = Common::isLocal($emp);
                     $isMuslim = strtolower((string) $emp->religion)    === 'muslim';
                     $gradeLvl = (int) ($emp->benefit_grid_level ?? 0);
                     if ($details === 'Locals Only' && !$isLocal)  continue;
@@ -1507,7 +1507,7 @@ class LiabilityEstimationController extends Controller
         array $savedByMonth, bool $isMvrTemplate, float $mvrToUsdRate,
         ?string $manningCategory = null
     ): float {
-        $isLocal  = strtolower(trim((string) ($employee->nationality ?? ''))) === 'maldivian';
+        $isLocal  = Common::isLocal($employee);
         $isMuslim = strtolower(trim((string) ($employee->religion    ?? ''))) === 'muslim';
         $basicForPercent = (float) ($employee->basic_salary ?? 0);
         $benefitGridLevel = isset($employee->benefit_grid_level) ? (int) $employee->benefit_grid_level : null;

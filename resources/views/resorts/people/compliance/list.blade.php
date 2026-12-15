@@ -398,7 +398,7 @@
     var CC_SEV = { critical: ['Critical', 'var(--cc-crit)'], high: ['High', 'var(--cc-high)'], medium: ['Medium', 'var(--cc-med)'], low: ['Low', 'var(--cc-low)'] };
     var CC_NR = ['Unrated', 'var(--cc-nr)'];
     var CC_REMIND = @json(route('people.compliance.reminders', '__id__'));
-    var CC_MW = @json(\App\Http\Controllers\Resorts\People\Compliances\ComplianceController::MIN_WAGE);
+    var CC_MW = @json(\App\Http\Controllers\Resorts\People\Compliances\ComplianceController::minWage(auth("resort-admin")->user()->resort_id ?? null));
     // Per rule: law/policy line (basis), ordered fixes, the requirement (need) and fig(rawText, row) → {f?, from, to}
     // read from the rule's own description (or the row's pay). No figure in the text → the panel shows the requirement only.
     // Law names/sections are only those already verified in the Wisdom AI law notes (OpenRouterClient::systemPrompt).

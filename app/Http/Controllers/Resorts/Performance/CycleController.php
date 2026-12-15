@@ -165,9 +165,9 @@ class CycleController extends Controller
                                 if(!empty($Location))
                                 {
                                     if ($Location === 'Malé') {
-                                        $employees->where('employees.nationality', 'Maldivian');
+                                        $employees->where('employees.residency_type', 'local');
                                     } elseif ($Location === 'Resorts') {
-                                        $employees->where('employees.nationality', '!=', 'Maldivian');
+                                        $employees->where('employees.residency_type', 'expat');
                                     }
                                 }
 

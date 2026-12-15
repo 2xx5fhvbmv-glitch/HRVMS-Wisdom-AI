@@ -654,7 +654,7 @@ class PayslipController extends Controller
             // mirrors that gate. The store endpoint has to honour the same
             // rule, otherwise the totals on the list page differ from the
             // review for every foreign employee.
-            $isMaldivian = strtolower((string) ($employee->nationality ?? '')) === 'maldivian';
+            $isMaldivian = Common::isLocal($employee);
             $pensionApplied = $isMaldivian ? (float) $validated['pension'] : 0.0;
 
             $customDedTotal = collect($convertedDeductions)->sum('amount');

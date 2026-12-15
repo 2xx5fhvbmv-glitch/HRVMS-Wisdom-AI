@@ -60,7 +60,7 @@ class ComputedDatasets
             ->leftJoin('resort_departments as d', fn ($j) => $j->on('d.id', '=', 'e.Dept_id')->where('d.resort_id', '=', $resortId))
             ->leftJoin('resort_positions as p', fn ($j) => $j->on('p.id', '=', 'e.Position_id')->where('p.resort_id', '=', $resortId))
             ->where('e.resort_id', $resortId)->whereNull('e.deleted_at')->where('e.status', 'Active')
-            ->when($expatsOnly, fn ($q) => $q->where(fn ($w) => $w->whereNull('e.nationality')->orWhere('e.nationality', '!=', 'Maldivian')))
+            ->when($expatsOnly, fn ($q) => $q->where(fn ($w) => $w->whereNull('e.residency_type')->orWhere('e.residency_type', '!=', 'local')))
             ->when($deptIds !== null, fn ($q) => $q->whereIn('e.Dept_id', array_map('intval', $deptIds) ?: [0]))
             ->get(['e.id', 'e.Emp_id', 'e.nationality', 'd.name as department', 'p.position_title as position',
                 DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")])
@@ -299,7 +299,7 @@ class ComputedDatasets
             ->groupBy('employee_id')->selectRaw("employee_id, SUM(LOWER(status) IN ('signed','acknowledged','completed')) as ok, COUNT(*) as n")->get()->keyBy('employee_id');
         $visaDocs = DB::table('visa_employee_expiry_data')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->pluck('employee_id')->flip();
         return $rows->map(function ($e) use ($bed, $itin, $acks, $visaDocs) {
-            $expat = $e->nationality && strcasecmp($e->nationality, 'Maldivian') !== 0;
+            $expat = Common::isExpat($e);
             $a = $acks[$e->id] ?? null;
             $items = [
                 'visa_ready'          => $expat ? (isset($visaDocs[$e->id]) ? 'yes' : 'no') : 'not needed',

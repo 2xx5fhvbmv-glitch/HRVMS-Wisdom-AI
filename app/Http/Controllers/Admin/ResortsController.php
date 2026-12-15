@@ -1025,6 +1025,11 @@ class ResortsController extends Controller
           Log::error('Resort permission update failed', ['resort_id' => $resort->id, 'error' => $e->getMessage()]);
           return response()->json(['success' => false, 'msg' => __('Something went wrong')]);
       }
+      // Take effect at once: the WAI Guide's cached allowed routes are per resort + position (the route middleware and
+      // the mobile api.module gate read the table live).
+      foreach (\App\Models\Employee::where('resort_id', $resort->id)->whereNotNull('Position_id')->distinct()->pluck('Position_id') as $positionId) {
+          \App\Helpers\Common::forgetAllowedRoutes($resort->id, $positionId);
+      }
 
       return response()->json(['success' => true, 'msg' => __('Resort Permission granted successfully')]);
   }

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\People;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use App\Services\Policy\PolicyResolver;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\Validator;
 use App\Models\Employee;
@@ -110,11 +111,11 @@ class DashboardController extends Controller
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $localEmployees = Employee::where('nationality', 'Maldivian')->where('resort_id',$resort_id)
+        $localEmployees = Employee::where('residency_type', 'local')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$resort_id)
+        $expatEmployees = Employee::where('residency_type', 'expat')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
@@ -161,9 +162,10 @@ class DashboardController extends Controller
         //   AND the probation window has not ended — window end is
         //   probation_end_date, or joining_date + 3 months when it is unset.
         $probationToday  = Carbon::today();
-        $probationCutoff = $probationToday->copy()->subMonths(3)->toDateString();
-        // Effective probation-end date: the explicit column, or joining_date + 3 months.
-        $probationWindowSql = 'COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $resort_id);
+        $probationCutoff = $probationToday->copy()->subMonths($probationMonths)->toDateString();
+        // Effective probation-end date: the explicit column, or joining_date + probation months (policy, default 3).
+        $probationWindowSql = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $probationalEmployees = Employee::where('resort_id', $resort_id)
             ->whereIn('probation_status', ['Active', 'Extended'])
@@ -493,9 +495,9 @@ class DashboardController extends Controller
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $localEmployees = Employee::where('nationality', 'Maldivian')->where('resort_id',$resort_id)
+        $localEmployees = Employee::where('residency_type', 'local')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))->tap($activeScope)->count();
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$resort_id)
+        $expatEmployees = Employee::where('residency_type', 'expat')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))->tap($activeScope)->count();
         // No limit — the dashboard Announcements table paginates client-side
         // (DataTables, 4 per page), so it needs the full list.
@@ -540,9 +542,10 @@ class DashboardController extends Controller
         //   AND the probation window has not ended — window end is
         //   probation_end_date, or joining_date + 3 months when it is unset.
         $probationToday  = Carbon::today();
-        $probationCutoff = $probationToday->copy()->subMonths(3)->toDateString();
-        // Effective probation-end date: the explicit column, or joining_date + 3 months.
-        $probationWindowSql = 'COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $resort_id);
+        $probationCutoff = $probationToday->copy()->subMonths($probationMonths)->toDateString();
+        // Effective probation-end date: the explicit column, or joining_date + probation months (policy, default 3).
+        $probationWindowSql = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $probationalEmployees = Employee::where('resort_id', $resort_id)
             ->whereIn('probation_status', ['Active', 'Extended'])
@@ -1039,12 +1042,12 @@ class DashboardController extends Controller
     {
         $resort_id = $this->resort->resort_id;
         // Count local employees (Maldivian)
-        $localEmployees = Employee::where('nationality', 'Maldivian')
+        $localEmployees = Employee::where('residency_type', 'local')
                                 ->where('resort_id', $resort_id)
                                 ->count();
 
         // Count expatriate employees (non-Maldivian)
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+        $expatEmployees = Employee::where('residency_type', 'expat')
                                 ->where('resort_id', $resort_id)
                                 ->count();
 

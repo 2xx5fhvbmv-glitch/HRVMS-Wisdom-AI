@@ -11,6 +11,7 @@ use Config;
 use DB;
 use PDF;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use App\Models\Compliance;
 use App\Models\Employee;
 use App\Models\ResortAdmin;
@@ -49,8 +50,14 @@ class ComplianceController extends Controller
     // pages. This copy exists because DataTables cells here are built as
     // raw PHP strings, not Blade views, so the same fixed SVG literal is
     // duplicated once here rather than re-rendering a view per row.
-    /** Monthly basic-salary floor the Minimum Wage rule checks against (also shown in the issue panel). */
-    public const MIN_WAGE = ['MVR' => 8021, 'USD' => 520];
+    /** Monthly basic-salary floor the Minimum Wage rule checks against (also shown in the issue panel), from the resort's policy. */
+    public static function minWage(?int $resortId): array
+    {
+        return [
+            'MVR' => PolicyResolver::get('compliance.min_wage_mvr', null, null, $resortId),
+            'USD' => PolicyResolver::get('compliance.min_wage_usd', null, null, $resortId),
+        ];
+    }
 
     const AI_SPARK_SVG = '<svg class="ai-spark" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M12 2c.4 3.4 1.6 4.6 5 5-3.4.4-4.6 1.6-5 5-.4-3.4-1.6-4.6-5-5 3.4-.4 4.6-1.6 5-5z"/><path d="M19 13c.2 1.7.8 2.3 2.5 2.5-1.7.2-2.3.8-2.5 2.5-.2-1.7-.8-2.3-2.5-2.5 1.7-.2 2.3-.8 2.5-2.5z"/></svg>';
 
@@ -308,7 +315,7 @@ class ComplianceController extends Controller
             ->groupBy('Dept_id')
             ->map(function ($emps, $deptId) {
                 $count    = $emps->count();
-                $expats   = $emps->where('nationality', '!=', 'Maldivian')->count();
+                $expats   = $emps->filter(fn ($e) => !Common::isLocal($e))->count();
                 $avgSal   = $emps->pluck('basic_salary')->filter()->avg() ?: 0;
                 return [
                     'dept_id'        => (int) $deptId,
@@ -954,8 +961,7 @@ class ComplianceController extends Controller
 
           $today = Carbon::today()->format('Y-m-d');
 
-          $minWageMVR = self::MIN_WAGE['MVR'];
-          $minWageUSD = self::MIN_WAGE['USD'];
+          ['MVR' => $minWageMVR, 'USD' => $minWageUSD] = self::minWage($resort->resort_id);
           $notify_person = Employee::where('resort_id', $resort->resort_id)->where('rank','3')->first();
           if (!$notify_person)
           {
@@ -1165,7 +1171,7 @@ class ComplianceController extends Controller
                          // isn't literally 3 (e.g. HR-department HOD/EXCOM).
                          $seniorHR = Employee::whereIn('id', Common::getResortHrEmployeeIds($resort->resort_id))->first();
                         
-                         if ($seniorHR && $seniorHR->nationality != 'Maldivian') {
+                         if ($seniorHR && !Common::isLocal($seniorHR)) {
                               $row = $this->createComplianceOncePerDay([
                                    'resort_id' => $resort->resort_id,
                                    'employee_id' => $seniorHR->id,
@@ -1214,9 +1220,9 @@ class ComplianceController extends Controller
                               ->get();
 
                          $managementCount = $managementEmployees->count();
-                         $maldivianCount = $managementEmployees->where('nationality', 'Maldivian')->count();
+                         $maldivianCount = $managementEmployees->filter(fn ($e) => Common::isLocal($e))->count();
                          // Already a collection — `->get()` here (no key) crashed every resort with more than 50 active employees.
-                         $NonMaldivian = $managementEmployees->where('nationality', '!=', 'Maldivian')->whereIn('rank', ['3','1']);
+                         $NonMaldivian = $managementEmployees->filter(fn ($e) => !Common::isLocal($e))->whereIn('rank', ['3','1']);
 
                          if ($maldivianCount < ($managementCount * $localRatioFraction)) {
                               $breachDesc = "Management positions at " . $resort->resort_name . " should have at least {$localRatioLabel}% Maldivian representation. Current ratio is " . $maldivianCount . "/" . $managementCount;
@@ -1321,7 +1327,7 @@ class ComplianceController extends Controller
                                         if ($age >= 16 && $age <= 65) {
                                              
                                              $basicSalary = $employee->basic_salary;
-                                             $sevenPercentOfSalary = $basicSalary * 0.07;
+                                             $sevenPercentOfSalary = $basicSalary * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100);
                                              
                                              if ($deduction->pension < $sevenPercentOfSalary) {
                                                   $row = $this->createComplianceOncePerDay([
@@ -1373,11 +1379,11 @@ class ComplianceController extends Controller
                // Get counts
                $totalEmployees = Employee::where('resort_id', $resort->resort_id)->count();
                $expatCount = Employee::where('resort_id', $resort->resort_id)
-                    ->where('nationality', '!=', 'Maldivian')
+                    ->where('residency_type', 'expat')
                     ->count();
 
                $localCount = Employee::where('resort_id', $resort->resort_id)
-                    ->where('nationality', 'Maldivian')
+                    ->where('residency_type', 'local')
                     ->count();
 
                $compliance = null;
@@ -1419,8 +1425,7 @@ class ComplianceController extends Controller
                   }
                // Expat-Local Ratio compliance End
                // Minumum wage compliance check
-               $minWageMVR = self::MIN_WAGE['MVR'];
-               $minWageUSD = self::MIN_WAGE['USD'];
+               ['MVR' => $minWageMVR, 'USD' => $minWageUSD] = self::minWage($resort->resort_id);
 
                $employeesBelowMinWageInMVR = Employee::where('resort_id', $resort->resort_id)
                     ->where('basic_salary', '<', $minWageMVR)
@@ -1628,7 +1633,7 @@ class ComplianceController extends Controller
                $filterStart = Carbon::now()->startOfMonth();
                $filterEnd = Carbon::now()->endOfMonth();
                $overworkedEmployeesVisa = [];
-               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->where("nationality", '!=', "Maldivian")->where('resort_id', $this->resort->resort_id)->get()
+               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->where('residency_type', 'expat')->where('resort_id', $this->resort->resort_id)->get()
                ->map(function ($employee) use (&$overworkedEmployeesVisa) 
                {
 

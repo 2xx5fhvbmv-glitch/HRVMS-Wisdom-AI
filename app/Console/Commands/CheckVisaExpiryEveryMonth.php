@@ -46,7 +46,7 @@ class CheckVisaExpiryEveryMonth extends Command
                $filterStart = Carbon::now()->startOfMonth();
                $filterEnd = Carbon::now()->endOfMonth();
                $overworkedEmployeesVisa = [];
-               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->where("nationality", '!=', "Maldivian")->get()
+               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->where('residency_type', 'expat')->get()
                ->map(function ($employee) use (&$overworkedEmployeesVisa) 
                {
 

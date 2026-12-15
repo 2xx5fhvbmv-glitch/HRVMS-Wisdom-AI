@@ -31,6 +31,7 @@ use App\Models\ResortBudgetCost;
 use App\Models\TaEmailTemplate;
 use App\Events\ResortNotificationEvent;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use URL;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -491,8 +492,8 @@ class VacancyController extends Controller
 
             // Skip notifications, compliance checks, and approval flow for Draft
             if (!$isDraft) {
-                $minWageMVR = 8021; // Minimum wage in MVR
-                $minWageUSD = 520;
+                $minWageMVR = PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->resort->resort_id);
+                $minWageUSD = PolicyResolver::get('compliance.min_wage_usd', null, null, $this->resort->resort_id);
                 // Raw rank='3' excludes any resort whose actual HR employee(s)
                 // aren't literally rank 3 (e.g. an HR-department employee
                 // ranked HOD/EXCOM) — same bug class as the hiring-request
@@ -1027,8 +1028,8 @@ class VacancyController extends Controller
                 ]);
             }
 
-            $minWageMVR = 8021;
-            $minWageUSD = 520;
+            $minWageMVR = PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->resort->resort_id);
+            $minWageUSD = PolicyResolver::get('compliance.min_wage_usd', null, null, $this->resort->resort_id);
             // Same fix as store(): raw rank='3' excludes HR employees whose
             // actual rank isn't literally 3.
             $notifyPersonId = Common::getResortHrEmployeeIds($this->resort->resort_id)[0] ?? null;

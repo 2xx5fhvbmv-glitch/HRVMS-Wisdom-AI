@@ -10,6 +10,7 @@ use App\Models\ResortSiteSettings;
 use App\Models\PayrollRecoverySchedule;
 use App\Models\Employee;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -129,9 +130,9 @@ class FinalSettlementService
             }
         }
 
-        $hourlyRate = $basicMVR / ($totalDays * 8);
-        $regularOtAmount = round($regularOT * $hourlyRate * 1.25, 2);
-        $holidayOtAmount = round($holidayOT * $hourlyRate * 1.5, 2);
+        $hourlyRate = $basicMVR / ($totalDays * PolicyResolver::get('payroll.ot_hours_per_day', $employee));
+        $regularOtAmount = round($regularOT * $hourlyRate * PolicyResolver::get('payroll.ot_multiplier_normal', $employee), 2);
+        $holidayOtAmount = round($holidayOT * $hourlyRate * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee), 2);
         $totalOtAmount = $regularOtAmount + $holidayOtAmount;
 
         $allowances = EmployeeAllowance::with('allowanceName')
@@ -182,7 +183,7 @@ class FinalSettlementService
         if ($isNextMonthRamadan && $employee->resort?->benefitGrid) {
             $grid = $employee->resort->benefitGrid;
             $eligibility = $grid->ramadan_bonus_eligibility;
-            $isLocal = strtolower($employee->nationality) === 'maldivian';
+            $isLocal = Common::isLocal($employee);
             $eligible = match ($eligibility) {
                 'all' => true,
                 'all_muslim' => $employee->religion === 'Muslim',
@@ -195,7 +196,7 @@ class FinalSettlementService
             }
         }
 
-        $pension = round($basicMVR * 0.07, 2);
+        $pension = round($basicMVR * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2);
 
         // Allowances prorate by worked days the same way basic salary does.
         // Per HR policy: allowances are monthly entitlements — if the

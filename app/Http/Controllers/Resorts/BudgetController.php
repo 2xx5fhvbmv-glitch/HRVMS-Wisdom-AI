@@ -4297,7 +4297,7 @@ class BudgetController extends Controller
             // Locals/Xpat/Muslim applicability) so the table reflects the
             // configured costs. HR's explicit overrides (already in
             // $monthCostLookup) always win — we only fill the gaps.
-            $isLocal  = strtolower(trim((string) ($employee->nationality ?? ''))) === 'maldivian';
+            $isLocal  = Common::isLocal($employee);
             $isMuslim = strtolower(trim((string) ($employee->religion ?? '')))   === 'muslim';
             $basicForPercent = (float) ($currentBasicSalary ?: 0);
             $benefitGridLevel = isset($employee->benefit_grid_level) ? (int) $employee->benefit_grid_level : null;

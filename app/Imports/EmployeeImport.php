@@ -13,6 +13,7 @@ use App\Models\ResortPosition;
 use App\Models\ResortSection;
 use Carbon\Carbon;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Hash;
 use DB;
 use App\Models\ResortDepartment;
@@ -213,7 +214,7 @@ class EmployeeImport implements ToModel, WithHeadingRow
         // hires get a probation window, everyone else is Confirmed.
         $isProbationary = ($employmentType === 'Probationary');
         $probationEndDate = $isProbationary
-            ? Carbon::parse($joiningDate)->addMonths(3)->format('Y-m-d')
+            ? Carbon::parse($joiningDate)->addMonths((int) PolicyResolver::get('people.probation_months', null, null, $this->resort->resort_id))->format('Y-m-d')
             : null;
         $probationStatus = $isProbationary ? 'Active' : 'Confirmed';
 

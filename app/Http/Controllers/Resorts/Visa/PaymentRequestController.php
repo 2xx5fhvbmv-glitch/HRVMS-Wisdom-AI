@@ -76,7 +76,7 @@ class PaymentRequestController extends Controller
         //                 ->orWhere('last_name', 'LIKE', "%{$search}%");
         //         });
         //     })
-        //     ->where("nationality", '!=', "Maldivian")
+        //     ->where('residency_type', 'expat')
         //     ->where('resort_id', $this->resort->resort_id)
         //     ->get()
         //     ->map(function ($employee) use ($flags, $filterStart, $filterEnd) {
@@ -219,7 +219,7 @@ class PaymentRequestController extends Controller
                     });
                 })
                 ->where('status','Active')
-                ->where("nationality", '!=', "Maldivian")
+                ->where('residency_type', 'expat')
                 ->where('resort_id', $this->resort->resort_id)
                 ->get()
                 ->map(function ($employee) use (&$totalChecked, $isChecked, $flags, $showAll, $hasDateFilter, $filterStart, $filterEnd, &$totalVisa, &$totalInsurance, &$totalPermit, &$totalMedical, &$totalQuota) {
@@ -1221,7 +1221,7 @@ class PaymentRequestController extends Controller
             $pushRow = function ($r, $type, $label) use (&$unified) {
                 $emp = $r->employee;
                 if (!$emp) return;
-                if (strtolower(trim((string) $emp->nationality)) === 'maldivian') return;
+                if (Common::isLocal($emp)) return;
                 if (!empty($emp->status) && !in_array($emp->status, ['Active', 'Probationary'], true)) return;
 
                 $name = $emp->resortAdmin

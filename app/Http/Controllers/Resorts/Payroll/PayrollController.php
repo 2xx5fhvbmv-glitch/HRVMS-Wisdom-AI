@@ -54,6 +54,7 @@ use Auth;
 use Config;
 use DB;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 
 class PayrollController extends Controller
 {
@@ -639,7 +640,7 @@ class PayrollController extends Controller
         foreach ($employee->allowance as $allowance) {
             $allowanceMvr += $allowance->amount_unit === 'USD' ? (float) $allowance->amount * $rate : (float) $allowance->amount;
         }
-        $pension = $employee->nationality === 'Maldivian' ? round($earned * 0.07, 2) : 0.0;
+        $pension = Common::isLocal($employee) ? round($earned * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
         $taxableMvr = max($toMvr($earned) + $allowanceMvr + $serviceChargeUsd * $rate + $toMvr($otPay) + $toMvr($extra) - $toMvr($pension), 0);
         $ewtMvr = (float) Common::calculateEWT($taxableMvr);
 
@@ -869,8 +870,8 @@ class PayrollController extends Controller
     private function flagMinimumWage(): void
     {
         $below = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)
-            ->where(fn ($q) => $q->where(fn ($m) => $m->where('basic_salary_currency', 'MVR')->where('basic_salary', '<', 8021))
-                ->orWhere(fn ($u) => $u->where('basic_salary_currency', 'USD')->where('basic_salary', '<', 520)))
+            ->where(fn ($q) => $q->where(fn ($m) => $m->where('basic_salary_currency', 'MVR')->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->resort->resort_id)))
+                ->orWhere(fn ($u) => $u->where('basic_salary_currency', 'USD')->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->resort->resort_id))))
             ->get();
         foreach ($below as $employee) {
             Compliance::firstOrCreate([
@@ -890,7 +891,7 @@ class PayrollController extends Controller
     {
         $pension = PayrollDeduction::where('payroll_id', $payroll->id)->pluck('pension', 'employee_id');
         $notify = Employee::whereIn('id', Common::getResortHrEmployeeIds($this->resort->resort_id))->first();
-        $maldivians = Employee::with(['resortAdmin', 'position'])->whereIn('id', $pension->keys())->where('nationality', 'Maldivian')->get();
+        $maldivians = Employee::with(['resortAdmin', 'position'])->whereIn('id', $pension->keys())->where('residency_type', 'local')->get();
         foreach ($maldivians as $employee) {
             if ((float) $pension[$employee->id] > 0) {
                 continue;
@@ -2784,11 +2785,11 @@ class PayrollController extends Controller
             $absentDeduct = 0;
 
             // OT formula: (monthly salary / total days in period / 8 hours) = per hour salary
-            // Normal OT = per hour × 1.25, Friday OT = per hour × 1.50, Holiday OT = per hour × 1.50
-            $perHourSalary = $basic / $totalDaysInPeriod / 8;
-            $regularOTPay = round($perHourSalary * 1.25 * $regularOT, 2);
-            $fridayOTPay = round($perHourSalary * 1.50 * $fridayOT, 2);
-            $holidayOTPay = round($perHourSalary * 1.50 * $holidayOT, 2);
+            // Normal OT = per hour × 1.25, Friday OT = per hour × 1.50, Holiday OT = per hour × 1.50 (defaults; per-resort policy)
+            $perHourSalary = $basic / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
+            $regularOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_normal', $employee) * $regularOT, 2);
+            $fridayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_friday', $employee) * $fridayOT, 2);
+            $holidayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee) * $holidayOT, 2);
             $totalOTPay = round($regularOTPay + $fridayOTPay + $holidayOTPay, 2);
 
             $allowanceDetails = EmployeeAllowance::with('allowanceName')
@@ -2833,7 +2834,7 @@ class PayrollController extends Controller
             if ($isNextMonthRamadan && $employee->resort?->benefitGrid) {
                 $grid = $employee->resort->benefitGrid;
                 $eligibility = $grid->ramadan_bonus_eligibility;
-                $isLocal = strtolower($employee->nationality) === 'maldivian';
+                $isLocal = Common::isLocal($employee);
                 $eligible = match ($eligibility) {
                     'all' => true,
                     'all_muslim' => $employee->religion === 'Muslim',

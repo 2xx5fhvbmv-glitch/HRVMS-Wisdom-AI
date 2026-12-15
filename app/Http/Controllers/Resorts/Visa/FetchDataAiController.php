@@ -97,14 +97,18 @@ class FetchDataAiController extends Controller
         // Extract straight from the PDFs via OpenRouter vision (no external OCR
         // service). Synchronous — a couple of vision calls fit under the web
         // timeout, so no queue worker is needed on this host.
-        $xpat = $extractor->extract($Xpatfile, 'xpat_sync');
+        // F7: the same PDF is read once per resort and doc type (AiProcessingCache).
+        $visionModel = (string) config('services.openrouter.vision_model', 'google/gemini-2.5-flash');
+        $xpat = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.xpat_sync', (string) file_get_contents($Xpatfile->getRealPath()),
+            fn () => $extractor->extract($Xpatfile, 'xpat_sync'), $visionModel);
         if (($xpat['status'] ?? '') !== 'done') {
             return $failJob($xpat['message'] ?? 'Could not read the Xpat document.');
         }
 
         $quota = ['extracted_fields' => null];
         if ($quotaFile) {
-            $quota = $extractor->extract($quotaFile, 'payment_schedule');
+            $quota = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.payment_schedule', (string) file_get_contents($quotaFile->getRealPath()),
+                fn () => $extractor->extract($quotaFile, 'payment_schedule'), $visionModel);
             if (($quota['status'] ?? '') !== 'done') {
                 return $failJob($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
             }

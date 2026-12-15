@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\Payroll;
 
 use App\Http\Controllers\Controller;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use App\Models\CasualPositionPayConfig;
 use App\Models\Employee;
 use App\Models\EmployeeLeave;
@@ -317,10 +318,10 @@ class CasualPayrollController extends Controller
             $earnedSalary = round($perDay * ($presentDayEquivalent + $dayOffCount), 2);
             $absentDeduction = 0; // unpaid days are already left out of earned salary — deducting them again doubled the loss
 
-            $perHourSalary = $totalDaysInPeriod > 0 ? $basic / $totalDaysInPeriod / 8 : 0;
-            $regularOTPay = round($perHourSalary * 1.25 * $regularOT, 2);
-            $fridayOTPay = round($perHourSalary * 1.50 * $fridayOT, 2);
-            $holidayOTPay = round($perHourSalary * 1.50 * $holidayOT, 2);
+            $perHourSalary = $totalDaysInPeriod > 0 ? $basic / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee) : 0;
+            $regularOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_normal', $employee) * $regularOT, 2);
+            $fridayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_friday', $employee) * $fridayOT, 2);
+            $holidayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee) * $holidayOT, 2);
             $totalOTPay = round($regularOTPay + $fridayOTPay + $holidayOTPay, 2);
 
             // No service charge (§35) — normal pay is earnings + OT only.

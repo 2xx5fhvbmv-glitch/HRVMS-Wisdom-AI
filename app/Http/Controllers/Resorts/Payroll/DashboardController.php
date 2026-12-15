@@ -14,6 +14,7 @@ use App\Models\ServiceCharges;
 use App\Models\EwtTaxBracket;
 use App\Models\ResortSiteSettings;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Auth;
 use Config;
 use DB;
@@ -417,7 +418,7 @@ class DashboardController extends Controller
             $absentDeduction = 0; // absent days are already left out of earned salary — deducting them again doubled the loss
 
             // Approved OT only — same 1.25x/1.5x rates as the real payroll run.
-            $perHour = $basicUSD / $totalDaysInPeriod / 8;
+            $perHour = $basicUSD / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
             $regularOT = $fridayOT = $holidayOT = 0.0;
             $otHoursTotal = 0.0;
             foreach ($records as $rec) {
@@ -434,7 +435,9 @@ class DashboardController extends Controller
                     $regularOT += $hours;
                 }
             }
-            $otPay = round($perHour * 1.25 * $regularOT + $perHour * 1.50 * $fridayOT + $perHour * 1.50 * $holidayOT, 2);
+            $otPay = round($perHour * PolicyResolver::get('payroll.ot_multiplier_normal', $employee) * $regularOT
+                + $perHour * PolicyResolver::get('payroll.ot_multiplier_friday', $employee) * $fridayOT
+                + $perHour * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee) * $holidayOT, 2);
 
             // Allowances prorated by elapsed payable days (Daily Allowance = Monthly / Total Days).
             $totalAllowance = 0.0;
@@ -450,8 +453,8 @@ class DashboardController extends Controller
             $totalEarnings = round($earnedSalary + $totalAllowance + $otPay, 2);
 
             // Pension — Maldivian employees only, 7% of earned (prorated) salary.
-            $isMaldivian = strtolower((string) $employee->nationality) === 'maldivian';
-            $pension = $isMaldivian ? round($earnedSalary * 0.07, 2) : 0.0;
+            $isMaldivian = Common::isLocal($employee);
+            $pension = $isMaldivian ? round($earnedSalary * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
 
             // EWT — bracket table (ewt_tax_brackets) is MVR-denominated.
             $totalEarningsMVR = $totalEarnings * $rate;
@@ -649,8 +652,12 @@ class DashboardController extends Controller
                 && strtolower(trim($rec->OTStatus ?? '')) === 'approved') {
                 $otParts = explode(':', $rec->OverTime);
                 $hours = (int) ($otParts[0] ?? 0) + ((int) ($otParts[1] ?? 0) / 60);
-                $perHour = $perDay / 8;
-                $multiplier = Carbon::parse($rec->date)->isFriday() || $rec->Status === 'DayOff' ? 1.50 : 1.25;
+                $perHour = $perDay / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
+                $multiplier = PolicyResolver::get(match (true) {
+                    Carbon::parse($rec->date)->isFriday() => 'payroll.ot_multiplier_friday',
+                    $rec->Status === 'DayOff' => 'payroll.ot_multiplier_holiday',
+                    default => 'payroll.ot_multiplier_normal',
+                }, $employee);
                 $rows->push($base + ['status' => 'OT', 'note' => round($hours, 2) . ' hrs approved overtime', 'amount' => round($perHour * $multiplier * $hours, 2), 'type' => 'earn']);
             }
         }
@@ -784,7 +791,7 @@ class DashboardController extends Controller
             $natRows = DB::table('payroll_reviews as pr')
                 ->join('employees as e', 'e.id', '=', 'pr.employee_id')
                 ->where('pr.payroll_id', $latest->id)
-                ->select(DB::raw("CASE WHEN e.nationality='Maldivian' THEN 'local' ELSE 'expat' END as grp"),
+                ->select(DB::raw("CASE WHEN e.residency_type='local' THEN 'local' ELSE 'expat' END as grp"),
                          DB::raw('SUM(pr.net_salary) as salary'), DB::raw('COUNT(*) as cnt'))
                 ->groupBy('grp')->get()->keyBy('grp');
             $expatSalary = (float) (optional($natRows->get('expat'))->salary ?? 0);

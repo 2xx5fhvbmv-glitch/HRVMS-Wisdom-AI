@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Resorts;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Resorts\Concerns\PredefinedReportActions;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -1100,8 +1101,9 @@ class PayrollReportController extends Controller
                 $add($r, 'EWT expected but zero', 'Employee is flagged EWT-eligible (withholding tax applies once gross exceeds the tax-free threshold), and this run\'s gross is ' . $this->n($r->total_earnings) . ', yet no EWT was withheld — verify the tax bracket mapping or a manual override for this payslip.');
             }
             if ((float) ($r->emp_pension ?? 0) > 0 && (float) ($r->ded_pension ?? 0) == 0) {
-                $expected = round(((float) $r->total_earnings) * 0.07, 2);
-                $add($r, 'Pension expected but zero', 'Employee is enrolled in the pension scheme (7% MPRF employee contribution), so ≈' . $this->n($expected) . ' was expected on a gross of ' . $this->n($r->total_earnings) . ', but 0 was deducted — verify pension enrolment status and that the contribution was processed for this cycle.');
+                $pensionRate = PolicyResolver::get('payroll.pension_employee_rate', null, null, $this->resort->resort_id);
+                $expected = round(((float) $r->total_earnings) * ($pensionRate / 100), 2);
+                $add($r, 'Pension expected but zero', 'Employee is enrolled in the pension scheme (' . $pensionRate . '% MPRF employee contribution), so ≈' . $this->n($expected) . ' was expected on a gross of ' . $this->n($r->total_earnings) . ', but 0 was deducted — verify pension enrolment status and that the contribution was processed for this cycle.');
             }
             if ((float) ($r->total_ot ?? 0) > self::OT_HOURS_THRESHOLD) {
                 $add($r, 'Abnormal overtime', $this->n($r->total_ot) . ' OT hours exceeds threshold of ' . self::OT_HOURS_THRESHOLD);
@@ -1150,11 +1152,11 @@ class PayrollReportController extends Controller
     public function localVsExpat(array $filters): array
     {
         $pid = $this->resolvePayrollId($filters);
-        $records = $this->basePayslip($pid, $filters)->get(['e.nationality', 'pr.total_earnings', 'pr.net_salary']);
+        $records = $this->basePayslip($pid, $filters)->get(['e.nationality', 'e.residency_type', 'e.resort_id', 'pr.total_earnings', 'pr.net_salary']);
 
         $buckets = ['Local' => ['c' => 0, 'g' => 0, 'n' => 0], 'Expatriate' => ['c' => 0, 'g' => 0, 'n' => 0]];
         foreach ($records as $r) {
-            $key = ($r->nationality === 'Maldivian') ? 'Local' : 'Expatriate';
+            $key = Common::isLocal($r) ? 'Local' : 'Expatriate';
             $buckets[$key]['c']++;
             $buckets[$key]['g'] += (float) $r->total_earnings;
             $buckets[$key]['n'] += (float) $r->net_salary;

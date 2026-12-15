@@ -59,7 +59,7 @@ class DashboardController extends Controller
         $Position = ResortPosition::where('resort_id', $this->resort->resort_id)->get();
 
         $XpatEmployeeCount = Employee::where('resort_id', $this->resort->resort_id)
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->where(function ($q) {
                 $q->whereNull('status')
                   ->orWhereIn('status', ['Active', 'Probationary']);
@@ -630,7 +630,7 @@ class DashboardController extends Controller
         // the "top 3" cutoff is tie-inclusive — see below.
         $allCounts = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->whereNotNull('nationality')
             ->where('nationality', '!=', '')
             ->selectRaw('nationality, COUNT(*) as Count')
@@ -651,7 +651,7 @@ class DashboardController extends Controller
 
         $totalActiveEmployees = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->whereNotNull('nationality')
             ->where('nationality', '!=', '')
             ->count();
@@ -926,7 +926,7 @@ class DashboardController extends Controller
         // changed tab-to-tab and did not match the actual expat total).
         $Totalemployees = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->count();
 
         $row='<div class="tab-pane fade show active" id="'.$flag.'" role="tabpanel" aria-labelledby="'.$flag.'">

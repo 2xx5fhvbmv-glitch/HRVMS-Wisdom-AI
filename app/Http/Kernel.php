@@ -115,6 +115,7 @@ class Kernel extends HttpKernel
         'visa.access' => \App\Http\Middleware\EnsureVisaAccess::class,
         'visa.write' => \App\Http\Middleware\EnsureVisaWriteAccess::class,
         'accommodation.hr' => \App\Http\Middleware\EnsureAccommodationHRAccess::class,
+        'api.module' => \App\Http\Middleware\EnsureResortModuleEnabled::class,
 
 
 

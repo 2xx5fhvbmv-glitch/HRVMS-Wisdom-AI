@@ -65,7 +65,7 @@ class ExpiryController extends Controller
                         ->orWhere('last_name', 'LIKE', "%{$search}%");
                     });
                 })
-                ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+                ->where('residency_type', 'expat')
                 ->where('resort_id', $this->resort->resort_id)
                 ->get()
                 ->map(function ($employee) use ($flag, $hasDateFilter, $filterStart, $filterEnd) {

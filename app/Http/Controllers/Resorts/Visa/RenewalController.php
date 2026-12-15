@@ -70,7 +70,7 @@ class RenewalController extends Controller
     public function index()
     {
         $page_title = 'Renewals';
-        $Employee= Employee::with(['resortAdmin','position'])->where("nationality","!=","Maldivian")
+        $Employee= Employee::with(['resortAdmin','position'])->where('residency_type', 'expat')
             ->where('resort_id',$this->resort->resort_id)
             ->get()->map(function($i){
             $i->Name = $i->resortAdmin->first_name.' '.$i->resortAdmin->last_name;
@@ -346,8 +346,8 @@ class RenewalController extends Controller
             $url = config('services.ai_extract.url').$doc_type;
 
             $ResortBudgetCost = Common::VisaRenewalCost($this->resort->resort_id);
-            $curl = curl_init();
-
+            // F7: the same file is read once per resort and doc type (AiProcessingCache); a failed read is not cached.
+            $AI_Data = \App\Services\AiProcessingCache::remember($this->resort->resort_id, 'visa.renewal.' . $doc_type, (string) file_get_contents($file->getRealPath()), function () use ($url, $file, $doc_type) {
                 $curl = curl_init();
                 $postFields = [
                                 'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
@@ -375,13 +375,19 @@ class RenewalController extends Controller
                 $response = curl_exec($curl);
                 $err = curl_error($curl);
                 curl_close($curl);
-                if($err)
-                {
-                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
+                if ($err) {
+                    return ['__error' => $err, '__curl' => true];
                 }
-                $AI_Data = json_decode($response, true);
-                // An error reply is not document data — store none (mobile QA #11).
-                $ai_encode = is_array($AI_Data['extracted_fields'] ?? null) ? $response : null;
+                $decoded = json_decode($response, true);
+                // An error reply is not document data (mobile QA #11).
+                return is_array($decoded['extracted_fields'] ?? null) ? $decoded : ['__error' => 'no extracted_fields'];
+            });
+                if (!empty($AI_Data['__curl']))
+                {
+                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $AI_Data['__error'])]);
+                }
+                // An error reply stores no AI data (mobile QA #11).
+                $ai_encode = isset($AI_Data['__error']) ? null : json_encode($AI_Data);
                 if ($ai_encode === null) { $AI_Data = ['extracted_fields' => []]; }
        
         $main_folder = $this->resort->resort->resort_id;
@@ -949,7 +955,7 @@ class RenewalController extends Controller
                     });
                 })
                 ->where('status','Active')
-                ->where("nationality", '!=', "Maldivian")
+                ->where('residency_type', 'expat')
                 ->where('resort_id', $this->resort->resort_id)
                 ->whereNotIn('id', function ($q) {
                     // Employees already verified & submitted drop off this list —
@@ -1405,7 +1411,7 @@ class RenewalController extends Controller
                 'EmployeeInsurance',
                 'QuotaSlotRenewal'
             ])
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->where('resort_id', $this->resort->resort_id)
             ->get();
 

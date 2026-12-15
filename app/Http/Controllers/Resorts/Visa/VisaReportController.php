@@ -109,7 +109,7 @@ class VisaReportController extends Controller
             ->orderBy('name')->get(['id', 'name']);
 
         $nationalities = DB::table('employees')->where('resort_id', $resortId)
-            ->whereRaw("LOWER(TRIM(COALESCE(nationality,''))) <> 'maldivian'")
+            ->where(fn ($q) => $q->whereNull('residency_type')->orWhere('residency_type', '!=', 'local'))
             ->whereNotNull('nationality')->where('nationality', '<>', '')
             ->when($scoped !== null, fn($q) => $q->whereIn('Dept_id', $scoped))
             ->distinct()->orderBy('nationality')->pluck('nationality');
@@ -117,14 +117,14 @@ class VisaReportController extends Controller
         $employees = DB::table('employees as e')
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->where('e.resort_id', $resortId)
-            ->whereRaw("LOWER(TRIM(COALESCE(e.nationality,''))) <> 'maldivian'")
+            ->where(fn ($q) => $q->whereNull('e.residency_type')->orWhere('e.residency_type', '!=', 'local'))
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->orderBy('ra.first_name')
             ->get(['e.id', DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")]);
 
         $statuses        = ['Pending', 'SendtoFinance', 'Approved', 'Rejact'];
         $employmentStatuses = DB::table('employees')->where('resort_id', $resortId)
-            ->whereRaw("LOWER(TRIM(COALESCE(nationality,''))) <> 'maldivian'")
+            ->where(fn ($q) => $q->whereNull('residency_type')->orWhere('residency_type', '!=', 'local'))
             ->whereNotNull('status')->where('status', '<>', '')
             ->when($scoped !== null, fn($q) => $q->whereIn('Dept_id', $scoped))
             ->distinct()->orderBy('status')->pluck('status');
@@ -250,7 +250,7 @@ class VisaReportController extends Controller
             ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
             ->leftJoin('resort_positions as p', 'p.id', '=', 'e.Position_id')
             ->where('e.resort_id', $this->resort->resort_id)
-            ->whereRaw("LOWER(TRIM(COALESCE(e.nationality,''))) <> 'maldivian'")
+            ->where(fn ($q) => $q->whereNull('e.residency_type')->orWhere('e.residency_type', '!=', 'local'))
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when($f['nationality'] ?? null, fn($q) => $q->where('e.nationality', $f['nationality']))

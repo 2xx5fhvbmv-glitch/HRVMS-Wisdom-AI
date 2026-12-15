@@ -13,6 +13,7 @@ use Route;
 use File;
 use Illuminate\Support\Facades\Session;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use App\Models\Resort;
 use App\Models\Settings;
 use App\Models\ResortAdmin;
@@ -128,8 +129,10 @@ class ResortLoginController extends Controller
             //   and the API. Mobile API login (API\LoginController) is not
             //   affected by this check.
             //   Rank source: config('settings.Position_Rank').
-            $appOnlyRanks = [5, 6]; // SUP, LINE WORKERS
-            $empRank = $resort_admin->GetEmployee->rank ?? null;
+            $loginEmployee = $resort_admin->GetEmployee;
+            $empRank = $loginEmployee->rank ?? null;
+            // Default [5, 6] = SUP, LINE WORKERS (auth.app_only_ranks policy).
+            $appOnlyRanks = $empRank !== null ? array_map('intval', (array) PolicyResolver::get('auth.app_only_ranks', $loginEmployee)) : [];
             if ($empRank !== null && in_array((int) $empRank, $appOnlyRanks, true)) {
                 return response()->json([
                     'success' => false,

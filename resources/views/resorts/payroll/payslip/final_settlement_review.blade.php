@@ -125,7 +125,7 @@
                         $storedToDisplay = function ($val) {
                             return (float) $val;
                         };
-                        $isMaldivian = strtolower((string) $finalSettlement->employee->nationality) === 'maldivian';
+                        $isMaldivian = \App\Helpers\Common::isLocal($finalSettlement->employee);
 
                         // Build per-leave-category rows. Source priority:
                         //   1. final_settlements.leave_breakdown_json (frozen

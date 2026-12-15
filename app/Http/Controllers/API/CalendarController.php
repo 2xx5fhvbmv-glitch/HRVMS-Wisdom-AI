@@ -297,7 +297,7 @@ class CalendarController extends Controller
                                                                         $q->where('end_date', '>=', now()->toDateString())
                                                                           ->orderBy('end_date', 'asc');
                                                                     }, 'VisaRenewal.VisaChild'])
-                                                                    ->where("nationality", '!=', "Maldivian")
+                                                                    ->where('residency_type', 'expat')
                                                                     ->where('id', $emp_id)
                                                                     ->where('resort_id', $this->resort_id),
 
@@ -305,7 +305,7 @@ class CalendarController extends Controller
                                                                         $q->where('insurance_end_date', '>=', now()->toDateString())
                                                                           ->orderBy('insurance_end_date', 'asc');
                                                                     }, 'EmployeeInsurance.InsuranceChild'])
-                                                                    ->where("nationality", '!=', "Maldivian")
+                                                                    ->where('residency_type', 'expat')
                                                                     ->where('id', $emp_id)
                                                                     ->where('resort_id', $this->resort_id),
 
@@ -313,7 +313,7 @@ class CalendarController extends Controller
                                                                         $q->where('end_date', '>=', now()->toDateString())
                                                                           ->orderBy('end_date', 'asc');
                                                                     }, 'WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild'])
-                                                                    ->where("nationality", '!=', "Maldivian")
+                                                                    ->where('residency_type', 'expat')
                                                                     ->where('id', $emp_id)
                                                                     ->where('resort_id', $this->resort_id),
 
@@ -330,7 +330,7 @@ class CalendarController extends Controller
                                                                         $q->where('Status', 'Unpaid')
                                                                           ->orderBy('Due_Date', 'asc');
                                                                     }])
-                                                                    ->where("nationality", '!=', "Maldivian")
+                                                                    ->where('residency_type', 'expat')
                                                                     ->where('id', $emp_id)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->whereHas('WorkPermit', function ($q) {
@@ -338,7 +338,7 @@ class CalendarController extends Controller
                                                                     }),
                                                                     
                 'quota_slot_expiry'                             =>   Employee::with(['QuotaSlotRenewal'])
-                                                                    ->where("nationality", '!=', "Maldivian")
+                                                                    ->where('residency_type', 'expat')
                                                                     ->where('id', $emp_id)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->whereHas('WorkPermit', function ($q) {
@@ -978,21 +978,21 @@ class CalendarController extends Controller
                                                                         $q->where('end_date', '>=', now()->toDateString())
                                                                           ->orderBy('end_date', 'asc');
                                                                     }, 'VisaRenewal.VisaChild'])
-                                                                        ->where("nationality", '!=', "Maldivian")
+                                                                        ->where('residency_type', 'expat')
                                                                         ->where('resort_id', $this->resort_id),
 
                 'employee_xpat_insurance_expiry'                =>  Employee::with(['EmployeeInsurance' => function ($q) {
                                                                         $q->where('insurance_end_date', '>=', now()->toDateString())
                                                                           ->orderBy('insurance_end_date', 'asc');
                                                                     }, 'EmployeeInsurance.InsuranceChild'])
-                                                                        ->where("nationality", '!=', "Maldivian")
+                                                                        ->where('residency_type', 'expat')
                                                                         ->where('resort_id', $this->resort_id),
 
                 'work_permit_medical_expiry'                    =>  Employee::with(['WorkPermitMedicalRenewal' => function ($q) {
                                                                         $q->where('end_date', '>=', now()->toDateString())
                                                                           ->orderBy('end_date', 'asc');
                                                                     }, 'WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild'])
-                                                                        ->where("nationality", '!=', "Maldivian")
+                                                                        ->where('residency_type', 'expat')
                                                                         ->where('resort_id', $this->resort_id),
 
 
@@ -1000,14 +1000,14 @@ class CalendarController extends Controller
                                                                         $q->where('Status', 'Unpaid')
                                                                           ->orderBy('Due_Date', 'asc');
                                                                     }])
-                                                                        ->where("nationality", '!=', "Maldivian")
+                                                                        ->where('residency_type', 'expat')
                                                                         ->where('resort_id', $this->resort_id)
                                                                         ->whereHas('WorkPermit', function ($q) {
                                                                             $q->where('Status', 'Unpaid');
                                                                         }),
                                                                     
                 'quota_slot_expiry'                             =>  Employee::with(['QuotaSlotRenewal'])
-                                                                        ->where("nationality", '!=', "Maldivian")
+                                                                        ->where('residency_type', 'expat')
                                                                         ->where('resort_id', $this->resort_id)
                                                                         ->whereHas('WorkPermit', function ($q) {
                                                                             $q->where('Status', 'Unpaid');

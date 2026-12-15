@@ -946,13 +946,13 @@ class MasterDashboardController extends Controller
             $local_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('Dept_id', $Dept_id)
                 ->where('status', 'Active')
-                ->where('nationality', 'Maldivian')
+                ->where('residency_type', 'local')
                 ->count();
 
             $expatriate_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('Dept_id', $Dept_id)
                 ->where('status', 'Active')
-                ->where('nationality', '!=','Maldivian')
+                ->where('residency_type', 'expat')
                 ->count();
 
             $total_emp = ResortAdmin::where('resort_id', $resort_id)
@@ -1616,12 +1616,12 @@ class MasterDashboardController extends Controller
 
             $local_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('status', 'Active')
-                ->where('nationality', 'Maldivian')
+                ->where('residency_type', 'local')
                 ->count();
 
             $expatriate_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('status', 'Active')
-                ->where('nationality', '!=','Maldivian')
+                ->where('residency_type', 'expat')
                 ->count();
 
             $total_emp = ResortAdmin::where('resort_id', $resort_id)->count();

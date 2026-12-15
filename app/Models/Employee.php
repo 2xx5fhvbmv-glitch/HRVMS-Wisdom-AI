@@ -120,6 +120,7 @@ class Employee extends Model
         'service_provider_name',
         'visa_expiry_date',
         'work_permit_expiry_date',
+        'residency_type',
     ];
 
     public static function boot(){
@@ -137,6 +138,11 @@ class Employee extends Model
 
             if(Auth::guard('resort-admin')->check()) {
                 $model->modified_by = Auth::guard('resort-admin')->user()->id;
+            }
+
+            // F4: residency follows nationality (resort's people.local_nationality policy) unless set explicitly.
+            if ($model->isDirty('nationality') && !$model->isDirty('residency_type')) {
+                $model->residency_type = \App\Helpers\Common::residencyTypeFor($model->nationality, $model->resort_id);
             }
         });
 

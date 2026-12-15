@@ -213,7 +213,7 @@ class EmployeeMasterReportController extends Controller
     }
 
     private function empType($r): string { return $r->employment_type ?: 'N/A'; }
-    private function isLocal($nat): bool { return strtolower(trim((string) $nat)) === 'maldivian'; }
+    private function isLocal($r): bool { return Common::isLocal($r); }
 
     /** Does a recurring (month/day) date fall within the [from,to] window? */
     private function inAnnualWindow($date, ?string $from, ?string $to): bool
@@ -388,7 +388,7 @@ class EmployeeMasterReportController extends Controller
         $columns = ['Employee Type', 'Employee ID', 'Employee Name', 'Nationality', 'Department', 'Position', 'Joining Date'];
         $rows = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'e.joining_date'))->orderBy('e.nationality')->get()
             ->map(fn($r) => [
-                'Employee Type' => $this->isLocal($r->nationality) ? 'Local' : 'Expatriate',
+                'Employee Type' => $this->isLocal($r) ? 'Local' : 'Expatriate',
                 'Employee ID'   => $r->Emp_id ?: 'N/A',
                 'Employee Name' => trim($r->employee_name) ?: 'N/A',
                 'Nationality'   => $r->nationality ?: 'N/A',
@@ -537,7 +537,7 @@ class EmployeeMasterReportController extends Controller
     {
         $rows = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'e.joining_date'))->get();
         $today = Carbon::today();
-        $local = $rows->filter(fn($r) => $this->isLocal($r->nationality))->count();
+        $local = $rows->filter(fn($r) => $this->isLocal($r))->count();
         return [
             'columns' => ['Total Employees', 'Active Employees', 'Inactive Employees', 'New Joiners', 'Upcoming Joiners', 'Local Employees', 'Expatriate Employees', 'Male Employees', 'Female Employees', 'Department Count', 'Location Count'],
             'rows' => [[

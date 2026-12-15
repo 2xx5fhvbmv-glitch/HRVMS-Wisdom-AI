@@ -1441,7 +1441,7 @@ if (!function_exists('safeParseDate')) {
                                                                     </div>
                                                                 </td>
                                                             </tr>
-                                                            @if($employee->nationality == 'Maldivian')
+                                                            @if(\App\Helpers\Common::isLocal($employee))
                                                                 <tr>
                                                                     <th>Pension:</th>
                                                                     <td>

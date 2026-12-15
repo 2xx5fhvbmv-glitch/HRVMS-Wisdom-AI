@@ -1233,7 +1233,7 @@ class WisdomTools
                 case 'department':  $key = optional($depts->get($emp->Dept_id))->name ?? 'Unassigned'; break;
                 case 'section':     $key = optional($sections->get($emp->Section_id))->name ?? 'No section'; break;
                 case 'position':    $key = optional($positions->get($emp->Position_id))->position_title ?? 'No position'; break;
-                case 'nationality': $key = $emp->nationality === 'Maldivian' ? 'Local (Maldivian)' : ($emp->nationality ? 'Expatriate' : 'Unspecified'); break;
+                case 'nationality': $key = Common::isLocal($emp) ? 'Local (Maldivian)' : ($emp->nationality ? 'Expatriate' : 'Unspecified'); break;
                 case 'gender':      $g = $genders->get($emp->id); $key = $g ? ucfirst(strtolower($g)) : 'Unspecified'; break;
                 default:            $key = 'Total';
             }
@@ -1513,15 +1513,17 @@ class WisdomTools
         $current = ['Active', 'Probationary'];
 
         if ($type === 'minimum_wage') {
+            $minUsd = \App\Services\Policy\PolicyResolver::get('compliance.min_wage_usd', null, null, $rid);
+            $minMvr = \App\Services\Policy\PolicyResolver::get('compliance.min_wage_mvr', null, null, $rid);
             $base = fn () => Employee::where('resort_id', $rid)->whereIn('status', $current);
             $usd = $base()->where('basic_salary_currency', 'USD')
-                ->where(fn ($q) => $q->where('basic_salary', '<', 520)->orWhereNull('basic_salary'))->count();
+                ->where(fn ($q) => $q->where('basic_salary', '<', $minUsd)->orWhereNull('basic_salary'))->count();
             $mvr = $base()->where('basic_salary_currency', 'MVR')
-                ->where(fn ($q) => $q->where('basic_salary', '<', 8021)->orWhereNull('basic_salary'))->count();
+                ->where(fn ($q) => $q->where('basic_salary', '<', $minMvr)->orWhereNull('basic_salary'))->count();
             $unconfigured = $base()->whereNull('basic_salary_currency')->count();
             return [
                 'type'                => 'minimum_wage',
-                'thresholds'          => ['USD' => 520, 'MVR' => 8021],
+                'thresholds'          => ['USD' => $minUsd, 'MVR' => $minMvr],
                 'under_min_wage_usd'  => $usd,
                 'under_min_wage_mvr'  => $mvr,
                 'salary_unconfigured' => $unconfigured,
@@ -1530,8 +1532,8 @@ class WisdomTools
             ];
         }
 
-        $local = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('nationality', 'Maldivian')->count();
-        $expat = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('nationality', '!=', 'Maldivian')->count();
+        $local = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('residency_type', 'local')->count();
+        $expat = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('residency_type', 'expat')->count();
         $total = $local + $expat;
         return [
             'type'                 => 'localization',
@@ -1962,7 +1964,7 @@ class WisdomTools
         $in30  = (clone $today)->addDays(30);
 
         $expat = Employee::where('resort_id', $rid)->where('status', 'Active')
-            ->where('nationality', '!=', 'Maldivian')->count();
+            ->where('residency_type', 'expat')->count();
 
         return [
             'expat_employees'             => $expat,
@@ -1987,7 +1989,7 @@ class WisdomTools
 
         // Immigration documents only apply to active expats (non-Maldivian).
         $employees = Employee::where('resort_id', $rid)->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->with('resortAdmin:id,first_name,last_name')
             ->get(['id', 'Emp_id', 'Admin_Parent_id']);
 
@@ -3006,7 +3008,8 @@ class WisdomTools
         // Still on probation = probation_status Active / Extended among current staff, whatever the end date says:
         // a passed end date without confirmation means the review is overdue, not that probation ended.
         $current = fn () => $base()->whereIn('status', ['Active', 'Onboarding'])->whereIn('probation_status', ['Active', 'Extended']);
-        $endExpr = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))";
+        $probationMonths = (int) \App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, $rid);
+        $endExpr = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $onProbation = $current()->count();
         $overdue = $current()->whereRaw("{$endExpr} < ?", [$today])->count();
@@ -3223,7 +3226,7 @@ class WisdomTools
         if (!$end) {
             $join = $e->getRawOriginal('joining_date');
             if (!$join) return false;
-            try { $end = Carbon::parse($join)->addMonths(3)->toDateString(); } catch (\Throwable) { return false; }
+            try { $end = Carbon::parse($join)->addMonths((int) \App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, (int) $e->resort_id))->toDateString(); } catch (\Throwable) { return false; }
         }
         try { return Carbon::parse($end)->gte($today); } catch (\Throwable) { return false; }
     }

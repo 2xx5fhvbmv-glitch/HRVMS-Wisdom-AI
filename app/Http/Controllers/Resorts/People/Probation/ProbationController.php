@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\People\Probation;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use App\Services\Policy\PolicyResolver;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -54,15 +55,16 @@ class ProbationController extends Controller
             // probation_end_date nor joining_date are dropped because we have
             // no way to confirm they are currently on probation.
             $today = Carbon::today()->toDateString();
+            $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $this->resort->resort_id);
             $query = Employee::with(['position', 'department','resortAdmin'])
                     ->where('resort_id', $this->resort->resort_id)
                     ->whereIn('probation_status', ['Active', 'Extended'])
-                    ->where(function ($q) use ($today) {
+                    ->where(function ($q) use ($today, $probationMonths) {
                         $q->whereDate('probation_end_date', '>=', $today)
-                          ->orWhere(function ($qq) use ($today) {
+                          ->orWhere(function ($qq) use ($today, $probationMonths) {
                               $qq->whereNull('probation_end_date')
                                  ->whereNotNull('joining_date')
-                                 ->whereRaw('DATE_ADD(joining_date, INTERVAL 3 MONTH) >= ?', [$today]);
+                                 ->whereRaw("DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH) >= ?", [$today]);
                           });
                     })
                     ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds));
@@ -102,7 +104,7 @@ class ProbationController extends Controller
             // with no explicit end_date and off-by-one excluded rows whose
             // displayed end date landed exactly on the range boundary.
             if ($request->filled('date_from') || $request->filled('date_to')) {
-                $effectiveEndExpr = 'DATE_SUB(COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH)), INTERVAL 1 DAY)';
+                $effectiveEndExpr = "DATE_SUB(COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH)), INTERVAL 1 DAY)";
                 if ($request->filled('date_from')) {
                     $query->whereRaw("$effectiveEndExpr >= ?", [$request->date_from]);
                 }
@@ -188,7 +190,7 @@ class ProbationController extends Controller
                     }
                     return \Carbon\Carbon::parse($row->joining_date)->format('d M Y');
                 })
-                ->addColumn('probation_end_date', function ($row) {
+                ->addColumn('probation_end_date', function ($row) use ($probationMonths) {
                     // Use the explicit probation_end_date; when it isn't set,
                     // derive it as joining_date + 3 months (the standard
                     // probation window). Falls back to a placeholder only when
@@ -198,7 +200,7 @@ class ProbationController extends Controller
                     if (!empty($row->probation_end_date)) {
                         $end = \Carbon\Carbon::parse($row->probation_end_date);
                     } elseif (!empty($row->joining_date)) {
-                        $end = \Carbon\Carbon::parse($row->joining_date)->addMonths(3);
+                        $end = \Carbon\Carbon::parse($row->joining_date)->addMonths($probationMonths);
                     }
                     if (!$end) {
                         return 'Not set';
@@ -370,7 +372,7 @@ class ProbationController extends Controller
         // silently returns "now", so guard against a missing joining date —
         // without it everything collapsed to today and only one monthly
         // check-in was generated.
-        $probationMonths = 3;
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $this->resort->resort_id);
         $today = Carbon::today();
         $joiningDate  = $employee->joining_date ? Carbon::parse($employee->joining_date) : null;
         $probationEnd = $employee->probation_end_date
@@ -972,7 +974,7 @@ class ProbationController extends Controller
         if ($employee->probation_end_date) {
             $probationEndDate = \Carbon\Carbon::parse($employee->probation_end_date)->subDay()->format('d M Y');
         } elseif ($employee->joining_date) {
-            $probationEndDate = \Carbon\Carbon::parse($employee->joining_date)->addMonths(3)->subDay()->format('d M Y');
+            $probationEndDate = \Carbon\Carbon::parse($employee->joining_date)->addMonths((int) PolicyResolver::get('people.probation_months', null, null, $this->resort->resort_id))->subDay()->format('d M Y');
         } else {
             $probationEndDate = 'N/A';
         }

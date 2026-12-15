@@ -70,86 +70,98 @@ use Illuminate\Support\Facades\Route;
 		Route::post('resort/get-employees-docs', [App\Http\Controllers\API\EmployeeDocumentController::class, 'getEmployeeDocument']);
 
 		//Performance Review / Appraisal Forms
-		Route::get('performance/my-reviews', [App\Http\Controllers\API\PerformanceReviewController::class, 'myReviews']);
-		Route::get('performance/review/{id}', [App\Http\Controllers\API\PerformanceReviewController::class, 'reviewDetail']);
-		Route::post('performance/review/{id}/submit', [App\Http\Controllers\API\PerformanceReviewController::class, 'submitReview']);
+		Route::middleware('api.module:performance')->group(function () {
+			Route::get('performance/my-reviews', [App\Http\Controllers\API\PerformanceReviewController::class, 'myReviews']);
+			Route::get('performance/review/{id}', [App\Http\Controllers\API\PerformanceReviewController::class, 'reviewDetail']);
+			Route::post('performance/review/{id}/submit', [App\Http\Controllers\API\PerformanceReviewController::class, 'submitReview']);
 
-		//PIP / PDP (self-service — an employee's own plans, any rank)
-		Route::get('performance/my-pip-plans', [App\Http\Controllers\API\PipPdpController::class, 'myPipPlans']);
-		Route::get('performance/pip-plan/{id}', [App\Http\Controllers\API\PipPdpController::class, 'pipPlanDetail']);
-		Route::post('performance/pip-plan/{id}/submit', [App\Http\Controllers\API\PipPdpController::class, 'submitPipPlan']);
-		Route::get('performance/pip-plan/{id}/file/{field}', [App\Http\Controllers\API\PipPdpController::class, 'pipPlanFile']);
-		Route::get('performance/my-pdp-plans', [App\Http\Controllers\API\PipPdpController::class, 'myPdpPlans']);
-		Route::get('performance/pdp-plan/{id}', [App\Http\Controllers\API\PipPdpController::class, 'pdpPlanDetail']);
-		Route::post('performance/pdp-plan/{id}/submit', [App\Http\Controllers\API\PipPdpController::class, 'submitPdpPlan']);
-		Route::get('performance/pdp-plan/{id}/file/{field}', [App\Http\Controllers\API\PipPdpController::class, 'pdpPlanFile']);
+			//PIP / PDP (self-service — an employee's own plans, any rank)
+			Route::get('performance/my-pip-plans', [App\Http\Controllers\API\PipPdpController::class, 'myPipPlans']);
+			Route::get('performance/pip-plan/{id}', [App\Http\Controllers\API\PipPdpController::class, 'pipPlanDetail']);
+			Route::post('performance/pip-plan/{id}/submit', [App\Http\Controllers\API\PipPdpController::class, 'submitPipPlan']);
+			Route::get('performance/pip-plan/{id}/file/{field}', [App\Http\Controllers\API\PipPdpController::class, 'pipPlanFile']);
+			Route::get('performance/my-pdp-plans', [App\Http\Controllers\API\PipPdpController::class, 'myPdpPlans']);
+			Route::get('performance/pdp-plan/{id}', [App\Http\Controllers\API\PipPdpController::class, 'pdpPlanDetail']);
+			Route::post('performance/pdp-plan/{id}/submit', [App\Http\Controllers\API\PipPdpController::class, 'submitPdpPlan']);
+			Route::get('performance/pdp-plan/{id}/file/{field}', [App\Http\Controllers\API\PipPdpController::class, 'pdpPlanFile']);
+		});
 
 		//File Management (mobile parity for the web File Management module)
-		Route::get('resort/filemanagement/my-folder', [App\Http\Controllers\API\FileManagementController::class, 'myFolder']);
-		Route::get('resort/filemanagement/shared-with-me', [App\Http\Controllers\API\FileManagementController::class, 'sharedWithMe']);
-		Route::get('resort/filemanagement/folder/{unique_id}', [App\Http\Controllers\API\FileManagementController::class, 'folderContents']);
-		Route::post('resort/filemanagement/create-folder', [App\Http\Controllers\API\FileManagementController::class, 'createFolder']);
-		Route::post('resort/filemanagement/upload', [App\Http\Controllers\API\FileManagementController::class, 'upload']);
-		Route::post('resort/filemanagement/rename', [App\Http\Controllers\API\FileManagementController::class, 'rename']);
-		Route::post('resort/filemanagement/delete-file', [App\Http\Controllers\API\FileManagementController::class, 'deleteFile']);
-		Route::get('resort/filemanagement/file/{unique_id}/download', [App\Http\Controllers\API\FileManagementController::class, 'downloadFile']);
+		Route::middleware('api.module:file-management')->group(function () {
+			Route::get('resort/filemanagement/my-folder', [App\Http\Controllers\API\FileManagementController::class, 'myFolder']);
+			Route::get('resort/filemanagement/shared-with-me', [App\Http\Controllers\API\FileManagementController::class, 'sharedWithMe']);
+			Route::get('resort/filemanagement/folder/{unique_id}', [App\Http\Controllers\API\FileManagementController::class, 'folderContents']);
+			Route::post('resort/filemanagement/create-folder', [App\Http\Controllers\API\FileManagementController::class, 'createFolder']);
+			Route::post('resort/filemanagement/upload', [App\Http\Controllers\API\FileManagementController::class, 'upload']);
+			Route::post('resort/filemanagement/rename', [App\Http\Controllers\API\FileManagementController::class, 'rename']);
+			Route::post('resort/filemanagement/delete-file', [App\Http\Controllers\API\FileManagementController::class, 'deleteFile']);
+			Route::get('resort/filemanagement/file/{unique_id}/download', [App\Http\Controllers\API\FileManagementController::class, 'downloadFile']);
+		});
 
 		//Leave
-		Route::get('resort/leave-dashboard', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboard']);
-		Route::post('resort/leave-add', [App\Http\Controllers\API\LeaveController::class, 'leaveAdd']);
-		Route::post('resort/leave-update', [App\Http\Controllers\API\LeaveController::class, 'leaveUpdate']);
-		Route::get('resort/leave-category', [App\Http\Controllers\API\LeaveController::class, 'leaveCategory']);
-		Route::post('resort/leave-request', [App\Http\Controllers\API\LeaveController::class, 'leaveRequestList']);
-		Route::get('resort/view-leave-request/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'viewLeaveRequest']);
-		Route::post('resort/leave-history', [App\Http\Controllers\API\LeaveController::class, 'leaveHistoryList']);
-		Route::get('resort/view-leave-history/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'viewLeaveHistory']);
-		Route::post('resort/employee-leave-request-list', [App\Http\Controllers\API\LeaveController::class, 'employeeLeaveRequestListHRHOD']);
-		Route::post('resort/employee-leave-request-view/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'leaveRequestViewHRHOD']);
-		Route::post('resort/annual-leave-ticket', [App\Http\Controllers\API\LeaveController::class, 'saveAnnualLeaveTicket']);
-		Route::post('resort/handle-leave-action', [App\Http\Controllers\API\LeaveController::class, 'handleLeaveAction']);
+		Route::middleware('api.module:leave')->group(function () {
+			Route::get('resort/leave-dashboard', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboard']);
+			Route::post('resort/leave-add', [App\Http\Controllers\API\LeaveController::class, 'leaveAdd']);
+			Route::post('resort/leave-update', [App\Http\Controllers\API\LeaveController::class, 'leaveUpdate']);
+			Route::get('resort/leave-category', [App\Http\Controllers\API\LeaveController::class, 'leaveCategory']);
+			Route::post('resort/leave-request', [App\Http\Controllers\API\LeaveController::class, 'leaveRequestList']);
+			Route::get('resort/view-leave-request/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'viewLeaveRequest']);
+			Route::post('resort/leave-history', [App\Http\Controllers\API\LeaveController::class, 'leaveHistoryList']);
+			Route::get('resort/view-leave-history/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'viewLeaveHistory']);
+			Route::post('resort/employee-leave-request-list', [App\Http\Controllers\API\LeaveController::class, 'employeeLeaveRequestListHRHOD']);
+			Route::post('resort/employee-leave-request-view/{leave_id}', [App\Http\Controllers\API\LeaveController::class, 'leaveRequestViewHRHOD']);
+			Route::post('resort/annual-leave-ticket', [App\Http\Controllers\API\LeaveController::class, 'saveAnnualLeaveTicket']);
+			Route::post('resort/handle-leave-action', [App\Http\Controllers\API\LeaveController::class, 'handleLeaveAction']);
 
 
-		//Task Delegation
-		Route::get('resort/task-delegation', [App\Http\Controllers\API\LeaveController::class, 'taskDelegation']);
-		Route::post('leave/check-combine', [App\Http\Controllers\API\LeaveController::class, 'checkCombineLeave']);
+			//Task Delegation
+			Route::get('resort/task-delegation', [App\Http\Controllers\API\LeaveController::class, 'taskDelegation']);
+			Route::post('leave/check-combine', [App\Http\Controllers\API\LeaveController::class, 'checkCombineLeave']);
 
-		//Transportations
-		Route::get('resort/transportations', [App\Http\Controllers\API\LeaveController::class, 'transportations']);
+			//Transportations
+			Route::get('resort/transportations', [App\Http\Controllers\API\LeaveController::class, 'transportations']);
+		});
 
-		//Boarding Pass
-		Route::post('boarding/boarding-pass-add', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassAdd']);
-		Route::get('boarding/boarding-emp-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingEmpDashboard']);
+		// Home-screen birthdays (LeaveController, but not a Leave feature) — not module-gated.
 		Route::get('resort/upcoming-birthday-list', [App\Http\Controllers\API\LeaveController::class, 'getUpcomingBirthdaysList']);
-		Route::get('boarding/boarding-pass-view/{pass_id}', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassView']);
 
-		// Mobile-audit P2: alias for the employee-side "Track Request Pass" screen —
-		// boardingPassView() already handles both plain int and base64 ids.
-		Route::get('boarding/track-pass/{pass_id}', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassView']);
-		Route::post('boarding/boarding-pass-approve-action', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassApprovedAction']);
-		Route::get('boarding/boarding-pass-approve-list', [App\Http\Controllers\API\BoardingPassController::class, 'bordingPassApprovedList']);
-		Route::post('boarding/emp-leaving-arriving', [App\Http\Controllers\API\BoardingPassController::class, 'employeeLeavingOrArriving']);
-		Route::post('boarding/emergency-cancel-pass', [App\Http\Controllers\API\BoardingPassController::class, 'emergencyCancelBoardingPass']);
-		Route::post('boarding/transportation-date-emp', [App\Http\Controllers\API\BoardingPassController::class, 'transportationDateBasedEmp']);
-		// Alias: mobile Arrival/Departure Manifest screen calls this URL (with
-		// "-based-"), not the route name above — 404'd every manifest submit.
-		Route::post('boarding/transportation-date-based-emp', [App\Http\Controllers\API\BoardingPassController::class, 'transportationDateBasedEmp']);
-		Route::post('boarding/manifest-store', [App\Http\Controllers\API\BoardingPassController::class, 'manifestStore']);
-		Route::post('boarding/pass-time-update', [App\Http\Controllers\API\BoardingPassController::class, 'passTimeupdateHRAndSM']);
-		Route::post('boarding/boarding-pass-update', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassUpdate']);
-		Route::post('boarding/boarding-pass-cancel', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassCancel']);
-		Route::post('boarding/manifest-listing', [App\Http\Controllers\API\BoardingPassController::class, 'manifestListing']);
+		//Boarding Pass (Leave module's Boarding Pass page)
+		Route::middleware('api.module:leave')->group(function () {
+			Route::post('boarding/boarding-pass-add', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassAdd']);
+			Route::get('boarding/boarding-emp-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingEmpDashboard']);
+			Route::get('boarding/boarding-pass-view/{pass_id}', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassView']);
 
-		// New: precise mode+date lookup so Apply Leave / Departure Pass can
-		// auto-populate departure/arrival time from the manifest instead of
-		// leaving it freely editable.
-		Route::get('boarding/manifest-schedule', [App\Http\Controllers\API\BoardingPassController::class, 'manifestScheduleLookup']);
-		Route::get('boarding/manifest-details/{manifest_id}', [App\Http\Controllers\API\BoardingPassController::class, 'manifestDetails']);
-		Route::get('boarding/manifest-details-pdf/{manifest_id}', [App\Http\Controllers\API\BoardingPassController::class, 'manifestDetailsPDFWithEmployees']);
-		Route::post('boarding/boarding-pass-status-update', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassStatusUpdate']);
+			// Mobile-audit P2: alias for the employee-side "Track Request Pass" screen —
+			// boardingPassView() already handles both plain int and base64 ids.
+			Route::get('boarding/track-pass/{pass_id}', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassView']);
+			Route::post('boarding/boarding-pass-approve-action', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassApprovedAction']);
+			Route::get('boarding/boarding-pass-approve-list', [App\Http\Controllers\API\BoardingPassController::class, 'bordingPassApprovedList']);
+			Route::post('boarding/emp-leaving-arriving', [App\Http\Controllers\API\BoardingPassController::class, 'employeeLeavingOrArriving']);
+			Route::post('boarding/emergency-cancel-pass', [App\Http\Controllers\API\BoardingPassController::class, 'emergencyCancelBoardingPass']);
+			Route::post('boarding/transportation-date-emp', [App\Http\Controllers\API\BoardingPassController::class, 'transportationDateBasedEmp']);
+			// Alias: mobile Arrival/Departure Manifest screen calls this URL (with
+			// "-based-"), not the route name above — 404'd every manifest submit.
+			Route::post('boarding/transportation-date-based-emp', [App\Http\Controllers\API\BoardingPassController::class, 'transportationDateBasedEmp']);
+			Route::post('boarding/manifest-store', [App\Http\Controllers\API\BoardingPassController::class, 'manifestStore']);
+			Route::post('boarding/pass-time-update', [App\Http\Controllers\API\BoardingPassController::class, 'passTimeupdateHRAndSM']);
+			Route::post('boarding/boarding-pass-update', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassUpdate']);
+			Route::post('boarding/boarding-pass-cancel', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassCancel']);
+			Route::post('boarding/manifest-listing', [App\Http\Controllers\API\BoardingPassController::class, 'manifestListing']);
+
+			// New: precise mode+date lookup so Apply Leave / Departure Pass can
+			// auto-populate departure/arrival time from the manifest instead of
+			// leaving it freely editable.
+			Route::get('boarding/manifest-schedule', [App\Http\Controllers\API\BoardingPassController::class, 'manifestScheduleLookup']);
+			Route::get('boarding/manifest-details/{manifest_id}', [App\Http\Controllers\API\BoardingPassController::class, 'manifestDetails']);
+			Route::get('boarding/manifest-details-pdf/{manifest_id}', [App\Http\Controllers\API\BoardingPassController::class, 'manifestDetailsPDFWithEmployees']);
+			Route::post('boarding/boarding-pass-status-update', [App\Http\Controllers\API\BoardingPassController::class, 'boardingPassStatusUpdate']);
+		});
 
 		// Time & Attendance HR Dashboard (auth only; rank/department check done in controller)
-		Route::get('timeandattendance/time-attendance-hr-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHRDashboard']);
-		Route::post('timeandattendance/time-attendance-hr-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHRDashboard']);
+		Route::middleware('api.module:time-and-attendance')->group(function () {
+			Route::get('timeandattendance/time-attendance-hr-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHRDashboard']);
+			Route::post('timeandattendance/time-attendance-hr-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHRDashboard']);
+		});
 
 		// GM needs the same "Leave for HOD" dashboard visibility as HOD/EXCOM
 		// (GM getting a plain 403 "Insufficient rank" on their own Leave
@@ -158,11 +170,13 @@ use Illuminate\Support\Facades\Route;
 		// Employee Management/Boarding Pass — none of which were part of
 		// this report, so widening GM's access there wasn't asked for.
 		Route::middleware(['auth:api', 'check.rank:HOD,EXCOM,GM'])->group(function () {
-			Route::get('resort/leave-dashboard-hod', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboardHOD']);
-			Route::get('resort/island-pass-view-hod', [App\Http\Controllers\API\LeaveController::class, 'islandPassViewHOD']);
-			Route::get('resort/islandpass-requestview/{pass_id}', [App\Http\Controllers\API\LeaveController::class, 'islandPassRequestViewHODAndHR']);
-			Route::post('resort/hod-upcoming-employee-leave-list', [App\Http\Controllers\API\LeaveController::class, 'hodUpcomingEmployeeLeaveList']);
-			Route::get('resort/hod-who-is-on-leave', [App\Http\Controllers\API\LeaveController::class, 'hodWhoIsOnLeave']);
+			Route::middleware('api.module:leave')->group(function () {
+				Route::get('resort/leave-dashboard-hod', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboardHOD']);
+				Route::get('resort/island-pass-view-hod', [App\Http\Controllers\API\LeaveController::class, 'islandPassViewHOD']);
+				Route::get('resort/islandpass-requestview/{pass_id}', [App\Http\Controllers\API\LeaveController::class, 'islandPassRequestViewHODAndHR']);
+				Route::post('resort/hod-upcoming-employee-leave-list', [App\Http\Controllers\API\LeaveController::class, 'hodUpcomingEmployeeLeaveList']);
+				Route::get('resort/hod-who-is-on-leave', [App\Http\Controllers\API\LeaveController::class, 'hodWhoIsOnLeave']);
+			});
 
 			// GM also needs the To-Do List (same 403-for-GM gap as leave-dashboard-hod
 			// above) — kept in this GM-inclusive group rather than added to the whole
@@ -175,21 +189,25 @@ use Illuminate\Support\Facades\Route;
 		Route::middleware(['auth:api', 'check.rank:HOD,EXCOM'])->group(function () {
 
 			//Time and Attendance HOD
-			Route::get('timeandattendance/employee-attendance-summary', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummary']);
-			Route::get('timeandattendance/employee-attendance-summary-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummaryList']);
-			Route::get('timeandattendance/time-attendance-hod-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHODDashboard']);
-			Route::post('timeandattendance/time-attendance-hod-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHODDashboard']);
-			Route::post('timeandattendance/hod-time-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodTimeAttendance']);
-			Route::post('timeandattendance/hod-view-duty-roster', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodViewDutyRoster']);
-			Route::get('timeandattendance/under-emp-hod', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'underEmpHOD']);
-			Route::get('timeandattendance/duty-roster-employee-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'dutyRosterEmployeeList']);
-			Route::post('timeandattendance/pre-planned-ot', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'mobilePrePlannedOT']);
+			Route::middleware('api.module:time-and-attendance')->group(function () {
+				Route::get('timeandattendance/employee-attendance-summary', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummary']);
+				Route::get('timeandattendance/employee-attendance-summary-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummaryList']);
+				Route::get('timeandattendance/time-attendance-hod-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHODDashboard']);
+				Route::post('timeandattendance/time-attendance-hod-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceHODDashboard']);
+				Route::post('timeandattendance/hod-time-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodTimeAttendance']);
+				Route::post('timeandattendance/hod-view-duty-roster', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodViewDutyRoster']);
+				Route::get('timeandattendance/under-emp-hod', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'underEmpHOD']);
+				Route::get('timeandattendance/duty-roster-employee-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'dutyRosterEmployeeList']);
+				Route::post('timeandattendance/pre-planned-ot', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'mobilePrePlannedOT']);
+			});
 			//Accommodation HOD
-			Route::post('accommodation/hod-housekeeping-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hodHouseKeepingDashboard']);
-			Route::post('accommodation/available-staff-underhod', [App\Http\Controllers\API\AccommodationController::class, 'availableStaffUnderHOD']);
-			Route::post('accommodation/housekeeping-assign-hodtoemp', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAssingHODtoEmp']);
-			Route::post('accommodation/housekeeping-assign-deadline/{emp_id}', [App\Http\Controllers\API\AccommodationController::class, 'hodAssignDeadline']);
-			Route::get('accommodation/housekeeping-assigned-cleaning', [App\Http\Controllers\API\AccommodationController::class, 'hodAssignedCleaning']);
+			Route::middleware('api.module:accommodation')->group(function () {
+				Route::post('accommodation/hod-housekeeping-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hodHouseKeepingDashboard']);
+				Route::post('accommodation/available-staff-underhod', [App\Http\Controllers\API\AccommodationController::class, 'availableStaffUnderHOD']);
+				Route::post('accommodation/housekeeping-assign-hodtoemp', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAssingHODtoEmp']);
+				Route::post('accommodation/housekeeping-assign-deadline/{emp_id}', [App\Http\Controllers\API\AccommodationController::class, 'hodAssignDeadline']);
+				Route::get('accommodation/housekeeping-assigned-cleaning', [App\Http\Controllers\API\AccommodationController::class, 'hodAssignedCleaning']);
+			});
 
 			//Employee Management
 			Route::get('employee-management/hod-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hodEmployeeOverview']);
@@ -197,8 +215,10 @@ use Illuminate\Support\Facades\Route;
 
 
 			//Boarding Pass
-			Route::get('boarding/boarding-hod-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHODDashboard']);
-			Route::get('boarding/boarding-hod-list', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHODListByStatus']);
+			Route::middleware('api.module:leave')->group(function () {
+				Route::get('boarding/boarding-hod-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHODDashboard']);
+				Route::get('boarding/boarding-hod-list', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHODListByStatus']);
+			});
 
 		});
 
@@ -206,10 +226,12 @@ use Illuminate\Support\Facades\Route;
 		// wasn't in the HOD-only group above, so the app's GM login got
 		// "Forbidden: Insufficient rank" on every mark-attendance call).
 		Route::middleware(['auth:api', 'check.rank:HOD,EXCOM,GM'])->group(function () {
-			Route::get('timeandattendance/hod-mark-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendance']);
-			Route::post('timeandattendance/hod-mark-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendancePresent']);
-			Route::post('timeandattendance/hod-mark-attendance-present', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendancePresent']);
-			Route::get('timeandattendance/hod-casual-intern-month', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodCasualInternMonth']);
+			Route::middleware('api.module:time-and-attendance')->group(function () {
+				Route::get('timeandattendance/hod-mark-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendance']);
+				Route::post('timeandattendance/hod-mark-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendancePresent']);
+				Route::post('timeandattendance/hod-mark-attendance-present', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodMarkAttendancePresent']);
+				Route::get('timeandattendance/hod-casual-intern-month', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hodCasualInternMonth']);
+			});
 		});
 
 
@@ -220,42 +242,48 @@ use Illuminate\Support\Facades\Route;
 			Route::get('hr/due-soon', [App\Http\Controllers\API\DueSoonController::class, 'index']);
 
 			//Leave for HR
-			Route::get('resort/leave-dashboard-hr', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboardHR']);
-			Route::get('resort/who-is-on-leave', [App\Http\Controllers\API\LeaveController::class, 'whoIsOnLeave']);
-			Route::post('resort/upcoming-employee-leave-list', [App\Http\Controllers\API\LeaveController::class, 'hrUpcomingEmployeeLeaveList']);
-			Route::get('resort/island-pass-view-hr', [App\Http\Controllers\API\LeaveController::class, 'islandPassViewHR']);
+			Route::middleware('api.module:leave')->group(function () {
+				Route::get('resort/leave-dashboard-hr', [App\Http\Controllers\API\LeaveController::class, 'leaveDashboardHR']);
+				Route::get('resort/who-is-on-leave', [App\Http\Controllers\API\LeaveController::class, 'whoIsOnLeave']);
+				Route::post('resort/upcoming-employee-leave-list', [App\Http\Controllers\API\LeaveController::class, 'hrUpcomingEmployeeLeaveList']);
+				Route::get('resort/island-pass-view-hr', [App\Http\Controllers\API\LeaveController::class, 'islandPassViewHR']);
+			});
 
 			//Time and Attendance HR
-			Route::get('timeandattendance/employee-attendance-summary', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummary']);
-			Route::get('timeandattendance/employee-attendance-summary-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummaryList']);
-			Route::post('timeandattendance/hr-time-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hrTimeAttendance']);
-			Route::get('timeandattendance/day-people', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'dayPeople']);
+			Route::middleware('api.module:time-and-attendance')->group(function () {
+				Route::get('timeandattendance/employee-attendance-summary', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummary']);
+				Route::get('timeandattendance/employee-attendance-summary-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeAttendanceSummaryList']);
+				Route::post('timeandattendance/hr-time-attendance', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'hrTimeAttendance']);
+				Route::get('timeandattendance/day-people', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'dayPeople']);
+			});
 			//Accommodation HR
-			Route::get('accommodation/accommodation-hr-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'HR_Dashobard']);
-			Route::post('accommodation/get-building-wise-employee', [App\Http\Controllers\API\AccommodationController::class, 'getBuildingWiseEmployee']);
-			Route::get('accommodation/accommodation-employee-details/{id}', [App\Http\Controllers\API\AccommodationController::class, 'accommodationEmployeeDetails']);
-			Route::get('accommodation/hr-maintenance-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hrMaintenanceRequestDashboard']);
-			Route::get('accommodation/hr-bed-assign/{emp_id}', [App\Http\Controllers\API\AccommodationController::class, 'hrBedAssign']);
-			Route::post('accommodation/hr-room-info', [App\Http\Controllers\API\AccommodationController::class, 'hrRoomInfo']);
-			Route::post('accommodation/emp-list-with-available-bed', [App\Http\Controllers\API\AccommodationController::class, 'empListWithAvailableBed']);
-			Route::post('accommodation/housekeeping-add-schedules', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAddSchedules']);
-			Route::post('accommodation/hr-housekeeping-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hrHouseKeepingDashboard']);
-			Route::post('accommodation/housekeeping-assign-hrtohod', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAssingHRtoHOD']);
-			Route::post('accommodation/hr-maintenance-req-action', [App\Http\Controllers\API\AccommodationController::class, 'handleMaintananceAction']);
-			Route::post('accommodation/hr-maintenance-req-sendto-staff-emp', [App\Http\Controllers\API\AccommodationController::class, 'completeTaskHRSendToStaffAccEmp']);
+			Route::middleware('api.module:accommodation')->group(function () {
+				Route::get('accommodation/accommodation-hr-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'HR_Dashobard']);
+				Route::post('accommodation/get-building-wise-employee', [App\Http\Controllers\API\AccommodationController::class, 'getBuildingWiseEmployee']);
+				Route::get('accommodation/accommodation-employee-details/{id}', [App\Http\Controllers\API\AccommodationController::class, 'accommodationEmployeeDetails']);
+				Route::get('accommodation/hr-maintenance-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hrMaintenanceRequestDashboard']);
+				Route::get('accommodation/hr-bed-assign/{emp_id}', [App\Http\Controllers\API\AccommodationController::class, 'hrBedAssign']);
+				Route::post('accommodation/hr-room-info', [App\Http\Controllers\API\AccommodationController::class, 'hrRoomInfo']);
+				Route::post('accommodation/emp-list-with-available-bed', [App\Http\Controllers\API\AccommodationController::class, 'empListWithAvailableBed']);
+				Route::post('accommodation/housekeeping-add-schedules', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAddSchedules']);
+				Route::post('accommodation/hr-housekeeping-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'hrHouseKeepingDashboard']);
+				Route::post('accommodation/housekeeping-assign-hrtohod', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingAssingHRtoHOD']);
+				Route::post('accommodation/hr-maintenance-req-action', [App\Http\Controllers\API\AccommodationController::class, 'handleMaintananceAction']);
+				Route::post('accommodation/hr-maintenance-req-sendto-staff-emp', [App\Http\Controllers\API\AccommodationController::class, 'completeTaskHRSendToStaffAccEmp']);
 
-			// Housekeeping Requests (Trello Card 4) — predefined services
-			// catalog per Benefit Grid grade, distinct from the housekeeping-*
-			// cleaning-schedule routes above.
-			Route::get('accommodation/housekeeping-requests/services-by-grade/{emp_id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'servicesByGrade']);
-			Route::post('accommodation/housekeeping-requests/create', [App\Http\Controllers\API\HousekeepingRequestController::class, 'createRequest']);
-			Route::get('accommodation/housekeeping-requests/list', [App\Http\Controllers\API\HousekeepingRequestController::class, 'requestList']);
-			Route::get('accommodation/housekeeping-requests/view/{id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'requestView']);
-			Route::post('accommodation/housekeeping-requests/update-status', [App\Http\Controllers\API\HousekeepingRequestController::class, 'updateStatus']);
-			// HOD/XCOM assigns a Housekeeping employee to clean the request
-			// (Housekeeping – Employee Task Flow & Completion Tracking). Was
-			// a plain 404 in prod — never registered.
-			Route::post('accommodation/housekeeping-requests/{id}/assign', [App\Http\Controllers\API\HousekeepingRequestController::class, 'assign']);
+				// Housekeeping Requests (Trello Card 4) — predefined services
+				// catalog per Benefit Grid grade, distinct from the housekeeping-*
+				// cleaning-schedule routes above.
+				Route::get('accommodation/housekeeping-requests/services-by-grade/{emp_id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'servicesByGrade']);
+				Route::post('accommodation/housekeeping-requests/create', [App\Http\Controllers\API\HousekeepingRequestController::class, 'createRequest']);
+				Route::get('accommodation/housekeeping-requests/list', [App\Http\Controllers\API\HousekeepingRequestController::class, 'requestList']);
+				Route::get('accommodation/housekeeping-requests/view/{id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'requestView']);
+				Route::post('accommodation/housekeeping-requests/update-status', [App\Http\Controllers\API\HousekeepingRequestController::class, 'updateStatus']);
+				// HOD/XCOM assigns a Housekeeping employee to clean the request
+				// (Housekeeping – Employee Task Flow & Completion Tracking). Was
+				// a plain 404 in prod — never registered.
+				Route::post('accommodation/housekeeping-requests/{id}/assign', [App\Http\Controllers\API\HousekeepingRequestController::class, 'assign']);
+			});
 
 			//Employee Managament
 			Route::post('employee-management/hr-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hrEmployeeOverview']);
@@ -263,7 +291,9 @@ use Illuminate\Support\Facades\Route;
 			Route::get('employee-management/leave-request-list', [App\Http\Controllers\API\EmployeeManagementController::class, 'leaveRequestList']);
 
 			//Boarding Pass
-			Route::get('boarding/boarding-hr-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHRDashboard']);
+			Route::middleware('api.module:leave')->group(function () {
+				Route::get('boarding/boarding-hr-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingHRDashboard']);
+			});
 		});
 
 		// AC-03: bed assign/move is HR-only (product decision — no separate
@@ -271,8 +301,10 @@ use Illuminate\Support\Facades\Route;
 		// alike; split out of the shared HR/GM/HOD/EXCOM group above, which
 		// stays as-is for its other (view) endpoints.
 		Route::middleware(['auth:api', 'check.rank:HR'])->group(function () {
-			Route::post('accommodation/assign-accommodation-to-emp', [App\Http\Controllers\API\AccommodationController::class, 'assignAccommodationToEmp']);
-			Route::post('accommodation/move-accommodation-for-emp', [App\Http\Controllers\API\AccommodationController::class, 'moveAccommodationForEmp']);
+			Route::middleware('api.module:accommodation')->group(function () {
+				Route::post('accommodation/assign-accommodation-to-emp', [App\Http\Controllers\API\AccommodationController::class, 'assignAccommodationToEmp']);
+				Route::post('accommodation/move-accommodation-for-emp', [App\Http\Controllers\API\AccommodationController::class, 'moveAccommodationForEmp']);
+			});
 		});
 
 		// Was check.rank:MGR ("MGR Middleware for SecurityManager") — no
@@ -281,205 +313,221 @@ use Illuminate\Support\Facades\Route;
 		// already found and fixed for the SOS module's equivalent gate.
 		// Reuses that exact same middleware (position-title based, not
 		// rank) instead of duplicating the check.
-		Route::middleware(['auth:api', 'security.manager'])->group(function () {
-			Route::get('boarding/boarding-sm-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingSecurityManagerDashboard']);
-			Route::get('boarding/so-employee-list', [App\Http\Controllers\API\BoardingPassController::class, 'SOEmployeeList']);
-			Route::post('boarding/so-pass-assign', [App\Http\Controllers\API\BoardingPassController::class, 'SOPassAssign']);
-			Route::post('boarding/manifest-so-assign', [App\Http\Controllers\API\BoardingPassController::class, 'manifestSOAssign']);
+		Route::middleware('api.module:leave')->group(function () {
+			Route::middleware(['auth:api', 'security.manager'])->group(function () {
+				Route::get('boarding/boarding-sm-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'boardingSecurityManagerDashboard']);
+				Route::get('boarding/so-employee-list', [App\Http\Controllers\API\BoardingPassController::class, 'SOEmployeeList']);
+				Route::post('boarding/so-pass-assign', [App\Http\Controllers\API\BoardingPassController::class, 'SOPassAssign']);
+				Route::post('boarding/manifest-so-assign', [App\Http\Controllers\API\BoardingPassController::class, 'manifestSOAssign']);
 
-			// Mobile calls this endpoint as 'security-officer-employee-list' (assignSecurityOfficerScreen),
-			// which never existed as a route — a plain 404, not a rank/permission gap. Alias, same pattern
-			// as the security-officer-dashboard/-details aliases below.
-			Route::get('boarding/security-officer-employee-list', [App\Http\Controllers\API\BoardingPassController::class, 'SOEmployeeList']);
+				// Mobile calls this endpoint as 'security-officer-employee-list' (assignSecurityOfficerScreen),
+				// which never existed as a route — a plain 404, not a rank/permission gap. Alias, same pattern
+				// as the security-officer-dashboard/-details aliases below.
+				Route::get('boarding/security-officer-employee-list', [App\Http\Controllers\API\BoardingPassController::class, 'SOEmployeeList']);
+			});
+
+			Route::post('boarding/so-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'SODashboard']);
+
+			Route::middleware(['auth:api', 'check.rank:SO'])->group(function () {
+				Route::post('boarding/so-confirm-arrival-dept', [App\Http\Controllers\API\BoardingPassController::class, 'SOConfirmArrivalDept']);
+			});
+
+			// Mobile-audit P2: alias (GET, filter as query param) + new detail endpoint
+			Route::get('boarding/security-officer-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'SODashboard']);
+			Route::get('boarding/security-officer-details/{assign_id}', [App\Http\Controllers\API\BoardingPassController::class, 'SOAssignmentDetails']);
 		});
-
-		Route::post('boarding/so-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'SODashboard']);
-
-		Route::middleware(['auth:api', 'check.rank:SO'])->group(function () {
-			Route::post('boarding/so-confirm-arrival-dept', [App\Http\Controllers\API\BoardingPassController::class, 'SOConfirmArrivalDept']);
-		});
-
-		// Mobile-audit P2: alias (GET, filter as query param) + new detail endpoint
-		Route::get('boarding/security-officer-dashboard', [App\Http\Controllers\API\BoardingPassController::class, 'SODashboard']);
-		Route::get('boarding/security-officer-details/{assign_id}', [App\Http\Controllers\API\BoardingPassController::class, 'SOAssignmentDetails']);
 
 
 		//Time and attendance Employee
-		Route::get('timeandattendance/time-attendance-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceDashboard']);
-		Route::get('timeandattendance/resort-base-shift', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'resortBaseShift']);
-		Route::post('timeandattendance/employee-duty-roster', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeDutyRoster']);
-		Route::post('timeandattendance/manual-check-in', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'manualCheckIn']);
-		Route::post('timeandattendance/break-check-in-out', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'breakCheckInCheckOut']);
-		Route::post('timeandattendance/manual-check-out', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'manualCheckOut']);
-		// A-04: HOD/EXCOM (or HR) confirms/rejects a geofence-flagged attendance day.
-		Route::post('timeandattendance/review-geofence-flag', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'reviewGeofenceFlag']);
-		// Called by the app's background geofence monitoring on zone
-		// enter/exit (native OS geofencing, not a manual button tap).
-		Route::post('timeandattendance/geofence-event', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'geofenceEvent']);
-		// Home screen: given the employee's current location, return the
-		// duty roster's assigned geofence zone + whether they're inside it.
-		Route::post('timeandattendance/my-geofence-zone', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'myGeofenceZone']);
-		Route::get('timeandattendance/emp-checkinout-time/{date}', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeCheckinCheckoutTime']);
-		Route::get('timeandattendance/time-attendance-employee-leave', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceEmployeeLeave']);
-		Route::post('timeandattendance/approve-reject-ot', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'approveRejectOT']);
-		Route::get('timeandattendance/check-employee-all-times', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'checkEmployeeAllTimes']);
-		Route::post('timeandattendance/get-employees-day-month-data-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'getEmployeesDayAndMonthDataList']);
-		Route::post('timeandattendance/get-employee-month-data-preview', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'getEmployeeMonthDataPreviewList']);
+		Route::middleware('api.module:time-and-attendance')->group(function () {
+			Route::get('timeandattendance/time-attendance-dashboard', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceDashboard']);
+			Route::get('timeandattendance/resort-base-shift', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'resortBaseShift']);
+			Route::post('timeandattendance/employee-duty-roster', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeDutyRoster']);
+			Route::post('timeandattendance/manual-check-in', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'manualCheckIn']);
+			Route::post('timeandattendance/break-check-in-out', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'breakCheckInCheckOut']);
+			Route::post('timeandattendance/manual-check-out', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'manualCheckOut']);
+			// A-04: HOD/EXCOM (or HR) confirms/rejects a geofence-flagged attendance day.
+			Route::post('timeandattendance/review-geofence-flag', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'reviewGeofenceFlag']);
+			// Called by the app's background geofence monitoring on zone
+			// enter/exit (native OS geofencing, not a manual button tap).
+			Route::post('timeandattendance/geofence-event', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'geofenceEvent']);
+			// Home screen: given the employee's current location, return the
+			// duty roster's assigned geofence zone + whether they're inside it.
+			Route::post('timeandattendance/my-geofence-zone', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'myGeofenceZone']);
+			Route::get('timeandattendance/emp-checkinout-time/{date}', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'employeeCheckinCheckoutTime']);
+			Route::get('timeandattendance/time-attendance-employee-leave', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'timeAttendanceEmployeeLeave']);
+			Route::post('timeandattendance/approve-reject-ot', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'approveRejectOT']);
+			Route::get('timeandattendance/check-employee-all-times', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'checkEmployeeAllTimes']);
+			Route::post('timeandattendance/get-employees-day-month-data-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'getEmployeesDayAndMonthDataList']);
+			Route::post('timeandattendance/get-employee-month-data-preview', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'getEmployeeMonthDataPreviewList']);
+		});
 
 
 		//Accommodation
-		Route::get('accommodation/get-building', [App\Http\Controllers\API\AccommodationController::class, 'getBuilding']);
-		Route::post('accommodation/get-floor', [App\Http\Controllers\API\AccommodationController::class, 'getBuildingWiseFloor']);
-		Route::post('accommodation/get-rooms', [App\Http\Controllers\API\AccommodationController::class, 'getFloorWiseRooms']);
-		Route::get('accommodation/get-accommodation-type', [App\Http\Controllers\API\AccommodationController::class, 'getAccommodationType']);
-		Route::get('accommodation/maintenance-request-details/{id}', [App\Http\Controllers\API\AccommodationController::class, 'mainRequestDetails']);
-		Route::get('accommodation/housekeeping-schedule-view/{schedule_id}', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingScheView']);
-		Route::post('accommodation/housekeeping-emp',[App\Http\Controllers\API\AccommodationController::class, 'housekeepingEmployee']);
-		Route::get('accommodation/housekeeping-emp-accept/{room_id}',[App\Http\Controllers\API\AccommodationController::class, 'empAcceptHousekeeping']);
-		Route::post('accommodation/housekeeping-emp-add/{room_id}',[App\Http\Controllers\API\AccommodationController::class, 'empAddTaskHousekeeping']);
+		Route::middleware('api.module:accommodation')->group(function () {
+			Route::get('accommodation/get-building', [App\Http\Controllers\API\AccommodationController::class, 'getBuilding']);
+			Route::post('accommodation/get-floor', [App\Http\Controllers\API\AccommodationController::class, 'getBuildingWiseFloor']);
+			Route::post('accommodation/get-rooms', [App\Http\Controllers\API\AccommodationController::class, 'getFloorWiseRooms']);
+			Route::get('accommodation/get-accommodation-type', [App\Http\Controllers\API\AccommodationController::class, 'getAccommodationType']);
+			Route::get('accommodation/maintenance-request-details/{id}', [App\Http\Controllers\API\AccommodationController::class, 'mainRequestDetails']);
+			Route::get('accommodation/housekeeping-schedule-view/{schedule_id}', [App\Http\Controllers\API\AccommodationController::class, 'houseKeepingScheView']);
+			Route::post('accommodation/housekeeping-emp',[App\Http\Controllers\API\AccommodationController::class, 'housekeepingEmployee']);
+			Route::get('accommodation/housekeeping-emp-accept/{room_id}',[App\Http\Controllers\API\AccommodationController::class, 'empAcceptHousekeeping']);
+			Route::post('accommodation/housekeeping-emp-add/{room_id}',[App\Http\Controllers\API\AccommodationController::class, 'empAddTaskHousekeeping']);
 
-		// Housekeeping Employee Dashboard (Trello: Housekeeping – Employee
-		// Task Flow & Completion Tracking) — the catalog-driven
-		// housekeeping_requests table's employee-facing self-service flow,
-		// distinct from the housekeeping-emp-* routes above (legacy
-		// housekeeping_schedules system).
-		Route::get('accommodation/housekeeping-requests/my-assigned', [App\Http\Controllers\API\HousekeepingRequestController::class, 'myAssignedList']);
-		Route::get('accommodation/housekeeping-requests/my-assigned/{id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'myAssignedView']);
-		Route::post('accommodation/housekeeping-requests/{id}/accept', [App\Http\Controllers\API\HousekeepingRequestController::class, 'accept']);
-		Route::post('accommodation/housekeeping-requests/{id}/start', [App\Http\Controllers\API\HousekeepingRequestController::class, 'start']);
-		Route::post('accommodation/housekeeping-requests/{id}/complete', [App\Http\Controllers\API\HousekeepingRequestController::class, 'complete']);
+			// Housekeeping Employee Dashboard (Trello: Housekeeping – Employee
+			// Task Flow & Completion Tracking) — the catalog-driven
+			// housekeeping_requests table's employee-facing self-service flow,
+			// distinct from the housekeeping-emp-* routes above (legacy
+			// housekeeping_schedules system).
+			Route::get('accommodation/housekeeping-requests/my-assigned', [App\Http\Controllers\API\HousekeepingRequestController::class, 'myAssignedList']);
+			Route::get('accommodation/housekeeping-requests/my-assigned/{id}', [App\Http\Controllers\API\HousekeepingRequestController::class, 'myAssignedView']);
+			Route::post('accommodation/housekeeping-requests/{id}/accept', [App\Http\Controllers\API\HousekeepingRequestController::class, 'accept']);
+			Route::post('accommodation/housekeeping-requests/{id}/start', [App\Http\Controllers\API\HousekeepingRequestController::class, 'start']);
+			Route::post('accommodation/housekeeping-requests/{id}/complete', [App\Http\Controllers\API\HousekeepingRequestController::class, 'complete']);
 
-		//Employee List in Accommodation
-		Route::get('accommodation/employee-list', [App\Http\Controllers\API\AccommodationController::class, 'employeeList']);
+			//Employee List in Accommodation
+			Route::get('accommodation/employee-list', [App\Http\Controllers\API\AccommodationController::class, 'employeeList']);
 
-		//Staff accommodation
-		Route::get('accommodation/staff-accommodation-dashboard', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffAccommodationDashboard']);
-		Route::get('accommodation/inventory-items', [App\Http\Controllers\API\StaffAccommodationController::class, 'inventoryItems']);
-		Route::post('accommodation/create-maintenance-requests', [App\Http\Controllers\API\StaffAccommodationController::class, 'createMaintenanceRequests']);
-		Route::get('accommodation/staff-accommodation-details/{accommodation_id}', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffAccommodationDetails']);
-		Route::get('accommodation/staff-maintenance-req-list', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffMaintenanceReqList']);
-		Route::get('accommodation/view-maintenance-request/{maintanaceId}', [App\Http\Controllers\API\StaffAccommodationController::class, 'viewMaintenanceRequest']);
-		Route::post('accommodation/staff-accommodation-complete-task-status', [App\Http\Controllers\API\StaffAccommodationController::class, 'completeTaskStatus']);
-		Route::post('accommodation/edit-maintenance-requests', [App\Http\Controllers\API\StaffAccommodationController::class, 'editMaintenanceRequests']);
+			//Staff accommodation
+			Route::get('accommodation/staff-accommodation-dashboard', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffAccommodationDashboard']);
+			Route::get('accommodation/inventory-items', [App\Http\Controllers\API\StaffAccommodationController::class, 'inventoryItems']);
+			Route::post('accommodation/create-maintenance-requests', [App\Http\Controllers\API\StaffAccommodationController::class, 'createMaintenanceRequests']);
+			Route::get('accommodation/staff-accommodation-details/{accommodation_id}', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffAccommodationDetails']);
+			Route::get('accommodation/staff-maintenance-req-list', [App\Http\Controllers\API\StaffAccommodationController::class, 'staffMaintenanceReqList']);
+			Route::get('accommodation/view-maintenance-request/{maintanaceId}', [App\Http\Controllers\API\StaffAccommodationController::class, 'viewMaintenanceRequest']);
+			Route::post('accommodation/staff-accommodation-complete-task-status', [App\Http\Controllers\API\StaffAccommodationController::class, 'completeTaskStatus']);
+			Route::post('accommodation/edit-maintenance-requests', [App\Http\Controllers\API\StaffAccommodationController::class, 'editMaintenanceRequests']);
 
-		//Engineering Department HOD
-		Route::middleware(['auth:api', 'check.rank:EDHOD'])->group(function () {
-			Route::get('accommodation/engi-department-hod-main-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqDashboard']);
-			Route::get('accommodation/engi-department-hod-main-req-list', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqList']);
-			Route::get('accommodation/engi-department-hod-under-emp', [App\Http\Controllers\API\AccommodationController::class, 'getEmployeesUnderEngHOD']);
-			Route::post('accommodation/engi-department-hod-assign-emp', [App\Http\Controllers\API\AccommodationController::class, 'engHODAssignEmployees']);
-			Route::get('accommodation/engi-department-hod-assign-req-list', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqAssignList']);
-			Route::post('accommodation/engi-department-hod-complete-sendto-hr', [App\Http\Controllers\API\AccommodationController::class, 'engHODCompleteSendToHR']);
+			//Engineering Department HOD
+			Route::middleware(['auth:api', 'check.rank:EDHOD'])->group(function () {
+				Route::get('accommodation/engi-department-hod-main-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqDashboard']);
+				Route::get('accommodation/engi-department-hod-main-req-list', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqList']);
+				Route::get('accommodation/engi-department-hod-under-emp', [App\Http\Controllers\API\AccommodationController::class, 'getEmployeesUnderEngHOD']);
+				Route::post('accommodation/engi-department-hod-assign-emp', [App\Http\Controllers\API\AccommodationController::class, 'engHODAssignEmployees']);
+				Route::get('accommodation/engi-department-hod-assign-req-list', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentHODMaintenanceReqAssignList']);
+				Route::post('accommodation/engi-department-hod-complete-sendto-hr', [App\Http\Controllers\API\AccommodationController::class, 'engHODCompleteSendToHR']);
+			});
+
+			//Engineering Department Staff
+			Route::get('accommodation/engi-department-staff-main-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqDashboard']);
+			Route::post('accommodation/engi-department-staff-accept-req', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqAccept']);
+			Route::post('accommodation/engi-department-staff-complete-req', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqComplete']);
 		});
 
-		//Engineering Department Staff
-		Route::get('accommodation/engi-department-staff-main-req-dashboard', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqDashboard']);
-		Route::post('accommodation/engi-department-staff-accept-req', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqAccept']);
-		Route::post('accommodation/engi-department-staff-complete-req', [App\Http\Controllers\API\AccommodationController::class, 'engDepartmentStaffMaintenanceReqComplete']);
-
 		//Survey
-		Route::get('survey/survey-emp-dashboard', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyDashboard']);
-		Route::get('survey/survey-emp-quetions/{survey_id}', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyQuestions']);
-		Route::post('survey/survey-emp-quetions-store', [App\Http\Controllers\API\SurveyController::class, 'employeeQuestionsAnsStore']);
-		Route::get('survey/survey-emp-responses/{survey_id}', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyResponses']);
+		Route::middleware('api.module:survey')->group(function () {
+			Route::get('survey/survey-emp-dashboard', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyDashboard']);
+			Route::get('survey/survey-emp-quetions/{survey_id}', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyQuestions']);
+			Route::post('survey/survey-emp-quetions-store', [App\Http\Controllers\API\SurveyController::class, 'employeeQuestionsAnsStore']);
+			Route::get('survey/survey-emp-responses/{survey_id}', [App\Http\Controllers\API\SurveyController::class, 'employeeSurveyResponses']);
+		});
 
 		//Chat
 		Route::get('chat/check-connection/{user_id}', [App\Http\Controllers\API\EmployeeChatController::class, 'checkConnection']);
 		Route::post('chat/send-emp-message', [App\Http\Controllers\API\EmployeeChatController::class, 'sendMessage']);
 
 		//Payroll
-		Route::get('payroll/payroll-dashboard', [App\Http\Controllers\API\PayrollController::class, 'payrollDashboard']);
-		Route::get('payroll/payslip-years', [App\Http\Controllers\API\PayrollController::class, 'payslipYears']);
-		Route::post('payroll/payslip-list', [App\Http\Controllers\API\PayrollController::class, 'paySlipList']);
-		Route::post('payroll/payslip-details', [App\Http\Controllers\API\PayrollController::class, 'paySlipDetails']);
-		Route::post('payroll/payslip-pdf-download', [App\Http\Controllers\API\PayrollController::class, 'downloadPayslip']);
-		Route::post('payroll/payslip-share-email', [App\Http\Controllers\API\PayrollController::class, 'shareEmailPayslip']);
+		Route::middleware('api.module:payroll')->group(function () {
+			Route::get('payroll/payroll-dashboard', [App\Http\Controllers\API\PayrollController::class, 'payrollDashboard']);
+			Route::get('payroll/payslip-years', [App\Http\Controllers\API\PayrollController::class, 'payslipYears']);
+			Route::post('payroll/payslip-list', [App\Http\Controllers\API\PayrollController::class, 'paySlipList']);
+			Route::post('payroll/payslip-details', [App\Http\Controllers\API\PayrollController::class, 'paySlipDetails']);
+			Route::post('payroll/payslip-pdf-download', [App\Http\Controllers\API\PayrollController::class, 'downloadPayslip']);
+			Route::post('payroll/payslip-share-email', [App\Http\Controllers\API\PayrollController::class, 'shareEmailPayslip']);
+		});
 
-		Route::middleware(['auth:api', 'check.rank:EXCOM'])->group(function () {
+		Route::middleware('api.module:learning')->group(function () {
+			Route::middleware(['auth:api', 'check.rank:EXCOM'])->group(function () {
 
-			//Learning(L&D)
-			Route::post('learning/manager-training-calendar', [App\Http\Controllers\API\LearningController::class, 'managerTrainingCalendar']);
-			Route::get('learning/training-list', [App\Http\Controllers\API\LearningController::class, 'trainingList']);
-			Route::get('learning/training-based-participant/{schedule_id}', [App\Http\Controllers\API\LearningController::class, 'trainingBasedParticipant']);
-			Route::post('learning/participant-feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'participantFeedbackFromList']);
-			Route::get('learning/feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'feedbackFormResView']);
-			Route::post('learning/participant-evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'participantEvaluationFromList']);
-			Route::get('learning/evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'evaluationFormResView']);
+				//Learning(L&D)
+				Route::post('learning/manager-training-calendar', [App\Http\Controllers\API\LearningController::class, 'managerTrainingCalendar']);
+				Route::get('learning/training-list', [App\Http\Controllers\API\LearningController::class, 'trainingList']);
+				Route::get('learning/training-based-participant/{schedule_id}', [App\Http\Controllers\API\LearningController::class, 'trainingBasedParticipant']);
+				Route::post('learning/participant-feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'participantFeedbackFromList']);
+				Route::get('learning/feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'feedbackFormResView']);
+				Route::post('learning/participant-evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'participantEvaluationFromList']);
+				Route::get('learning/evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'evaluationFormResView']);
 
+			});
 		});
 
 		//Learning(L&D)
-		// LR-06: moved out of the check.rank:EXCOM group above — attendance
-		// marking is HR / L&D Manager / assigned L&D staff / the session's own
-		// trainer only, per canMarkLearningAttendance(); a bare EXCOM/HOD rank
-		// alone no longer qualifies. The finer-grained check now lives in the
-		// controller (LearningController::markAttendance).
-		Route::post('learning/mark-attendance', [App\Http\Controllers\API\LearningController::class, 'markAttendance']);
-		Route::get('learning/training-details/{schedule_id}', [App\Http\Controllers\API\LearningController::class, 'trainingDetails']);
-		Route::post('learning/employee-training-calendar', [App\Http\Controllers\API\LearningController::class, 'employeeTrainingCalendar']);
-		Route::get('learning/employee-learning-dashboard', [App\Http\Controllers\API\LearningController::class, 'employeeLearningDashbaord']);
-		// Mobile 5 Dec: my direct reports and their trainings (empty team = not a manager).
-		Route::get('learning/team-overview', [App\Http\Controllers\API\LearningTeamController::class, 'teamOverview']);
+		Route::middleware('api.module:learning')->group(function () {
+			// LR-06: moved out of the check.rank:EXCOM group above — attendance
+			// marking is HR / L&D Manager / assigned L&D staff / the session's own
+			// trainer only, per canMarkLearningAttendance(); a bare EXCOM/HOD rank
+			// alone no longer qualifies. The finer-grained check now lives in the
+			// controller (LearningController::markAttendance).
+			Route::post('learning/mark-attendance', [App\Http\Controllers\API\LearningController::class, 'markAttendance']);
+			Route::get('learning/training-details/{schedule_id}', [App\Http\Controllers\API\LearningController::class, 'trainingDetails']);
+			Route::post('learning/employee-training-calendar', [App\Http\Controllers\API\LearningController::class, 'employeeTrainingCalendar']);
+			Route::get('learning/employee-learning-dashboard', [App\Http\Controllers\API\LearningController::class, 'employeeLearningDashbaord']);
+			// Mobile 5 Dec: my direct reports and their trainings (empty team = not a manager).
+			Route::get('learning/team-overview', [App\Http\Controllers\API\LearningTeamController::class, 'teamOverview']);
 
-		// Mobile-audit P2: empLT (legacy) alias — training-calendar and
-		// training-details already match the spec's expected route names exactly.
-		Route::get('learning/emp-lt-dashboard', [App\Http\Controllers\API\LearningController::class, 'employeeLearningDashbaord']);
-		Route::get('learning/feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'feedbackformListing']);
-		Route::post('learning/feedback-data-store', [App\Http\Controllers\API\LearningController::class, 'feedbackStore']);
-		Route::get('learning/evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'evaluationformListing']);
-		Route::post('learning/evaluation-data-store', [App\Http\Controllers\API\LearningController::class, 'evaluationStore']);
+			// Mobile-audit P2: empLT (legacy) alias — training-calendar and
+			// training-details already match the spec's expected route names exactly.
+			Route::get('learning/emp-lt-dashboard', [App\Http\Controllers\API\LearningController::class, 'employeeLearningDashbaord']);
+			Route::get('learning/feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'feedbackformListing']);
+			Route::post('learning/feedback-data-store', [App\Http\Controllers\API\LearningController::class, 'feedbackStore']);
+			Route::get('learning/evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'evaluationformListing']);
+			Route::post('learning/evaluation-data-store', [App\Http\Controllers\API\LearningController::class, 'evaluationStore']);
 
-		// Employee "View Feedback/Evaluation Form" (own submitted response only)
-		// — the EXCOM/ld-manager res-view routes above 403 any employee without
-		// that rank, which is what an employee viewing their own Training
-		// Details form hits. These are owner-scoped inside the controller.
-		Route::get('learning/employee-feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'employeeFeedbackFormResView']);
-		Route::get('learning/employee-evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'employeeEvaluationFormResView']);
+			// Employee "View Feedback/Evaluation Form" (own submitted response only)
+			// — the EXCOM/ld-manager res-view routes above 403 any employee without
+			// that rank, which is what an employee viewing their own Training
+			// Details form hits. These are owner-scoped inside the controller.
+			Route::get('learning/employee-feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'employeeFeedbackFormResView']);
+			Route::get('learning/employee-evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'employeeEvaluationFormResView']);
 
-		//L&D Manager module + HR onboarding dashboard (position/department gated, not rank)
-		Route::middleware(['ld.manager'])->group(function () {
-			Route::get('ld-manager/dashboard', [App\Http\Controllers\API\LearningController::class, 'ldManagerDashboard']);
-			Route::get('ld-manager/training-calendar', [App\Http\Controllers\API\LearningController::class, 'ldManagerTrainingCalendar']);
-			Route::get('ld-manager/mark-attendance/trainings', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceTrainings']);
-			Route::get('ld-manager/mark-attendance/participants/{training_schedule_id}', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceParticipants']);
-			Route::post('ld-manager/mark-attendance', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceStore']);
-			Route::get('learning/manager-request-list', [App\Http\Controllers\API\LearningController::class, 'managerRequestList']);
+			//L&D Manager module + HR onboarding dashboard (position/department gated, not rank)
+			Route::middleware(['ld.manager'])->group(function () {
+				Route::get('ld-manager/dashboard', [App\Http\Controllers\API\LearningController::class, 'ldManagerDashboard']);
+				Route::get('ld-manager/training-calendar', [App\Http\Controllers\API\LearningController::class, 'ldManagerTrainingCalendar']);
+				Route::get('ld-manager/mark-attendance/trainings', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceTrainings']);
+				Route::get('ld-manager/mark-attendance/participants/{training_schedule_id}', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceParticipants']);
+				Route::post('ld-manager/mark-attendance', [App\Http\Controllers\API\LearningController::class, 'ldManagerMarkAttendanceStore']);
+				Route::get('learning/manager-request-list', [App\Http\Controllers\API\LearningController::class, 'managerRequestList']);
 
-			// participant-feedback-from-list / feedback-from-res-view already exist
-			// above under check.rank:EXCOM only — an L&D Manager who isn't also
-			// EXCOM rank got a 403 "Insufficient rank" from the L&D Manager
-			// Feedback Form screen, which has no EXCOM requirement of its own.
-			// Same controller methods, reachable via the ld.manager gate too.
-			Route::post('ld-manager/participant-feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'participantFeedbackFromList']);
-			Route::get('ld-manager/feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'feedbackFormResView']);
-			Route::post('ld-manager/participant-evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'participantEvaluationFromList']);
-			Route::get('ld-manager/evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'evaluationFormResView']);
+				// participant-feedback-from-list / feedback-from-res-view already exist
+				// above under check.rank:EXCOM only — an L&D Manager who isn't also
+				// EXCOM rank got a 403 "Insufficient rank" from the L&D Manager
+				// Feedback Form screen, which has no EXCOM requirement of its own.
+				// Same controller methods, reachable via the ld.manager gate too.
+				Route::post('ld-manager/participant-feedback-from-list', [App\Http\Controllers\API\LearningController::class, 'participantFeedbackFromList']);
+				Route::get('ld-manager/feedback-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'feedbackFormResView']);
+				Route::post('ld-manager/participant-evaluation-from-list', [App\Http\Controllers\API\LearningController::class, 'participantEvaluationFromList']);
+				Route::get('ld-manager/evaluation-from-res-view/{form_res_id}', [App\Http\Controllers\API\LearningController::class, 'evaluationFormResView']);
 
-			// Same gap as the 4 routes above: learning/manager-training-calendar
-			// (POST, start_date/end_date body — the "Core Training Calendar"
-			// screen) sits above under check.rank:EXCOM only. An L&D Manager
-			// who isn't also EXCOM rank 403'd — ldManagerTrainingCalendar() is
-			// a different implementation (day/week/month view, not a date
-			// range) and not a compatible replacement for what the app
-			// already calls, so this reaches the SAME method the app expects
-			// instead of redirecting it to a different contract.
-			Route::post('ld-manager/manager-training-calendar', [App\Http\Controllers\API\LearningController::class, 'managerTrainingCalendar']);
+				// Same gap as the 4 routes above: learning/manager-training-calendar
+				// (POST, start_date/end_date body — the "Core Training Calendar"
+				// screen) sits above under check.rank:EXCOM only. An L&D Manager
+				// who isn't also EXCOM rank 403'd — ldManagerTrainingCalendar() is
+				// a different implementation (day/week/month view, not a date
+				// range) and not a compatible replacement for what the app
+				// already calls, so this reaches the SAME method the app expects
+				// instead of redirecting it to a different contract.
+				Route::post('ld-manager/manager-training-calendar', [App\Http\Controllers\API\LearningController::class, 'managerTrainingCalendar']);
+			});
 		});
 
 		// HR onboarding dashboard — self-gated on HR department inside the controller.
 		Route::get('on-boarding/hr-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'hrDashboard']);
 
 		//Incident
-		Route::post('incident/add-incident', [App\Http\Controllers\API\IncidentController::class, 'AddIncident']);
-		Route::get('incident/get-categories', [App\Http\Controllers\API\IncidentController::class, 'getCategories']);
-		Route::post('incident/get-subcategories', [App\Http\Controllers\API\IncidentController::class, 'getSubCategories']);
-		Route::get('incident/dashboard', [App\Http\Controllers\API\IncidentController::class, 'incidentDashboard']);
-		Route::get('incident/incident-detail/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'incidentDetails']);
-		Route::post('incident/incident-calender', [App\Http\Controllers\API\IncidentController::class, 'incidentCalender']);
-		Route::get('incident/statement-request/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'getStatementRequest']);
-		Route::post('incident/incident-statement', [App\Http\Controllers\API\IncidentController::class, 'provideStatement']);
-			Route::get('incident/my-statements', [App\Http\Controllers\API\IncidentController::class, 'myStatements']);
-		Route::get('incident/insights/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'getPreventiveInsights']);
+		Route::middleware('api.module:incident')->group(function () {
+			Route::post('incident/add-incident', [App\Http\Controllers\API\IncidentController::class, 'AddIncident']);
+			Route::get('incident/get-categories', [App\Http\Controllers\API\IncidentController::class, 'getCategories']);
+			Route::post('incident/get-subcategories', [App\Http\Controllers\API\IncidentController::class, 'getSubCategories']);
+			Route::get('incident/dashboard', [App\Http\Controllers\API\IncidentController::class, 'incidentDashboard']);
+			Route::get('incident/incident-detail/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'incidentDetails']);
+			Route::post('incident/incident-calender', [App\Http\Controllers\API\IncidentController::class, 'incidentCalender']);
+			Route::get('incident/statement-request/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'getStatementRequest']);
+			Route::post('incident/incident-statement', [App\Http\Controllers\API\IncidentController::class, 'provideStatement']);
+				Route::get('incident/my-statements', [App\Http\Controllers\API\IncidentController::class, 'myStatements']);
+			Route::get('incident/insights/{incident_id}', [App\Http\Controllers\API\IncidentController::class, 'getPreventiveInsights']);
+		});
 
 		//calendar
 		Route::get('calendar/get-holidays', [App\Http\Controllers\API\CalendarController::class, 'holidays']);
@@ -500,39 +548,43 @@ use Illuminate\Support\Facades\Route;
 		Route::get('shop/product-details/{product_id}', [App\Http\Controllers\API\ShopController::class, 'productDetails']);
 
 		//Monthly-Check-In
-		Route::get('monthlycheckin/manager-dashboard', [App\Http\Controllers\API\MonthlyCheckInController::class, 'managerDashboard']);
-		Route::get('monthlycheckin/learning-program', [App\Http\Controllers\API\MonthlyCheckInController::class, 'learningProgram']);
-		Route::get('monthlycheckin/learning-manager', [App\Http\Controllers\API\MonthlyCheckInController::class, 'learingManager']);
-		Route::post('monthlycheckin/monthly-checkin-store', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInStore']);
-		Route::post('monthlycheckin/monthly-checkin-reschedule', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInRescheduleMeeting']);
-		Route::get('monthlycheckin/employee-monthly-dashboard', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeMonthlyCheckinDashboard']);
-		Route::get('monthlycheckin/monthly-checkin-meeting-details/{meeting_id}', [App\Http\Controllers\API\MonthlyCheckInController::class, 'MonthlyCheckinMeetingDetails']);
-		Route::post('monthlycheckin/employee-confirm-meeting', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeConfirmMeeting']);
-		Route::post('monthlycheckin/employee-approve-request', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeApproveRequest']);
-		Route::post('monthlycheckin/employee-reject-request', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeRejectRequest']);
-		Route::post('monthlycheckin/post-meeting-employee-comment', [App\Http\Controllers\API\MonthlyCheckInController::class, 'postMeetingEmployeeComment']);
-		Route::post('monthlycheckin/employee-review-response', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeReviewResponse']);
-		Route::get('monthlycheckin/monthly-checkin-history', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInHistory']);
+		Route::middleware('api.module:performance')->group(function () {
+			Route::get('monthlycheckin/manager-dashboard', [App\Http\Controllers\API\MonthlyCheckInController::class, 'managerDashboard']);
+			Route::get('monthlycheckin/learning-program', [App\Http\Controllers\API\MonthlyCheckInController::class, 'learningProgram']);
+			Route::get('monthlycheckin/learning-manager', [App\Http\Controllers\API\MonthlyCheckInController::class, 'learingManager']);
+			Route::post('monthlycheckin/monthly-checkin-store', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInStore']);
+			Route::post('monthlycheckin/monthly-checkin-reschedule', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInRescheduleMeeting']);
+			Route::get('monthlycheckin/employee-monthly-dashboard', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeMonthlyCheckinDashboard']);
+			Route::get('monthlycheckin/monthly-checkin-meeting-details/{meeting_id}', [App\Http\Controllers\API\MonthlyCheckInController::class, 'MonthlyCheckinMeetingDetails']);
+			Route::post('monthlycheckin/employee-confirm-meeting', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeConfirmMeeting']);
+			Route::post('monthlycheckin/employee-approve-request', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeApproveRequest']);
+			Route::post('monthlycheckin/employee-reject-request', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeRejectRequest']);
+			Route::post('monthlycheckin/post-meeting-employee-comment', [App\Http\Controllers\API\MonthlyCheckInController::class, 'postMeetingEmployeeComment']);
+			Route::post('monthlycheckin/employee-review-response', [App\Http\Controllers\API\MonthlyCheckInController::class, 'employeeReviewResponse']);
+			Route::get('monthlycheckin/monthly-checkin-history', [App\Http\Controllers\API\MonthlyCheckInController::class, 'monthlyCheckInHistory']);
+		});
 
 		//Grievance
-		Route::post('grievance/get-employee-details', [App\Http\Controllers\API\GrievanceController::class, 'GetEmployeeDetails']);
-		Route::get('grievance/get-grievance-cat', [App\Http\Controllers\API\GrievanceController::class, 'GetGrievanceCat']);
-		Route::post('grievance/get-grievance-sub-cat', [App\Http\Controllers\API\GrievanceController::class, 'GetGrievanceSubCat']);
-		Route::post('grievance/grievance-store', [App\Http\Controllers\API\GrievanceController::class, 'GrievanceStore']);
-		Route::post('grievance/informal-resolution', [App\Http\Controllers\API\GrievanceController::class, 'InformalResolution']);
-		Route::get('grievance/my-grievances', [App\Http\Controllers\API\GrievanceController::class, 'myGrievances']);
-		Route::post('grievance/identity-disclosure-respond', [App\Http\Controllers\API\GrievanceController::class, 'respondIdentityDisclosure']);
-		Route::get('grievance/witness-statement-request/{grievance_id}', [App\Http\Controllers\API\GrievanceController::class, 'witnessStatementRequest']);
-		Route::post('grievance/witness-statement', [App\Http\Controllers\API\GrievanceController::class, 'submitWitnessStatement']);
-		Route::get('grievance/{id}', [App\Http\Controllers\API\GrievanceController::class, 'grievanceDetail']);
+		Route::middleware('api.module:grievance-and-disciplinary')->group(function () {
+			Route::post('grievance/get-employee-details', [App\Http\Controllers\API\GrievanceController::class, 'GetEmployeeDetails']);
+			Route::get('grievance/get-grievance-cat', [App\Http\Controllers\API\GrievanceController::class, 'GetGrievanceCat']);
+			Route::post('grievance/get-grievance-sub-cat', [App\Http\Controllers\API\GrievanceController::class, 'GetGrievanceSubCat']);
+			Route::post('grievance/grievance-store', [App\Http\Controllers\API\GrievanceController::class, 'GrievanceStore']);
+			Route::post('grievance/informal-resolution', [App\Http\Controllers\API\GrievanceController::class, 'InformalResolution']);
+			Route::get('grievance/my-grievances', [App\Http\Controllers\API\GrievanceController::class, 'myGrievances']);
+			Route::post('grievance/identity-disclosure-respond', [App\Http\Controllers\API\GrievanceController::class, 'respondIdentityDisclosure']);
+			Route::get('grievance/witness-statement-request/{grievance_id}', [App\Http\Controllers\API\GrievanceController::class, 'witnessStatementRequest']);
+			Route::post('grievance/witness-statement', [App\Http\Controllers\API\GrievanceController::class, 'submitWitnessStatement']);
+			Route::get('grievance/{id}', [App\Http\Controllers\API\GrievanceController::class, 'grievanceDetail']);
 
 
-		//Disciplinary
-		Route::get('disciplinary/disciplinary-dashboard', [App\Http\Controllers\API\DisciplinaryController::class, 'disciplinaryDashboard']);
-		Route::get('disciplinary/disciplinary-details/{disciplinary_id}', [App\Http\Controllers\API\DisciplinaryController::class, 'disciplinaryDetails']);
-		Route::post('disciplinary/acknowledgment-submit', [App\Http\Controllers\API\DisciplinaryController::class, 'AcknowledgmentSubmit']);
-		Route::post('disciplinary/appeal-submit', [App\Http\Controllers\API\DisciplinaryController::class, 'AppealSubmit']);
-		Route::get('disciplinary/appeal-list', [App\Http\Controllers\API\DisciplinaryController::class, 'AppealList']);
+			//Disciplinary
+			Route::get('disciplinary/disciplinary-dashboard', [App\Http\Controllers\API\DisciplinaryController::class, 'disciplinaryDashboard']);
+			Route::get('disciplinary/disciplinary-details/{disciplinary_id}', [App\Http\Controllers\API\DisciplinaryController::class, 'disciplinaryDetails']);
+			Route::post('disciplinary/acknowledgment-submit', [App\Http\Controllers\API\DisciplinaryController::class, 'AcknowledgmentSubmit']);
+			Route::post('disciplinary/appeal-submit', [App\Http\Controllers\API\DisciplinaryController::class, 'AppealSubmit']);
+			Route::get('disciplinary/appeal-list', [App\Http\Controllers\API\DisciplinaryController::class, 'AppealList']);
+		});
 
 		//Clinic
 		Route::middleware(['auth:api', 'check.rank:CLINIC_STAFF'])->group(function () {
@@ -584,48 +636,50 @@ use Illuminate\Support\Facades\Route;
 		Route::get('request/guarantor-employee-list', [App\Http\Controllers\API\RequestController::class, 'GuarantorEmployeeList']);
 
 		//SOS — general employee-facing (any authenticated employee)
-		Route::get('sos/emergency-types', [App\Http\Controllers\API\SOSController::class, 'getEmergencyTypes']);
-		Route::get('sos/emergency-contacts', [App\Http\Controllers\API\SOSController::class, 'getEmergencyContacts']);
-		Route::post('sos/sos-store', [App\Http\Controllers\API\SOSController::class, 'SOSStore']);
-		Route::get('sos/sos-team-listing', [App\Http\Controllers\API\SOSController::class, 'SOSTeamListing']);
-		Route::post('sos/sos-safe-status', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
-		Route::get('sos/employee-team-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
-		Route::get('sos/sos-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSDetails']);
-		Route::post('sos/sos-acknowledge', [App\Http\Controllers\API\SOSController::class, 'SOSAcknowledge']);
-		Route::get('sos/sos-history-listing', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
-		Route::get('sos/sos-history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
-		Route::get('sos/get-any-sos-emergency', [App\Http\Controllers\API\SOSController::class, 'getAnySOSEmergency']);
-		Route::get('sos/employee-open-sos', [App\Http\Controllers\API\SOSController::class, 'employeeOpenSOS']);
-		Route::get('sos/get-team-acknowledged/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'getTeamAcknowledged']);
-		Route::post('sos/location-update', [App\Http\Controllers\API\SOSController::class, 'SOSLocationUpdate']);
-		Route::get('sos/fire-team-members', [App\Http\Controllers\API\SOSController::class, 'fireTeamMembers']);
-		Route::get('sos/chat-logs/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'sosChatLogs']);
-		Route::post('sos/send-chat-message', [App\Http\Controllers\API\SOSController::class, 'sosSendChatMessage']);
-		Route::get('sos/mass-instructions/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'sosMassInstructions']);
+		Route::middleware('api.module:sos')->group(function () {
+			Route::get('sos/emergency-types', [App\Http\Controllers\API\SOSController::class, 'getEmergencyTypes']);
+			Route::get('sos/emergency-contacts', [App\Http\Controllers\API\SOSController::class, 'getEmergencyContacts']);
+			Route::post('sos/sos-store', [App\Http\Controllers\API\SOSController::class, 'SOSStore']);
+			Route::get('sos/sos-team-listing', [App\Http\Controllers\API\SOSController::class, 'SOSTeamListing']);
+			Route::post('sos/sos-safe-status', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
+			Route::get('sos/employee-team-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
+			Route::get('sos/sos-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSDetails']);
+			Route::post('sos/sos-acknowledge', [App\Http\Controllers\API\SOSController::class, 'SOSAcknowledge']);
+			Route::get('sos/sos-history-listing', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
+			Route::get('sos/sos-history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
+			Route::get('sos/get-any-sos-emergency', [App\Http\Controllers\API\SOSController::class, 'getAnySOSEmergency']);
+			Route::get('sos/employee-open-sos', [App\Http\Controllers\API\SOSController::class, 'employeeOpenSOS']);
+			Route::get('sos/get-team-acknowledged/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'getTeamAcknowledged']);
+			Route::post('sos/location-update', [App\Http\Controllers\API\SOSController::class, 'SOSLocationUpdate']);
+			Route::get('sos/fire-team-members', [App\Http\Controllers\API\SOSController::class, 'fireTeamMembers']);
+			Route::get('sos/chat-logs/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'sosChatLogs']);
+			Route::post('sos/send-chat-message', [App\Http\Controllers\API\SOSController::class, 'sosSendChatMessage']);
+			Route::get('sos/mass-instructions/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'sosMassInstructions']);
 
-		// SOS — Security Manager only (approve/reject/dispatch/complete an
-		// incident). Previously reachable by any authenticated employee.
-		Route::middleware(['sos.manager'])->group(function () {
-			Route::post('sos/handle-sos-action-with-team', [App\Http\Controllers\API\SOSController::class, 'handleSOSActionWithTeam']);
-			Route::post('sos/drill-real-sos', [App\Http\Controllers\API\SOSController::class, 'drillRealSOS']);
-			Route::post('sos/complete-sos-update-status', [App\Http\Controllers\API\SOSController::class, 'completeSOSUpdateStatus']);
-			Route::get('sos/manager-dashboard', [App\Http\Controllers\API\SOSController::class, 'managerDashboard']);
+			// SOS — Security Manager only (approve/reject/dispatch/complete an
+			// incident). Previously reachable by any authenticated employee.
+			Route::middleware(['sos.manager'])->group(function () {
+				Route::post('sos/handle-sos-action-with-team', [App\Http\Controllers\API\SOSController::class, 'handleSOSActionWithTeam']);
+				Route::post('sos/drill-real-sos', [App\Http\Controllers\API\SOSController::class, 'drillRealSOS']);
+				Route::post('sos/complete-sos-update-status', [App\Http\Controllers\API\SOSController::class, 'completeSOSUpdateStatus']);
+				Route::get('sos/manager-dashboard', [App\Http\Controllers\API\SOSController::class, 'managerDashboard']);
+			});
+
+			// SOS — Security department staff (view-only incident roster).
+			Route::middleware(['sos.security'])->group(function () {
+				Route::get('sos/security-staff-dashboard', [App\Http\Controllers\API\SOSController::class, 'securityStaffDashboard']);
+			});
+
+			// Mobile-audit P1: aliases for already-implemented methods, under the
+			// route names the mobile team's audit doc expects — avoids duplicating
+			// logic that already exists under a different route name.
+			Route::post('sos/mark-safe', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
+			Route::get('sos/details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
+			Route::get('sos/history-list', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
+			Route::get('sos/history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
+			Route::get('sos/employee-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
+			Route::get('sos/track/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
 		});
-
-		// SOS — Security department staff (view-only incident roster).
-		Route::middleware(['sos.security'])->group(function () {
-			Route::get('sos/security-staff-dashboard', [App\Http\Controllers\API\SOSController::class, 'securityStaffDashboard']);
-		});
-
-		// Mobile-audit P1: aliases for already-implemented methods, under the
-		// route names the mobile team's audit doc expects — avoids duplicating
-		// logic that already exists under a different route name.
-		Route::post('sos/mark-safe', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
-		Route::get('sos/details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
-		Route::get('sos/history-list', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
-		Route::get('sos/history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
-		Route::get('sos/employee-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
-		Route::get('sos/track/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
 
 		//Resignation
 		Route::get('resignation/resignation-dashboard', [App\Http\Controllers\API\ResignationController::class, 'resignationDashboard']);

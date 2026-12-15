@@ -56,7 +56,7 @@ class XpactEmployeeController extends Controller
             $departmentFilter = $request->get('departmentFilter');
             $date = $request->get('date');
            $Employee = Employee::with(['resortAdmin', 'position', 'department'])
-                                ->whereNotIn('nationality', ['Maldivian'])
+                                ->where('residency_type', 'expat')
                                 ->whereHas('resortAdmin',function ($query) {
                                     $query->where('status','Active');
                                 })
@@ -246,7 +246,7 @@ class XpactEmployeeController extends Controller
         }
         $id = base64_decode($id);
         $page_title = "Xpat Employee Details";
-        $Employee = Employee::with(['resortAdmin', 'position', 'department'])->where("id",$id)->where("nationality",'!=',"Maldivian")->where('resort_id', $this->resort->resort_id)->whereIn('employment_type', Common::manningCategoryEmploymentTypes('Permanent'))->first();
+        $Employee = Employee::with(['resortAdmin', 'position', 'department'])->where("id",$id)->where('residency_type', 'expat')->where('resort_id', $this->resort->resort_id)->whereIn('employment_type', Common::manningCategoryEmploymentTypes('Permanent'))->first();
         // Guard: a bad id, another resort's employee, or a Maldivian (excluded
         // above) yields null — without this the page 500s on the next line.
         if (!$Employee) {
@@ -957,6 +957,8 @@ class XpactEmployeeController extends Controller
             // path segment or form field (see main.py's route signature) —
             // appending $flag straight onto the URL path 404s every call.
             $url = config('services.ai_extract.url').'?doc_type='.$flag;
+            // F7: the same file is read once per resort and doc type (AiProcessingCache); a failed read is not cached.
+            $AI_Data = \App\Services\AiProcessingCache::remember($this->resort->resort_id, 'visa.xpat_document.' . $flag, (string) file_get_contents($file->getRealPath()), function () use ($url, $file) {
                 $curl = curl_init();
                 $postFields = [
                     'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
@@ -982,14 +984,20 @@ class XpactEmployeeController extends Controller
                 $response = curl_exec($curl);
                 $err = curl_error($curl);
                 curl_close($curl);
-                if($err)
+                if ($err) {
+                    return ['__error' => $err, '__curl' => true];
+                }
+                $decoded = json_decode($response, true);
+                return is_array($decoded) && is_array($decoded['extracted_fields'] ?? null) ? $decoded : ['__error' => 'no extracted_fields'];
+            });
+                if (!empty($AI_Data['__curl']))
                 {
-                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
-                } 
-                $AI_Data = json_decode($response, true); 
+                    return response()->json(['status' => false, 'message' => $this->genericError('ai', $AI_Data['__error'])]);
+                }
+                $response = json_encode($AI_Data);
                 // An error reply (no extracted_fields) is not document data: file the
                 // document but store no AI data (mobile QA #11).
-                if (!is_array($AI_Data) || !is_array($AI_Data['extracted_fields'] ?? null)) {
+                if (isset($AI_Data['__error'])) {
                     $AI_Data = ['extracted_fields' => []];
                     $response = null;
                 }

@@ -37,6 +37,11 @@ class AppServiceProvider extends ServiceProvider
         // Demo ENV: the demo resort's email only ever reaches the demo inbox (no-op unless DEMO_MODE).
         \Illuminate\Support\Facades\Event::listen(\Illuminate\Mail\Events\MessageSending::class, [\App\Support\Demo\DemoMail::class, 'redirect']);
         \Illuminate\Support\Facades\Queue::before(fn () => \App\Support\Demo\DemoMail::reset());
+        // Per-request memos (PolicyResolver, once() in Common::moduleEnabled) must not outlive a job in a long-running worker.
+        \Illuminate\Support\Facades\Queue::before(function () {
+            \App\Services\Policy\PolicyResolver::flush();
+            \Illuminate\Support\Once::flush();
+        });
         // AuthenticateSession keys the stored password hash by guard, not user: drop it on every login so a new user in
         // the same session (re-login, switching impersonated resort) isn't compared with the previous user's hash.
         // Also drop the Wisdom chat history, so a new user never continues the previous user's conversation (L4).

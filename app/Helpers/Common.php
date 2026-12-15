@@ -2449,11 +2449,12 @@ class Common
 			->where('status', 'active')
 			->where("particulars", "!=", "Basic Salary")
 			->where('cost_title', 'Operational Cost')
-			->where(function ($query) use ($employeeType) {
-				if ($employeeType != 'Maldivian') {
+			->where(function ($query) use ($employeeType, $resort_id) {
+				// $employeeType: 'local' / 'expat', or a nationality (checked against the resort's local_nationality policy).
+				if ($employeeType !== 'local' && self::residencyTypeFor($employeeType, $resort_id) !== 'local') {
 					$query->where('details', 'Xpat Only')
 						->orWhere('details', 'Both');
-				} elseif ($employeeType == 'Maldivian') {
+				} else {
 					$query->where('details', 'Locals Only')
 						->orWhere('details', 'Both');
 				}
@@ -2621,8 +2622,8 @@ class Common
 			$employeeCounts = Employee::where('resort_id', $resortId)
 				->selectRaw('
 					COUNT(*) as total_count,
-					SUM(CASE WHEN nationality = "Maldivian" THEN 1 ELSE 0 END) as local_count,
-					SUM(CASE WHEN nationality != "Maldivian" THEN 1 ELSE 0 END) as xpat_count
+					SUM(CASE WHEN residency_type = "local" THEN 1 ELSE 0 END) as local_count,
+					SUM(CASE WHEN residency_type = "expat" THEN 1 ELSE 0 END) as xpat_count
 				')
 				->first();
 			$currentXpatRatio = $employeeCounts->xpat_count / max(1, $employeeCounts->total_count);
@@ -8711,8 +8712,10 @@ class Common
         return max($ewt, 0); // floor at 0
     }
 
-    public static function calculatePension($salaryInMVR, $pensionRate = 7)
+    /** $pensionRate null = the resort's payroll.pension_employee_rate policy (default 7). */
+    public static function calculatePension($salaryInMVR, $pensionRate = null, ?int $resortId = null)
     {
+        $pensionRate ??= \App\Services\Policy\PolicyResolver::get('payroll.pension_employee_rate', null, null, $resortId);
         return round(($salaryInMVR * $pensionRate) / 100, 2);
     }
 
@@ -9054,7 +9057,7 @@ class Common
      */
     public static function computeAnnualCostFromData(int $year, $cost, $employee, array $savedByMonth, float $mvrToUsdRate = 1.0): float
     {
-        $isLocal  = strtolower(trim((string) ($employee->nationality ?? ''))) === 'maldivian';
+        $isLocal  = self::isLocal($employee);
         $isMuslim = strtolower(trim((string) ($employee->religion    ?? ''))) === 'muslim';
         $basicForPercent = (float) ($employee->basic_salary ?? 0);
         $benefitGridLevel = isset($employee->benefit_grid_level) ? (int) $employee->benefit_grid_level : null;
@@ -9765,11 +9768,12 @@ class Common
 			->where("particulars", "!=", "Basic Salary")
 			->where('cost_title', 'Operational Cost')
             ->where('frequency',$frequency)
-			->where(function ($query) use ($employeeType) {
-				if ($employeeType != 'Maldivian') {
+			->where(function ($query) use ($employeeType, $resort_id) {
+				// $employeeType: 'local' / 'expat', or a nationality (checked against the resort's local_nationality policy).
+				if ($employeeType !== 'local' && self::residencyTypeFor($employeeType, $resort_id) !== 'local') {
 					$query->where('details', 'Xpat Only')
 						->orWhere('details', 'Both');
-				} elseif ($employeeType == 'Maldivian') {
+				} else {
 					$query->where('details', 'Locals Only')
 						->orWhere('details', 'Both');
 				}
@@ -10149,6 +10153,68 @@ class Common
         }
 
        return ["menu"=>$menu,"resort_id"=>$resort_id];
+    }
+
+    /**
+     * Has the super admin given this resort the module (Admin > Resorts > Permissions)? A module is on when the resort
+     * holds at least one resort_pagewise_permissions row for it — the same storage the web menu reads.
+     * $moduleKey = Str::slug(modules.module_name): workforce-planning, payroll, talent-acquisition, people,
+     * time-and-attendance, leave, performance, learning, accommodation, incident, survey, reports, support, visa,
+     * grievance-and-disciplinary, file-management, sos, compliance, settings. Memoised per request (once()).
+     */
+    public static function moduleEnabled(int $resortId, string $moduleKey): bool
+    {
+        $enabled = once(function () use ($resortId) {
+            return DB::table('resort_pagewise_permissions as p')
+                ->join('modules as m', 'm.id', '=', 'p.Module_id')
+                ->where('p.resort_id', $resortId)
+                ->distinct()
+                ->pluck('m.module_name')
+                ->map(fn ($name) => Str::slug($name))
+                ->all();
+        });
+        return in_array($moduleKey, $enabled, true);
+    }
+
+    /**
+     * 'local' | 'expat' | null for a nationality, against the resort's people.local_nationality policy (default
+     * 'Maldivian'). Empty nationality = null (unknown).
+     */
+    public static function residencyTypeFor(?string $nationality, $resortId): ?string
+    {
+        $nationality = trim((string) $nationality);
+        if ($nationality === '') {
+            return null;
+        }
+        try {
+            $local = (string) \App\Services\Policy\PolicyResolver::get('people.local_nationality', null, null, $resortId ? (int) $resortId : null);
+        } catch (\Throwable $e) {
+            $local = 'Maldivian'; // policy tables not migrated yet
+        }
+        return strcasecmp($nationality, trim($local)) === 0 ? 'local' : 'expat';
+    }
+
+    /** The employee's residency: employees.residency_type, else derived from nationality (rows that didn't select the column). */
+    public static function residencyType($employee): ?string
+    {
+        if (!$employee) {
+            return null;
+        }
+        $employee = is_array($employee) ? (object) $employee : $employee;
+        if (!empty($employee->residency_type)) {
+            return strtolower($employee->residency_type);
+        }
+        return self::residencyTypeFor($employee->nationality ?? null, $employee->resort_id ?? null);
+    }
+
+    public static function isExpat($employee): bool
+    {
+        return self::residencyType($employee) === 'expat';
+    }
+
+    public static function isLocal($employee): bool
+    {
+        return self::residencyType($employee) === 'local';
     }
 
     /**

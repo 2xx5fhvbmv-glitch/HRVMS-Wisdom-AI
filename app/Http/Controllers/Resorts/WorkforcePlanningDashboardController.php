@@ -22,6 +22,7 @@ use App\Models\Settings;
 use App\Models\ResortSiteSettings;
 use App\Models\Role;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use DB;
 use App\Models\Notification;
@@ -105,11 +106,11 @@ class WorkforcePlanningDashboardController extends Controller
             // active staff). 'Active' and 'Probationary' cover everyone
             // currently on payroll.
             $currentStatuses = ['Active', 'Probationary'];
-            $localEmployees = Employee::where('nationality', 'Maldivian')
+            $localEmployees = Employee::where('residency_type', 'local')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
-            $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+            $expatEmployees = Employee::where('residency_type', 'expat')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
@@ -221,7 +222,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'USD')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 520)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -230,7 +231,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'MVR')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 8021)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -256,13 +257,13 @@ class WorkforcePlanningDashboardController extends Controller
                 $q->where(function ($sub) {
                     $sub->where('basic_salary_currency', 'USD')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 520)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhere(function ($sub) {
                     $sub->where('basic_salary_currency', 'MVR')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 8021)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhereNull('basic_salary_currency');
@@ -452,11 +453,11 @@ class WorkforcePlanningDashboardController extends Controller
             // active staff). 'Active' and 'Probationary' cover everyone
             // currently on payroll.
             $currentStatuses = ['Active', 'Probationary'];
-            $localEmployees = Employee::where('nationality', 'Maldivian')
+            $localEmployees = Employee::where('residency_type', 'local')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
-            $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+            $expatEmployees = Employee::where('residency_type', 'expat')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
@@ -571,7 +572,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'USD')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 520)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -580,7 +581,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'MVR')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 8021)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -607,13 +608,13 @@ class WorkforcePlanningDashboardController extends Controller
                 $q->where(function ($sub) {
                     $sub->where('basic_salary_currency', 'USD')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 520)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhere(function ($sub) {
                     $sub->where('basic_salary_currency', 'MVR')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 8021)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhereNull('basic_salary_currency');
