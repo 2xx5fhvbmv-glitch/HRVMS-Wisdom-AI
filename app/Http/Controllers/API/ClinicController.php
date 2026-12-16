@@ -1470,21 +1470,35 @@ class ClinicController extends Controller
 
             $leaveId                                    =   $request->input('leave_id');
             $status                                     =   $request->input('status'); // Approve or Reject
-            $leave                                      =   EmployeeLeave::find($leaveId);
+            $leave                                      =   EmployeeLeave::where('resort_id', $this->user->resort_id)->find($leaveId);
 
-            if (!$leave) {
+            if (!$leave || $leave->status !== 'Pending') {
                 return response()->json([
                     'status'                            =>  'error',
-                    'message'                           =>  'Leave request not found.',
+                    'message'                           =>  $leave ? 'This leave request is already ' . $leave->status . '.' : 'Leave request not found.',
                 ], 200);
             }
 
-            // Update the leave request status
-             $updated                                   =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('approver_id', $this->user->GetEmployee->id)->where('status','Pending')->update([
-                'approver_id'                           =>  $this->user->GetEmployee->id,
+            // W1: same order gate as LeaveController::handleLeaveAction — only
+            // the first Pending stage (lowest id) may act, and it must be ours.
+            $currentStep                                =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->orderBy('id')->first();
+            if (!$currentStep || (int) $currentStep->approver_id !== (int) $this->user->GetEmployee->id) {
+                return response()->json([
+                    'success'                           =>  false,
+                    'message'                           =>  'You cannot act on this request yet. It must first be actioned by the previous approver.',
+                ], 200);
+            }
+
+            // Update the leave request status (the clinic stage never rejects the leave itself)
+             $updated                                   =   EmployeeLeaveStatus::where('id', $currentStep->id)->update([
                 'status'                                =>  $status,
                 'approved_at'                           =>  now(),
             ]);
+            if ($updated && $status === 'Approved'
+                && !EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->exists()) {
+                $leave->update(['status' => 'Approved']);
+                \App\Services\Leave\LeaveTravelGate::onApproved($leave->fresh()); // W2
+            }
 
             if ($updated) {
 
@@ -1508,8 +1522,13 @@ class ClinicController extends Controller
                     $leaveApprvEmpIds                   =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)
                                                                 ->where('approver_id','!=', $this->user->GetEmployee->id)
                                                                 ->where('status','Pending')
+                                                                ->orderBy('id')
                                                                 ->pluck('approver_id')
                                                                 ->toArray();
+                    // A configured chain tells each approver only when it is their turn.
+                    if (\App\Services\Approval\ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave')) {
+                        $leaveApprvEmpIds               =   array_slice($leaveApprvEmpIds, 0, 1);
+                    }
 
                     $empIdFetch                         =   Employee::where('id', $leave->emp_id)->where('status', 'Active')->first();
                     
@@ -1520,7 +1539,7 @@ class ClinicController extends Controller
                         null,
                         null,
                         'Leave Request',
-                        $empIdFetch->Emp_id . ' Leave request has been ' . $status . ' by ' . $this->user->first_name . ' ' . $this->user->last_name,
+                        ($empIdFetch->Emp_id ?? 'A') . ' Leave request has been ' . $status . ' by ' . $this->user->first_name . ' ' . $this->user->last_name,
                         'Leave',
                         $leaveApprvEmpIds,
                         $leave->id,

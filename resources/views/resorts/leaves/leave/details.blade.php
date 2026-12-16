@@ -150,6 +150,21 @@
                             </div>
                         </div>
 
+                        @php $travelWarnings = \App\Services\Leave\LeaveTravelGate::stored($leaveDetail); @endphp
+                        @if($travelWarnings)
+                            {{-- W2 expat travel gate: documents that expire during / soon after this leave (does not block approval) --}}
+                            <div class="alert alert-warning mb-4" role="alert">
+                                <strong><i class="fa fa-exclamation-triangle"></i> Travel documents</strong>
+                                <ul class="mb-0 mt-1">
+                                    @foreach($travelWarnings as $w)
+                                        <li>{{ $w['doc'] }} expires {{ \Carbon\Carbon::parse($w['expiry_date'])->format('d M Y') }} —
+                                            {{ ['already_expired' => 'already expired', 'expires_during_leave' => 'during the leave', 'inside_buffer' => $w['days_after_return'] . ' days after return (inside the buffer)'][$w['status']] ?? $w['status'] }}</li>
+                                    @endforeach
+                                </ul>
+                                <small>HR has been notified; approving creates a renewal task for HR.</small>
+                            </div>
+                        @endif
+
                         @if(!empty($leaveDetail->original_leave))
                             <div class="alert alert-info d-flex align-items-center gap-2 mb-4" role="alert">
                                 <i class="fa fa-info-circle"></i>

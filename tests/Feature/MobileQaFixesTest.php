@@ -234,13 +234,13 @@ class MobileQaFixesTest extends TestCase
         $this->assertNull(Common::normalizePhone('+960 91949870987'));
         $this->assertNull(Common::normalizePhone('+960 960'));
 
-        $this->app_as('employee');
+        $admin = $this->app_as('employee');
         $post = fn ($d) => $this->postJson('api/resort/profile-personal-update', $d + ['first_name' => 'Ana', 'last_name' => 'Silva', 'personal_phone' => '+960 765 4321']);
         $post(['last_name' => '+960 7654321'])->assertStatus(400);
         $post(['personal_phone' => '9607731234'])->assertStatus(400);
         $post([])->assertOk();
-        $payload = DB::table('employee_info_update_request')->orderByDesc('id')->value('info_payload');
-        $this->assertSame('+9607654321', json_decode($payload, true)['personal_phone']);
+        // Sprint 3: a phone change is not sensitive, it saves straight away (normalised).
+        $this->assertSame('+9607654321', DB::table('resort_admins')->where('id', $admin->id)->value('personal_phone'));
     }
 
     public function test_17_wrong_current_passwords_lock_the_account_and_answers_carry_success()

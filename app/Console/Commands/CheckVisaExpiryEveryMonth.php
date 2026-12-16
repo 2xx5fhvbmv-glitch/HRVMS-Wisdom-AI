@@ -137,6 +137,16 @@ class CheckVisaExpiryEveryMonth extends Command
                          }
                     return !empty($newVisaMArray) ? $employee : null;
                })->filter();
+                // Runs daily now: a breach whose documents were renewed closes itself, and an employee who already
+                // has an open (or a dismissed, unchanged) breach is not given a second row.
+                $stillBreached = array_map(fn ($r) => $r['resort_id'] . '|' . $r['employee_id'], $overworkedEmployeesVisa);
+                $resolved = Compliance::resolveMissing('Expired Visa Documents', $stillBreached);
+                $this->info("{$resolved} visa breach(es) resolved");
+                $overworkedEmployeesVisa = array_values(array_filter($overworkedEmployeesVisa, fn ($r) => !Compliance::where('resort_id', $r['resort_id'])
+                    ->where('employee_id', $r['employee_id'])->where('compliance_breached_name', 'Expired Visa Documents')
+                    ->where(fn ($q) => $q->where('Dismissal_status', 'Pending')
+                        ->orWhere(fn ($d) => $d->where('Dismissal_status', 'Rejected')->where('description', $r['description'])))
+                    ->exists()));
                 if(!empty($overworkedEmployeesVisa))
                 {
                     Compliance::insert(Compliance::withDefaultSeverity($overworkedEmployeesVisa));

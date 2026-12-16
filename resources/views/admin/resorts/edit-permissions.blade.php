@@ -204,6 +204,64 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
           </div>
         </div>
       </div>
+
+      {{-- Decision 1: per-resort Leave approval flow --}}
+      @php
+        $chainMode = ($leaveChain && $leaveChain->is_active) ? $leaveChain->mode : 'legacy';
+        $chainSteps = $leaveChain ? $leaveChain->steps : collect();
+        $typeLabels = ['reporting_manager' => 'Reporting manager', 'department_hod' => "Employee's department HOD", 'hr_department' => 'HR department head',
+                       'gm' => 'General Manager', 'finance' => 'Finance department head', 'position' => 'Specific position', 'employee' => 'Specific employee'];
+      @endphp
+      <div class="row">
+        <div class="col-md-12">
+          <div class="card card-warning">
+            <div class="card-header"><h3 class="card-title">Approval flow &mdash; Leave</h3></div>
+            <div class="card-body">
+              <form id="frmApprovalFlow" action="{{ route('admin.resorts.update_approval_flow', $resort_id) }}">
+                <div class="mb-3">
+                  <label class="me-4"><input type="radio" name="mode" value="legacy" @checked($chainMode === 'legacy')> Legacy (current rank-based resort chain)</label>
+                  <label><input type="radio" name="mode" value="steps" @checked($chainMode === 'steps')> Custom steps</label>
+                </div>
+                <div id="chainStepsBox" @if($chainMode !== 'steps') style="display:none" @endif>
+                  <p class="text-muted small mb-2">Approvers act in this order. A step that finds nobody goes to the HR department head; a step that would be the employee themselves, or someone already in the chain, is skipped. Up to {{ \App\Services\Approval\ApprovalChainResolver::MAX_STEPS }} steps.</p>
+                  <table class="table table-sm">
+                    <thead><tr><th>#</th><th>Approver</th><th>Position / employee</th><th>SLA (hours)</th><th></th></tr></thead>
+                    <tbody id="chainSteps"></tbody>
+                  </table>
+                  <button type="button" class="btn btn-sm btn-outline-info" id="addChainStep">+ Add step</button>
+                </div>
+                <hr>
+                <button type="submit" class="btn btn-info">Save approval flow</button>
+              </form>
+              <template id="chainStepTpl">
+                <tr class="chain-step">
+                  <td class="step-no"></td>
+                  <td><select class="form-control form-control-sm step-type">
+                    @foreach($approverTypes as $t)<option value="{{ $t }}">{{ $typeLabels[$t] ?? $t }}</option>@endforeach
+                  </select></td>
+                  <td>
+                    <select class="form-control form-control-sm step-ref step-ref-position" style="display:none">
+                      <option value="">Choose position</option>
+                      @foreach($chainPositions as $p)<option value="{{ $p->id }}">{{ $p->position_title }}</option>@endforeach
+                    </select>
+                    <select class="form-control form-control-sm step-ref step-ref-employee" style="display:none">
+                      <option value="">Choose employee</option>
+                      @foreach($chainEmployees as $e)<option value="{{ $e->id }}">{{ $e->Emp_id }} &mdash; {{ trim(($e->resortAdmin->first_name ?? '') . ' ' . ($e->resortAdmin->last_name ?? '')) }}</option>@endforeach
+                    </select>
+                  </td>
+                  <td><input type="number" min="1" max="8760" class="form-control form-control-sm step-sla" placeholder="optional"></td>
+                  <td class="text-nowrap">
+                    <button type="button" class="btn btn-sm btn-light step-up" title="Move up">&uarr;</button>
+                    <button type="button" class="btn btn-sm btn-light step-down" title="Move down">&darr;</button>
+                    <button type="button" class="btn btn-sm btn-outline-danger step-del" title="Remove">&times;</button>
+                  </td>
+                </tr>
+              </template>
+              <script>window.chainInitialSteps = @json($chainSteps->map(fn ($s) => ['approver_type' => $s->approver_type, 'approver_ref' => $s->approver_ref, 'sla_hours' => $s->sla_hours])->values());</script>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </div>
@@ -290,6 +348,59 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
       });
     });
   });
+</script>
+<script>
+$(function () {
+    var MAX = {{ \App\Services\Approval\ApprovalChainResolver::MAX_STEPS }};
+    var $body = $('#chainSteps');
+    function renumber() {
+        $body.find('tr').each(function (i) { $(this).find('.step-no').text(i + 1); });
+        $('#addChainStep').prop('disabled', $body.find('tr').length >= MAX);
+    }
+    function showRef($tr) {
+        var t = $tr.find('.step-type').val();
+        $tr.find('.step-ref-position').toggle(t === 'position');
+        $tr.find('.step-ref-employee').toggle(t === 'employee');
+    }
+    function addStep(s) {
+        if ($body.find('tr').length >= MAX) return;
+        var $tr = $($('#chainStepTpl').html());
+        $tr.find('.step-type').val(s.approver_type || 'reporting_manager');
+        if (s.approver_type === 'position') $tr.find('.step-ref-position').val(s.approver_ref);
+        if (s.approver_type === 'employee') $tr.find('.step-ref-employee').val(s.approver_ref);
+        $tr.find('.step-sla').val(s.sla_hours || '');
+        $body.append($tr); showRef($tr); renumber();
+    }
+    (window.chainInitialSteps.length ? window.chainInitialSteps : [{approver_type: 'reporting_manager'}, {approver_type: 'hr_department'}]).forEach(addStep);
+
+    $('input[name="mode"]').on('change', function () { $('#chainStepsBox').toggle(this.value === 'steps'); });
+    $('#addChainStep').on('click', function () { addStep({}); });
+    $body.on('change', '.step-type', function () { showRef($(this).closest('tr')); });
+    $body.on('click', '.step-del', function () { $(this).closest('tr').remove(); renumber(); });
+    $body.on('click', '.step-up', function () { var $tr = $(this).closest('tr'); $tr.prev().before($tr); renumber(); });
+    $body.on('click', '.step-down', function () { var $tr = $(this).closest('tr'); $tr.next().after($tr); renumber(); });
+
+    $('#frmApprovalFlow').on('submit', function (e) {
+        e.preventDefault();
+        var mode = $('input[name="mode"]:checked').val();
+        var steps = $body.find('tr').map(function () {
+            var t = $(this).find('.step-type').val();
+            var ref = t === 'position' ? $(this).find('.step-ref-position').val() : (t === 'employee' ? $(this).find('.step-ref-employee').val() : null);
+            return {approver_type: t, approver_ref: ref || null, sla_hours: $(this).find('.step-sla').val() || null};
+        }).get();
+        $.ajax({
+            type: 'POST', url: $(this).attr('action'), contentType: 'application/json', dataType: 'json',
+            headers: {'X-CSRF-TOKEN': '{{ csrf_token() }}'},
+            data: JSON.stringify({mode: mode, steps: mode === 'steps' ? steps : []}),
+            success: function (r) { toastr[r.success ? 'success' : 'error'](r.msg, r.success ? 'Success' : 'Error', {positionClass: 'toast-bottom-right'}); },
+            error: function (x) {
+                var r = x.responseJSON || {};
+                if (r.reauth_required && r.redirect_url) { window.location = r.redirect_url; return; }
+                toastr.error(r.msg || 'Something went wrong', 'Error', {positionClass: 'toast-bottom-right'});
+            }
+        });
+    });
+});
 </script>
 <script>
     document.querySelectorAll('.select-all').forEach(selectAllCheckbox => {

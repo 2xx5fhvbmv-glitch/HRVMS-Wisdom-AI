@@ -28,6 +28,7 @@ use App\Models\ModulePages;
 
 use App\Models\Position;
 use App\Helpers\Common;
+use App\Services\Approval\ApprovalChainResolver;
 use File;
 use Illuminate\Support\Facades\DB;
 use Config;
@@ -391,6 +392,13 @@ class ResortsController extends Controller
             'leave_category' => '',
             'combine_with_other' => 0,
             'is_paid' => 'paid',
+        ]);
+
+        // Decision 1: a new resort starts on Employee → Reporting Manager → HR
+        // (existing resorts have no row and keep the rank-based chain).
+        ApprovalChainResolver::save($resort->id, 'leave', 'steps', [
+            ['approver_type' => 'reporting_manager'],
+            ['approver_type' => 'hr_department'],
         ]);
 
           DB::commit();
@@ -770,7 +778,15 @@ class ResortsController extends Controller
         }
 
 
-        return view('admin.resorts.edit-permissions', compact('resort_id','Resortmodules','ModuleWisePermission'));
+        // Approval flow (decision 1): Leave chain for this resort.
+        $leaveChain = ApprovalChainResolver::chainFor((int) $resort_id, 'leave');
+        $approverTypes = ApprovalChainResolver::TYPES;
+        $chainPositions = ResortPosition::where('resort_id', $resort_id)->orderBy('position_title')->get(['id', 'position_title']);
+        $chainEmployees = \App\Models\Employee::with('resortAdmin:id,first_name,last_name')->where('resort_id', $resort_id)
+            ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))
+            ->orderBy('Emp_id')->get(['id', 'Emp_id', 'Admin_Parent_id']);
+
+        return view('admin.resorts.edit-permissions', compact('resort_id','Resortmodules','ModuleWisePermission','leaveChain','approverTypes','chainPositions','chainEmployees'));
     } catch (\Exception $e) {
         \Log::emergency("File: ".$e->getFile());
         \Log::emergency("Line: ".$e->getLine());
@@ -1032,6 +1048,50 @@ class ResortsController extends Controller
       }
 
       return response()->json(['success' => true, 'msg' => __('Resort Permission granted successfully')]);
+  }
+
+  /** Decision 1: pick the resort's Leave approval flow — legacy rank chain or custom steps. */
+  public function updateApprovalFlow(Request $request, $resort_id)
+  {
+      $resort = Resort::findOrFail($resort_id);
+      $validator = Validator::make($request->all(), [
+          'mode'                   => 'required|in:legacy,steps',
+          'steps'                  => 'required_if:mode,steps|array|max:' . ApprovalChainResolver::MAX_STEPS,
+          'steps.*.approver_type'  => 'required|in:' . implode(',', ApprovalChainResolver::TYPES),
+          'steps.*.approver_ref'   => 'nullable|integer',
+          'steps.*.sla_hours'      => 'nullable|integer|min:1|max:8760',
+      ], [
+          'steps.required_if' => 'Add at least one approval step.',
+          'steps.max'         => 'A chain can have at most ' . ApprovalChainResolver::MAX_STEPS . ' steps.',
+      ]);
+      if ($validator->fails()) {
+          return response()->json(['success' => false, 'msg' => $validator->errors()->first()]);
+      }
+
+      $steps = [];
+      if ($request->mode === 'steps') {
+          foreach (array_values($request->input('steps', [])) as $i => $step) {
+              $type = $step['approver_type'];
+              $ref = in_array($type, ['position', 'employee'], true) ? ($step['approver_ref'] ?? null) : null;
+              // The position / employee must belong to this resort.
+              $valid = match ($type) {
+                  'position' => $ref && ResortPosition::where('resort_id', $resort->id)->whereKey($ref)->exists(),
+                  'employee' => $ref && \App\Models\Employee::where('resort_id', $resort->id)->whereKey($ref)
+                      ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))->exists(),
+                  default    => true,
+              };
+              if (!$valid) {
+                  return response()->json(['success' => false, 'msg' => 'Step ' . ($i + 1) . ': choose a ' . $type . ' of this resort.']);
+              }
+              $steps[] = ['approver_type' => $type, 'approver_ref' => $ref, 'sla_hours' => $step['sla_hours'] ?? null];
+          }
+          if (!$steps) {
+              return response()->json(['success' => false, 'msg' => 'Add at least one approval step.']);
+          }
+      }
+
+      ApprovalChainResolver::save($resort->id, 'leave', $request->mode, $steps);
+      return response()->json(['success' => true, 'msg' => 'Leave approval flow saved.']);
   }
 
   // public function loginAsResortAdmin($resort_id)

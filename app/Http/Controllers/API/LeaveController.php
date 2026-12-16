@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\Session;
 use Illuminate\Support\Facades\Storage;
 use App\Models\EmployeeLeave;
 use App\Models\EmployeeLeaveStatus;
+use App\Services\Approval\ApprovalChainResolver;
 use App\Models\LeaveCategory;
 use App\Models\ResortDepartment;
 use App\Models\ResortBenifitGrid;
@@ -439,6 +440,7 @@ class LeaveController extends Controller
                     'attachments'                       =>  $filePath ? (is_array($filePath) ? json_encode($filePath) : $filePath) : null,
                     'status'                            =>  "Pending",
                 ]);
+                $travelWarnings[$leave->id]             =   \App\Services\Leave\LeaveTravelGate::attach($leave, $employee, $leaveDetails); // W2: warns, never blocks
 
                 // Check for holidays within the leave period
                 $LeaveOverlapHoliday = $this->processLeaveWithHolidayCheck($user->resort_id,$emp_id,$fromDate,$toDate,'LeaveOverlapHoliday');
@@ -517,11 +519,15 @@ class LeaveController extends Controller
                                                                 ->where('resort_id',$user->resort_id)
                                                                 ->first();
 
-                $leaveCount                             =   EmployeeLeave::where('emp_id', $emp_id)
+                // No Sick category at this resort => nothing to count (was a
+                // null-property crash on every mobile submission). Same as web.
+                $leaveCount                             =   $findSickLeaveCategory
+                                                            ? EmployeeLeave::where('emp_id', $emp_id)
                                                                 ->where('leave_category_id', $findSickLeaveCategory->id)
                                                                 ->where('total_days', '1')
                                                                 ->whereYear('from_date', Carbon::now()->year)
-                                                                ->count();
+                                                                ->count()
+                                                            : 0;
 
                 // Get the clinic staff if the leave type is sick
                 $getClinicStaff                         =   Common::findClinicStaff($employee->resort_id);
@@ -702,14 +708,36 @@ class LeaveController extends Controller
                     }
                 }
 
+                // Decision 1 / W1: same as the web store() — a configured
+                // chain replaces the rank chain; no approver (clinic staff
+                // aside) => the HR head instead of Pending forever.
+                $chainSteps                             =   ApprovalChainResolver::approversFor($employee, 'leave');
+                if ($chainSteps !== null) {
+                    // The clinic stage (sick / maternity) still acts first; the
+                    // configured steps replace only the rank-based approvers.
+                    $clinicStage = $approvalFlow->filter(fn ($a) => (int) $a->rank === 12)->unique('id');
+                    $approvalFlow = $clinicStage->concat(collect($chainSteps)->map(fn ($s) => (object) $s)
+                        ->reject(fn ($s) => $clinicStage->contains('id', $s->id)))->values();
+                }
+                if ($approvalFlow->reject(fn ($a) => (int) $a->rank === 12)->isEmpty()
+                    && ($hrHead = ApprovalChainResolver::hrHead($user->resort_id, $emp_id))) {
+                    $approvalFlow->push($hrHead);
+                }
+
                 // Log the approvers for the leave request
-                foreach ($approvalFlow as $approver) {
+                foreach ($approvalFlow->values() as $approverIndex => $approver) {
                     $EmployeeLeaveStatusData = EmployeeLeaveStatus::create([
                         'leave_request_id'              =>  $leave->id,
                         'approver_rank'                 =>  $approver->rank,
                         'approver_id'                   =>  $approver->id,
                         'status'                        =>  'Pending',
                     ]);
+
+                    // Configured chain: only the first approver is told now;
+                    // handleLeaveAction tells the next one on each approval.
+                    if ($chainSteps !== null && $approverIndex > 0) {
+                        continue;
+                    }
 
                     // Send In App Notification to each approver. When this
                     // step is the department HOD (rank 2), also cc the
@@ -767,13 +795,17 @@ class LeaveController extends Controller
                         'status'                         =>  'Pending',
                     ]);
 
-                    foreach ($approvalFlow as $approver) {
+                    foreach ($approvalFlow->values() as $approverIndex => $approver) {
                         EmployeeLeaveStatus::create([
                             'leave_request_id'          =>  $dayOffLeave->id,
                             'approver_rank'              =>  $approver->rank,
                             'approver_id'                =>  $approver->id,
                             'status'                     =>  'Pending',
                         ]);
+
+                        if (isset($chainSteps) && $chainSteps !== null && $approverIndex > 0) {
+                            continue;
+                        }
 
                         $sendto = [$approver->id];
                         if ((int) $approver->rank === 2) {
@@ -801,7 +833,9 @@ class LeaveController extends Controller
             }
 
             DB::commit();
-            return response()->json(['success' => true, 'message' => 'Leave application submitted successfully!'], 200);
+            \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            return response()->json(['success' => true, 'message' => 'Leave application submitted successfully!',
+                'travel_warnings' => array_merge(...array_values($travelWarnings ?? []))], 200); // W2
         } catch (\Exception $e) {
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
@@ -1685,6 +1719,7 @@ class LeaveController extends Controller
                     return response()->json(['success' => false, 'message' => 'Leave details not found.'], 200);
                 }
 
+                $leaveDetail->travel_warnings           =   \App\Services\Leave\LeaveTravelGate::stored($leaveDetail); // W2
                 $response['status']                     =   true;
                 $response['message']                    =   'Leave Details';
                 $response['leave_request']              =   $leaveDetail;
@@ -2376,7 +2411,7 @@ class LeaveController extends Controller
                 $benefit_grid                           =   DB::table('resort_benifit_grid as rbg')
                                                                 ->join('resort_benefit_grid_child as rbgc', 'rbg.id', '=', 'rbgc.benefit_grid_id')
                                                                 ->where('rbg.emp_grade', $emp_grade)
-                                                                ->where('rbg.resort_id', $resortId)
+                                                                ->where('rbg.resort_id', $user->resort_id)
                                                                 ->where('rbgc.rank', $rank)
                                                                 ->where('rbgc.leave_cat_id', $categoryId)
                                                                 ->select('rbgc.allocated_days')
@@ -2480,6 +2515,7 @@ class LeaveController extends Controller
                 $leaveUpdate->arrival_date              =   $arrival_date;
                 $leaveUpdate->status                    =   "Pending";
                 $leaveUpdate->save();
+                $travelWarnings[$leaveUpdate->id]       =   \App\Services\Leave\LeaveTravelGate::attach($leaveUpdate, $employee, $categoryId); // W2: dates/category may have changed
 
                 if ($transportationId) {
 
@@ -2593,7 +2629,9 @@ class LeaveController extends Controller
             }
 
             DB::commit();
-            return response()->json(['success' => true, 'message' => 'Leave application updated successfully!'], 200);
+            \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            return response()->json(['success' => true, 'message' => 'Leave application updated successfully!',
+                'travel_warnings' => array_merge(...array_values($travelWarnings ?? []))], 200); // W2
         } catch (\Exception $e) {
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
@@ -3730,6 +3768,7 @@ class LeaveController extends Controller
                     return response()->json(['success' => false, 'message' => 'Leave details not found.'], 200);
                 }
 
+                $leaveDetail->travel_warnings        = \App\Services\Leave\LeaveTravelGate::stored($leaveDetail); // W2: for the approver
                 $response['status']                  = true;
                 $response['message']                 = 'Leave Details';
                 $response['leave_request']           = $leaveDetail;
@@ -4269,6 +4308,7 @@ class LeaveController extends Controller
             // Check if the current approver is authorized to take action
             $lastStatus                                 =   EmployeeLeaveStatus::where('leave_request_id', $leaveId)
                                                                 ->where('status', 'Pending')
+                                                                ->orderBy('id')
                                                                 ->first();
 
             if (!$lastStatus) {
@@ -4333,8 +4373,11 @@ class LeaveController extends Controller
 
             // $employeeLeaveStatus    = EmployeeLeaveStatus::where('leave_request_id' , $leave->id)->where('status','Approved')->get();
 
-            $allApproved                                =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)
-                                                                ->where('status', '!=', 'Approved')
+            // Approved once no stage is left Pending — a clinic stage's
+            // comment-only "reject" (rank 12) must not block the leave forever.
+            $allApproved                                =   $action === 'Approved'
+                                                            && EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                                                                ->where('status', 'Pending')
                                                                 ->doesntExist();
             if ($allApproved) {
                 EmployeeLeave::where('id', $leave->id)->update(['status' => $action]);
@@ -4342,7 +4385,10 @@ class LeaveController extends Controller
 
             if ($action == 'Approved') {
 
-                if ($lastStatus->approver_rank == 3 || $lastStatus->approver_rank == 8) {
+                // HR/GM shortcut-approve stays on the legacy chain; a
+                // configured chain runs every step it was given.
+                if (($lastStatus->approver_rank == 3 || $lastStatus->approver_rank == 8)
+                    && !ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave')) {
                     $leave->status                      =   "Approved";
                     $leave->save();
 
@@ -4367,9 +4413,11 @@ class LeaveController extends Controller
                 // "advance the chain" pattern (its handleTravelPassAction
                 // equivalent), which this method never had: it only ever
                 // notified the applicant, never the next pending approver.
+                // Lowest id = the next step (same order the gate above and
+                // Common::leavesAwaitingApprover use); 'desc' picked the last one.
                 $nextPendingStatus                      =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)
                                                                 ->where('status', 'Pending')
-                                                                ->orderBy('id', 'desc')
+                                                                ->orderBy('id')
                                                                 ->first();
                 if ($nextPendingStatus && $nextPendingStatus->approver_id) {
                     Common::sendMobileNotification(
@@ -4387,6 +4435,8 @@ class LeaveController extends Controller
                     );
                 }
 
+                \App\Services\Leave\LeaveTravelGate::onApproved($leave->fresh()); // W2: renewal task once fully approved
+
                 return response()->json(array_merge([
                     'status'                            =>  true,
                     'message'                           =>  'Leave approved successfully.',
@@ -4398,6 +4448,22 @@ class LeaveController extends Controller
                 {
                     $leave->status                          =   "Rejected";
                     $leave->save();
+                }
+                elseif (ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave')
+                    && ($nextApproverId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->orderBy('id')->value('approver_id')))
+                {
+                    // Clinic comment: the chain moves on, and a configured
+                    // chain only tells each approver when it is their turn.
+                    Common::sendMobileNotification(
+                        $user->resort_id, 2, null, null,
+                        'Leave Approval Required',
+                        'A leave request is awaiting your approval.',
+                        'Leave',
+                        [$nextApproverId],
+                        $leave->id,
+                        false,
+                        'leave-approval-required',
+                    );
                 }
 
                 // Send In App Notification to each approver

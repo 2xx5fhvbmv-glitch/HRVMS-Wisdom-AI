@@ -2164,6 +2164,9 @@ class ComplianceController extends Controller
           'Job Description Declined',
           'Without Mandatory Break',
           'Weekly Working Hours Limit',
+          // Fixed record = renewed visa document / ministry notified (also closed by their daily/hourly commands).
+          'Expired Visa Documents',
+          'Ministry is not Notified yet',
      ];
 
      /**

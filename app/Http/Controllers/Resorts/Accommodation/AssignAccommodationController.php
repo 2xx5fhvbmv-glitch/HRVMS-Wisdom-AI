@@ -298,10 +298,14 @@ class AssignAccommodationController extends Controller
         if (isset($this->resort->GetEmployee) && (int) $emp_id === (int) $this->resort->GetEmployee->id) {
             return response()->json(['success' => false, 'message' => 'You cannot assign accommodation to yourself'], 403);
         }
-
         DB::beginTransaction();
         try
         {
+                    // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+                    if ($refusal = \App\Services\BedAssignmentGuard::refusal($bed->id, $emp_id, $this->resort->resort_id)) {
+                        DB::rollBack();
+                        return response()->json(['success' => false, 'message' => $refusal, 'errors' => ['bed' => [$refusal]]], 422);
+                    }
                     // If this employee already had a bed elsewhere, free it and
                     // log the move instead of silently orphaning that row —
                     // this endpoint previously had no way to tell "first
@@ -507,6 +511,11 @@ class AssignAccommodationController extends Controller
             }
             DB::beginTransaction();
             try{
+            // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($newBed->id, $emp_id, $this->resort->resort_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $refusal, 'errors' => ['bed' => [$refusal]]], 422);
+            }
 
             $Employeelist = Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
                         ->join('resort_positions as t2', "t2.id", "=", "employees.Position_id")

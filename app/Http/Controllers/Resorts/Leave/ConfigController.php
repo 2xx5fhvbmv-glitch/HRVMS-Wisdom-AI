@@ -88,6 +88,7 @@ class ConfigController extends Controller
                 Rule::when((int) $request->input('combine_with_other') === 1, 'min:1'),
             ],
             'leave_category.*' => 'exists:leave_categories,id',
+            'requires_travel_check' => 'nullable|in:0,1', // W2 expat travel gate
         ]);
 
         // "Day Off" is system-managed: guaranteed on resort creation (see
@@ -128,6 +129,8 @@ class ConfigController extends Controller
             ? (string) $validatedData['number_of_times'] : '';
         $validatedData['color'] = !empty($validatedData['color']) ? $validatedData['color'] : '#A264F7';
         $validatedData['leave_category'] = $validatedData['leave_category'] ?? '';
+
+        $validatedData['requires_travel_check'] = (int) $request->boolean('requires_travel_check');
 
         try {
             $validatedData['resort_id'] = $resort_id;
@@ -186,6 +189,7 @@ class ConfigController extends Controller
                 Rule::when((int) $request->input('combine_with_other') === 1, 'min:1'),
             ],
             'leave_category.*' => 'exists:leave_categories,id',
+            'requires_travel_check' => 'nullable|in:0,1', // W2 expat travel gate
         ]);
 
         $leaveCategory = LeaveCategory::where('id', $id)
@@ -226,6 +230,9 @@ class ConfigController extends Controller
             $validatedData['leave_category'] = '';
         }
         $validatedData['eligibility'] = implode(',', $request->eligibility);
+        if ($request->has('requires_travel_check')) {
+            $validatedData['requires_travel_check'] = (int) $request->boolean('requires_travel_check');
+        }
 
         $leaveCategory->update($validatedData);
         return response()->json(['success' => true,'message' => 'Leave category updated successfully!']);

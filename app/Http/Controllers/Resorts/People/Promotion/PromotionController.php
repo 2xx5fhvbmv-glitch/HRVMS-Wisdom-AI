@@ -1181,7 +1181,7 @@ class PromotionController extends Controller
      * only) for promotions approved before this feature existed, so the
      * letter's signature section is never silently blank.
      */
-    private function buildPromotionSignatures(EmployeePromotion $promotion, array $letterhead): array
+    private static function buildPromotionSignatures(EmployeePromotion $promotion, array $letterhead): array
     {
         $signatures = $promotion->approvals
             ->where('status', 'Approved')
@@ -1229,17 +1229,26 @@ class PromotionController extends Controller
             return response()->json(['error' => 'Promotion not found.'], 404);
         }
 
-        $type = $request->type;
-        $resort = Resort::findOrFail($promotion->resort_id);
+        // Template, PDF, storage and mail live in sendLetter(), shared with the effective-date auto-send.
+        $error = self::sendLetter($promotion, (string) $request->type);
+        return $error ? response()->json(['error' => $error], 404) : response()->json(['message' => 'Letter sent successfully.']);
+    }
 
-        // Generate content
+    /**
+     * Promotion letter PDF from the resort's letter template of $type (Common::getLetterheadData wrapper +
+     * frozen approver signatures), or null when the resort has no such template. Shared by send, download
+     * and the auto-send in dispatchEffectiveDateNotifications().
+     */
+    public static function buildLetterPdf(EmployeePromotion $promotion, string $type)
+    {
         $template = ProbationLetterTemplate::where('resort_id', $promotion->resort_id)
-        ->where('type', $type)
-        ->first();
-
+            ->where('type', $type)
+            ->first();
         if (!$template) {
-            return response()->json(['error' => 'Template not found for this resort and type.'], 404);
+            return null;
         }
+        $promotion->loadMissing(['employee.resortAdmin', 'currentPosition.department', 'newPosition.department', 'approvals']);
+        $resort = Resort::findOrFail($promotion->resort_id);
         $placeholders = [
             '{{employee_name}}'       => (string) optional($promotion->employee->resortAdmin)->full_name,
             '{{employee_code}}'       => (string) $promotion->employee->Emp_id,
@@ -1257,34 +1266,39 @@ class PromotionController extends Controller
 
         $letterContent = strtr($template->content, $placeholders);
 
-        // Wrap the HR-authored template content with the resort's
-        // letterhead (header/footer) and the promotion's own per-approver
-        // frozen signatures — same shared wrapper Exit Clearance/Probation/
-        // Employment Verification already use, instead of a bare
-        // Pdf::loadHTML() with no letterhead or signature at all.
         $letterhead = Common::getLetterheadData($promotion->resort_id);
         $pdf = Pdf::loadView('resorts.people.probation.probation_letter_pdf', [
             'letterContent'  => $letterContent,
             'letterhead'     => $letterhead,
             'resort'         => $resort,
             'resortLogo'     => Common::GetResortLogo($promotion->resort_id),
-            'signatures'     => $this->buildPromotionSignatures($promotion, $letterhead),
+            'signatures'     => self::buildPromotionSignatures($promotion, $letterhead),
         ])->setPaper('a4', 'portrait');
         $pdf->getDomPDF()->getOptions()->set('isRemoteEnabled', true);
+        return $pdf;
+    }
 
+    /** Builds, stores and emails the letter and marks it dispatched. Returns an error message, or null once sent. */
+    public static function sendLetter(EmployeePromotion $promotion, string $type): ?string
+    {
+        // DomPDF font subsetting can pass the CLI default 128M (the daily promotions:notify-effective run).
+        $limit = ini_parse_quantity((string) ini_get('memory_limit'));
+        if ($limit > 0 && $limit < 512 * 1024 * 1024) {
+            ini_set('memory_limit', '512M');
+        }
+        $pdf = self::buildLetterPdf($promotion, $type);
+        if (!$pdf) {
+            return 'Template not found for this resort and type.';
+        }
         $pdfPath = 'letters/promotion_' . $type . '_' . $promotion->employee->id . '.pdf';
         Storage::put($pdfPath, $pdf->output());
 
+        Mail::to($promotion->employee->resortAdmin->email)->send(new PromotionLetterMail($promotion, $pdfPath, $type, Resort::findOrFail($promotion->resort_id)));
 
-        // Update employee
+        // After the mail: a failed send must not show the letter as dispatched (nor stop a resend).
         $promotion->letter_dispatched = 'Yes';
-      
         $promotion->save();
-
-        // Send email
-        Mail::to($promotion->employee->resortAdmin->email)->send(new PromotionLetterMail($promotion, $pdfPath, $type, $resort));
-
-        return response()->json(['message' => 'Letter sent successfully.']);
+        return null;
     }
 
     /**
@@ -1312,43 +1326,10 @@ class PromotionController extends Controller
             'modifiedBy'
         ])->where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
 
-        $type = 'promotion';
-        $resort = Resort::findOrFail($promotion->resort_id);
-
-        $template = ProbationLetterTemplate::where('resort_id', $promotion->resort_id)
-            ->where('type', $type)
-            ->first();
-
-        if (!$template) {
+        $pdf = self::buildLetterPdf($promotion, 'promotion');
+        if (!$pdf) {
             abort(404, 'Template not found for this resort and type.');
         }
-
-        $placeholders = [
-            '{{employee_name}}'       => (string) optional($promotion->employee->resortAdmin)->full_name,
-            '{{employee_code}}'       => (string) $promotion->employee->Emp_id,
-            '{{position_title}}'      => (string) optional($promotion->currentPosition)->position_title,
-            '{{Department_title}}'   => (string) optional($promotion->currentPosition->department)->name,
-            '{{resort_name}}'         => (string) $resort->resort_name,
-            '{{date}}'                => now()->format('d M Y'),
-            '{{employment_type}}'     => (string) $promotion->employee->employment_type,
-            '{{new_position}}'         => (string) optional($promotion->newPosition)->position_title,
-            '{{current_department}}' => (string) optional($promotion->currentPosition->department)->name,
-            '{{new_department}}' => (string) optional($promotion->newPosition->department)->name,
-            '{{new_level}}' => (string) $promotion->new_level,
-            '{{effective_date}}' => (string) Carbon::parse($promotion->effective_date)->format('d M Y'),
-        ];
-
-        $letterContent = strtr($template->content, $placeholders);
-
-        $letterhead = Common::getLetterheadData($promotion->resort_id);
-        $pdf = Pdf::loadView('resorts.people.probation.probation_letter_pdf', [
-            'letterContent'  => $letterContent,
-            'letterhead'     => $letterhead,
-            'resort'         => $resort,
-            'resortLogo'     => Common::GetResortLogo($promotion->resort_id),
-            'signatures'     => $this->buildPromotionSignatures($promotion, $letterhead),
-        ])->setPaper('a4', 'portrait');
-        $pdf->getDomPDF()->getOptions()->set('isRemoteEnabled', true);
 
         return $pdf->download('Promotion_Letter_' . ($promotion->employee->Emp_id ?? $promotion->id) . '.pdf');
     }
@@ -2043,6 +2024,18 @@ class PromotionController extends Controller
 
         $promotion->effective_day_notified_at = now();
         $promotion->save();
+
+        // People AI sprint 3: the promotion letter goes out by itself when the promotion takes effect
+        // (people.promotion_letter_auto_send); HR can still resend or download it from the promotion page.
+        // After the save above, so a failed letter never re-runs the day-of notifications tomorrow.
+        if ($promotion->letter_dispatched !== 'Yes' && !empty(optional($employee->resortAdmin)->email)
+            && \App\Services\Policy\PolicyResolver::get('people.promotion_letter_auto_send', $employee)) {
+            try {
+                self::sendLetter($promotion, 'promotion');
+            } catch (\Throwable $e) {
+                \Log::warning('Promotion letter auto-send failed for #' . $promotion->id . ': ' . $e->getMessage());
+            }
+        }
     }
 
     /**

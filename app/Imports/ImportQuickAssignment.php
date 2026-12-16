@@ -97,6 +97,17 @@ class ImportQuickAssignment implements ToModel, WithHeadingRow
             return null;
         }
 
+        // Gender rule (and the same free-bed check) as every other assign path; an employee already housed
+        // must be moved on the Assign screen, not given a second bed here.
+        if ($refusal = \App\Services\BedAssignmentGuard::refusal($existingAssignment->id, $employee->id, $this->resort->resort_id)) {
+            $this->errorMessages[] = "Employee {$empId}: {$refusal}";
+            return null;
+        }
+        if (AssingAccommodation::where('resort_id', $this->resort->resort_id)->where('emp_id', $employee->id)->where('id', '!=', $existingAssignment->id)->exists()) {
+            $this->errorMessages[] = "Employee {$empId} already has a bed; use Move on the Assign screen.";
+            return null;
+        }
+
         // Assign employee to bed
         $existingAssignment->update([
             'emp_id' => $employee->id,

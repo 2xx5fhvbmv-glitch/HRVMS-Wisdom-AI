@@ -1151,6 +1151,10 @@ class EmployeeController extends Controller
                 DB::rollback();
                 return response()->json(['success' => false, 'message' => 'You are not authorized to approve this overtime.'], 403);
             }
+            if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $ParentAttendace->date)) {   // sprint 3 cut-off lock
+                DB::rollback();
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
+            }
 
             if($action =="Rejected")
             {

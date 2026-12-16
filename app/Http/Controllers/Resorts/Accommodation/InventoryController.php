@@ -469,7 +469,8 @@ class InventoryController extends Controller
     public function Inventoryupdated(Request $request)
     {
         $id = base64_decode($request->id);
-        $updateData = ['Quantity' => $request->qty];
+        // Saving the stock count is the inspection: the daily inspection reminder counts from last_inspected_at.
+        $updateData = ['Quantity' => $request->qty, 'last_inspected_at' => now()];
 
         if ($request->filled('ItemName')) {
             $updateData['ItemName'] = $request->ItemName;

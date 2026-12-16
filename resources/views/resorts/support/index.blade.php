@@ -138,6 +138,14 @@
                                 <label for="description" class="form-label">Description <span class="req_span">*</span></label>
                                 <textarea class="form-control" id="description" name="description" placeholder="Type Here..." rows="3" required></textarea>
                             </div>
+                            @if(!empty(session(\App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY)))
+                            <div class="col-12">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="share_ai_chat" value="1" id="share_ai_chat">
+                                    <label class="form-check-label" for="share_ai_chat">Attach my Wisdom AI chat from this session (the support team will be able to read it)</label>
+                                </div>
+                            </div>
+                            @endif
                             <div class="col-12">
                                 <div class="bg-themeGrayLight">
                                     <div class="uploadFileNew-block" id="dropzone-area">

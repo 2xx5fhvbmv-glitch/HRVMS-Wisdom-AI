@@ -281,6 +281,8 @@ class SupportController extends Controller
             'category_id' => $request->category,
             'subject' => $request->subject,
             'description' => $request->description,
+            // Opt-in only: the chat can hold confidential HR data and the ticket is read by the vendor's support console.
+            'ai_transcript' => $request->boolean('share_ai_chat') ? $this->wisdomTranscript($employee, $resort) : null,
             'status' => 'New',
         ]);
 
@@ -356,6 +358,28 @@ class SupportController extends Controller
         }
 
         return response()->json(['success' => true, 'message' => 'Ticket submitted successfully!', 'data' => $ticket]);
+    }
+
+    /**
+     * People AI sprint 3: the user's earlier Wisdom AI chat this session (WisdomChatController::SESSION_KEY; role and
+     * text only, never the lookups) plus who they are, kept on the ticket so support never asks them to repeat it.
+     */
+    private function wisdomTranscript($employee, Resort $resort): ?string
+    {
+        $history = session(\App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY, []);
+        if (empty($history)) {
+            return null;
+        }
+        $role = implode(', ', array_filter([
+            optional($employee->position)->position_title,
+            config('settings.Position_Rank')[$employee->rank ?? ''] ?? null,
+            optional($employee->department)->name,
+        ]));
+        $lines = ['Role: ' . ($role ?: '-'), 'Resort: ' . $resort->resort_name, ''];
+        foreach ($history as $turn) {
+            $lines[] = (($turn['role'] ?? '') === 'assistant' ? 'Wisdom AI: ' : 'User: ') . trim((string) ($turn['content'] ?? ''));
+        }
+        return mb_substr(implode("\n", $lines), 0, 60000);
     }
 
     public function view($ticketId){

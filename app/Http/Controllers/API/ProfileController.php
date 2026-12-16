@@ -287,11 +287,43 @@ class ProfileController extends Controller
       // type.
       $personalInfoFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'dob', 'address_line_1', 'address_line_2', 'passport_number', 'present_address'];
 
+      $submitted = ['personal_phone' => Common::normalizePhone($request->personal_phone)] + $request->only($personalInfoFields);
+
+      // People AI sprint 3: a field outside people.info_update_sensitive_fields (phone, addresses by default) applies
+      // straight away; sensitive ones (name, date of birth, passport) wait for HR, who sees old vs new
+      // (info_update/show_details). Only changed values count. Same column routing as InfoUpdateController approve.
+      $employee  = $this->user->GetEmployee;
+      $sensitive = (array) \App\Services\Policy\PolicyResolver::get('people.info_update_sensitive_fields', $employee);
+      $adminFields = ['first_name', 'middle_name', 'last_name', 'personal_phone', 'address_line_1', 'address_line_2'];
+      $pending = [];
+      DB::transaction(function () use ($submitted, $sensitive, $adminFields, $employee, &$pending) {
+        foreach ($submitted as $key => $value) {
+          $target = in_array($key, $adminFields, true) ? $this->user : $employee;
+          if ($key === 'dob' && !empty($value)) {
+            try { $value = \Carbon\Carbon::parse($value)->format('Y-m-d'); } catch (\Exception $e) {}
+          }
+          if (!in_array($key, $target->getFillable(), true) || trim((string) $target->{$key}) === trim((string) $value)) {
+            continue;
+          }
+          if (in_array($key, $sensitive, true)) {
+            $pending[$key] = $value;
+          } else {
+            $target->{$key} = $value;
+          }
+        }
+        $this->user->save();
+        $employee->save();
+      });
+
+      if (empty($pending)) {
+        return response()->json(['status' => true, 'message' => 'Profile updated successfully.']);
+      }
+
       EmployeeInfoUpdateRequest::create([
         'resort_id'                                   => $this->resort_id,
         'title'                                       => 'Personal Information',
-        'employee_id'                                 =>  $this->user->GetEmployee->id,
-        'info_payload'                                => ['personal_phone' => Common::normalizePhone($request->personal_phone)] + $request->only($personalInfoFields)
+        'employee_id'                                 =>  $employee->id,
+        'info_payload'                                => $pending,
       ]);
 
       // Was fully commented out — HR never found out a mobile user had
@@ -852,63 +884,7 @@ class ProfileController extends Controller
    */
   private function visaDates($employee, string $category): array
   {
-    $out = ['issue_date' => null, 'expiry_date' => null];
-    if (!$employee) {
-      return $out;
-    }
-    $rid = $employee->resort_id;
-    $eid = $employee->id;
-    $day = function ($v) {
-      $v = trim((string) $v);
-      if ($v === '' || str_starts_with($v, '0000') || in_array(strtolower($v), ['unavailable', 'n/a', 'na', 'not available', 'none', '-', '--'], true)) {
-        return null;
-      }
-      try {
-        return \Carbon\Carbon::parse($v)->toDateString();
-      } catch (\Throwable $e) {
-        return null;
-      }
-    };
-    $ocr = function (string $doc, array $keys) use ($rid, $eid) {
-      $raw = VisaEmployeeExpiryData::where('resort_id', $rid)->where('employee_id', $eid)->where('DocumentName', $doc)->latest('id')->value('Ai_extracted_data');
-      $fields = (is_array($raw) ? $raw : (json_decode((string) $raw, true) ?: []))['extracted_fields'] ?? [];
-      $fields = collect(is_array($fields) ? $fields : [])->mapWithKeys(fn ($v, $k) => [strtolower(rtrim(trim((string) $k), ': ')) => $v]);
-      foreach ($keys as $k) {
-        if (!empty($fields[strtolower($k)])) {
-          return $fields[strtolower($k)];
-        }
-      }
-      return null;
-    };
-    $renewal = function (string $model, string $start, string $end) use ($rid, $eid) {
-      $expiry = Common::visaNextDue($model, $rid, $eid, $end, 'desc');
-      $issue = $expiry ? $model::where('resort_id', $rid)->where('employee_id', $eid)->where($end, $expiry)->value($start) : null;
-      return [$issue, $expiry];
-    };
-
-    switch ($category) {
-      case 'Insurance':
-        [$issue, $expiry] = $renewal(\App\Models\EmployeeInsurance::class, 'insurance_start_date', 'insurance_end_date');
-        $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry ?: $ocr('Other', ['Insurance Expiry Date']))];
-        break;
-      case 'Medical_Report':
-        [$issue, $expiry] = $renewal(\App\Models\WorkPermitMedicalRenewal::class, 'start_date', 'end_date');
-        $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry)];
-        break;
-      case 'Visa':
-        $out = ['issue_date' => $day($ocr('Other', ['Visa Issued Date'])), 'expiry_date' => $day($employee->visa_expiry_date ?: $ocr('Other', ['Visa Expiry Date']))];
-        break;
-      case 'Work_Permit_Card':
-        $out = ['issue_date' => null, 'expiry_date' => $day($employee->work_permit_expiry_date ?: $ocr('Other', ['Work Permit Expiry Date (Expiry On)']))];
-        break;
-      case 'Passport_Copy':
-        $out = ['issue_date' => $day($ocr('Passport_Copy', ['Date of Issue'])), 'expiry_date' => $day($ocr('Passport_Copy', ['Date of Expiry', 'Passport Expiry Date']))];
-        break;
-      case 'Work_Permit_Entry_Pass':
-        $out = ['issue_date' => $day($ocr('Work_Permit_Entry_Pass', ['Entry Pass Issued Date'])), 'expiry_date' => $day($ocr('Work_Permit_Entry_Pass', ['Last Entry Allowed']))];
-        break;
-    }
-    return $out;
+    return Common::visaDocumentDates($employee, $category);   // shared with Leave\LeaveTravelGate (W2)
   }
 
 }

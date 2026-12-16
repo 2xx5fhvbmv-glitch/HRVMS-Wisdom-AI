@@ -72,6 +72,8 @@
                 </div>
               @endif
 
+              <div class="mt-3">@include('admin.support._ai_transcript')</div>
+
               {{-- Attachments uploaded with the original ticket --}}
               @php
                 $ticketAttachments = $support->attachments ? json_decode($support->attachments, true) : [];

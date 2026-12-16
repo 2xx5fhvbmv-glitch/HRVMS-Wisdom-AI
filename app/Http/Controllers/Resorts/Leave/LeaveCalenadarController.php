@@ -216,9 +216,11 @@ class LeaveCalenadarController extends Controller
             'rp.position_title as position',
             'rd.name as department',
             'lc.color as backgroundColor',
+            'e.Dept_id as dept_id',
         )->orderBy('el.from_date', 'asc')->get();
 
-        $calendarData = $leaveRequests->map(function ($leave) {
+        $conflicts = $this->leaveConflicts($leaveRequests);
+        $calendarData = $leaveRequests->map(function ($leave) use ($conflicts) {
             return [
                 'id' => $leave->id,
                 'title' => "{$leave->title}",
@@ -231,8 +233,39 @@ class LeaveCalenadarController extends Controller
                 'status' => $leave->leave_status ?? $leave->status ?? '',
                 'total_days' => $leave->total_days ?? 0,
                 'profile_picture' => Common::getResortUserPicture($leave->Admin_Parent_id ?? 0),
+                'conflict' => $conflicts[$leave->id] ?? null,
             ];
         });
         return response()->json($calendarData);
+    }
+
+    /**
+     * Conflict markers, {leave id: reason}, among the leaves the user can see: the same employee booked twice for
+     * overlapping days (the two halves of a combined leave share a flag and are not a clash), or at least
+     * calendar.leave_overlap_threshold colleagues of the same department off at an overlapping time.
+     * Rejected / cancelled leaves neither clash nor get marked.
+     * ponytail: counts colleagues overlapping anywhere in the leave, not per day; O(n^2) over one visible range.
+     */
+    private function leaveConflicts($leaves): array
+    {
+        $threshold = max(1, (int) \App\Services\Policy\PolicyResolver::get('calendar.leave_overlap_threshold', null, null, (int) $this->resort->resort_id));
+        $live = $leaves->reject(fn ($l) => in_array($l->leave_status, ['Rejected', 'Cancelled', 'Canceled'], true))->values();
+        $conflicts = [];
+        foreach ($live as $l) {
+            $overlap = $live->filter(fn ($o) => $o->id !== $l->id && $o->from_date <= $l->to_date && $o->to_date >= $l->from_date);
+            $notes = [];
+            if ($overlap->contains(fn ($o) => $o->emp_id == $l->emp_id && !($l->flag && $o->flag == $l->flag))) {
+                $notes[] = 'Overlaps another leave of the same employee';
+            }
+            $colleagues = $overlap->filter(fn ($o) => $o->emp_id != $l->emp_id && $o->dept_id == $l->dept_id)->unique('emp_id');
+            if ($colleagues->count() >= $threshold) {
+                $names = $colleagues->take(5)->map(fn ($o) => trim("{$o->first_name} {$o->last_name}"))->implode(', ');
+                $notes[] = $colleagues->count() . " colleague(s) in {$l->department} also off: {$names}" . ($colleagues->count() > 5 ? ', ...' : '');
+            }
+            if ($notes) {
+                $conflicts[$l->id] = implode('. ', $notes);
+            }
+        }
+        return $conflicts;
     }
 }

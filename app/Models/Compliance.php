@@ -110,6 +110,32 @@ class Compliance extends Model
         }
     }
 
+    /**
+     * Close a breach once its record is fixed: every still-Pending row of $breachName whose
+     * "resort_id|employee_id" is not in $stillBreachedKeys (the keys a full re-check just found) becomes
+     * Resolved — same marking as ComplianceController::resolveStaleBreaches(). Manually dismissed rows are left alone.
+     * $resortId limits the sweep to one resort (null = all resorts, for checks that scan every resort).
+     */
+    public static function resolveMissing(string $breachName, array $stillBreachedKeys, ?int $resortId = null): int
+    {
+        $still = array_flip($stillBreachedKeys);
+        $closed = 0;
+        self::where('compliance_breached_name', $breachName)
+            ->where('Dismissal_status', 'Pending')
+            ->whereNotNull('employee_id')
+            ->when($resortId, fn ($q) => $q->where('resort_id', $resortId))
+            ->get()
+            ->each(function (self $row) use ($still, &$closed) {
+                if (!isset($still[$row->resort_id . '|' . $row->employee_id])) {
+                    $row->status = 'Resolved';
+                    $row->Dismissal_status = 'Resolved';
+                    $row->save();
+                    $closed++;
+                }
+            });
+        return $closed;
+    }
+
     protected static function booted(): void
     {
         static::creating(function (self $c) {

@@ -3097,10 +3097,8 @@ class TimeAndAttendanceController extends Controller
         if ($requestedDate->gt(Carbon::today())) {
             return response()->json(['success' => false, 'message' => 'Cannot view attendance for a future date.'], 422);
         }
-        $cutoffDay                                          =   PayrollConfig::where('resort_id', $resort_id)->value('cutoff_day') ?? 1;
-        $cutoffPeriod                                       =   Common::getCurrentCutoffPeriod($cutoffDay);
-        if ($requestedDate->lt($cutoffPeriod['start']->copy()->startOfDay())) {
-            return response()->json(['success' => false, 'message' => 'This date falls in a closed payroll period and can no longer be marked.'], 422);
+        if ($lockReason = Common::attendanceLockReason($resort_id, $requestedDate)) {   // sprint 3: one cut-off lock rule for every edit path
+            return response()->json(['success' => false, 'message' => $lockReason], 422);
         }
 
         // Mixed Permanent/Casual/Intern teams — let the manager tell them
@@ -3340,10 +3338,8 @@ class TimeAndAttendanceController extends Controller
             if ($markDate->gt(Carbon::today())) {
                 return response()->json(['success' => false, 'message' => 'Cannot mark attendance for a future date.'], 422);
             }
-            $cutoffDay                                      =   PayrollConfig::where('resort_id', $resort_id)->value('cutoff_day') ?? 1;
-            $cutoffPeriod                                   =   Common::getCurrentCutoffPeriod($cutoffDay);
-            if ($markDate->lt($cutoffPeriod['start']->copy()->startOfDay())) {
-                return response()->json(['success' => false, 'message' => 'This date falls in a closed payroll period and can no longer be marked.'], 422);
+            if ($lockReason = Common::attendanceLockReason($resort_id, $markDate)) {   // sprint 3: one cut-off lock rule for every edit path
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
             }
 
             // Same department scoping as the list: HR/GM/HR-dept mark anyone
@@ -3914,6 +3910,10 @@ class TimeAndAttendanceController extends Controller
             if (!$parentAttendance) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Overtime record not found.'], 404);
+            }
+            if ($lockReason = Common::attendanceLockReason($resort_id, $parentAttendance->date)) {   // sprint 3 cut-off lock
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
             }
 
             $shiftData                                  =   ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();

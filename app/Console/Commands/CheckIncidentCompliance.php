@@ -74,6 +74,9 @@ class CheckIncidentCompliance extends Command
                                 return $incident;
                             });
 
+        // Ministry notified since (or the incident no longer qualifies): close the open breach.
+        Compliance::resolveMissing('Ministry is not Notified yet', array_map(fn ($r) => $r['resort_id'] . '|' . $r['employee_id'], $employees));
+
         // Cron runs daily: skip breaches already recorded (any status, so a
         // dismissed one doesn't come back) and notify HR only for new ones.
         $created = 0;

@@ -117,6 +117,7 @@ use Illuminate\Support\Facades\Route;
 			//Task Delegation
 			Route::get('resort/task-delegation', [App\Http\Controllers\API\LeaveController::class, 'taskDelegation']);
 			Route::post('leave/check-combine', [App\Http\Controllers\API\LeaveController::class, 'checkCombineLeave']);
+			Route::post('leave/travel-check', App\Http\Controllers\API\LeaveTravelCheckController::class); // W2 pre-check while picking dates
 
 			//Transportations
 			Route::get('resort/transportations', [App\Http\Controllers\API\LeaveController::class, 'transportations']);
@@ -124,6 +125,13 @@ use Illuminate\Support\Facades\Route;
 
 		// Home-screen birthdays (LeaveController, but not a Leave feature) — not module-gated.
 		Route::get('resort/upcoming-birthday-list', [App\Http\Controllers\API\LeaveController::class, 'getUpcomingBirthdaysList']);
+
+		//Tasks (F6) — not a resort module; the controller scopes every task to its assignee / creator / HR.
+		Route::get('tasks', [App\Http\Controllers\API\TaskController::class, 'index']);
+		Route::get('tasks/{id}', [App\Http\Controllers\API\TaskController::class, 'show']);
+		Route::post('tasks/{id}/status', [App\Http\Controllers\API\TaskController::class, 'updateStatus']);
+		Route::post('tasks/{id}/comment', [App\Http\Controllers\API\TaskController::class, 'comment']);
+		Route::post('tasks/{id}/complete', [App\Http\Controllers\API\TaskController::class, 'complete']);
 
 		//Boarding Pass (Leave module's Boarding Pass page)
 		Route::middleware('api.module:leave')->group(function () {

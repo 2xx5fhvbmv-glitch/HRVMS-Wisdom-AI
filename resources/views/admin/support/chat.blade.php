@@ -46,6 +46,7 @@
               </div>
             </div>
             <div class="billingInvoiceChart-block">
+              @include('admin.support._ai_transcript')
               <div>
                 <div id="chat-messages" class="chat-messages">
                   @foreach($messages as $msg)

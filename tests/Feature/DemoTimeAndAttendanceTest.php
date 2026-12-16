@@ -90,7 +90,12 @@ class DemoTimeAndAttendanceTest extends TestCase
             ->where('pa.resort_id', $this->resortId)->where('s.ShiftName', 'Morning Shift')->where('pa.Status', 'Present')
             ->where('pa.date', '<', now()->subDays(20)->toDateString())->whereNotNull('pa.CheckingOutTime')
             // an on-time punch (shift starts 04:00; breaks ≤ 60 min) so a 13:30 checkout is always > 8h — a late one leaves no overtime
-            ->where('pa.CheckingTime', '<=', '04:08:59')->first(['pa.*']);
+            ->where('pa.CheckingTime', '<=', '04:08:59')
+            // sprint 3: a day inside a payroll run sent for approval / locked can't be edited — pick an open one
+            ->whereNotExists(fn ($q) => $q->from('payroll as p')->whereColumn('p.resort_id', 'pa.resort_id')
+                ->whereIn('p.status', ['pending_approval', 'approved', 'locked'])
+                ->whereColumn('p.start_date', '<=', 'pa.date')->whereColumn('p.end_date', '>=', 'pa.date'))
+            ->first(['pa.*']);
         $this->assertMatchesRegularExpression('/^\d{2}:\d{2}:\d{2}$/', $day->CheckingTime, 'mobile punches are H:i:s');
         DB::table('employee_overtimes')->where('parent_attendance_id', $day->id)->delete();
         DB::table('parent_attendaces')->where('id', $day->id)

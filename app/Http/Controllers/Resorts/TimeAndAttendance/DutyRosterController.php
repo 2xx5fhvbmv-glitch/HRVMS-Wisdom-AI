@@ -810,6 +810,10 @@ class DutyRosterController extends Controller
         try{
 
             $shift_Date = Carbon::createFromFormat('d/m/Y', $shiftdate)->startOfDay();
+            // The overtime part below rewrites that day's employee_overtimes rows (mass delete, no model guard).
+            if ($Overtime && ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $shift_Date))) {
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
+            }
                 DB::beginTransaction();
                     // Normalize overtime to HH:MM (store on duty_roster_entries so view shows it)
                     $overtimeValue = '00:00';
@@ -1643,6 +1647,9 @@ class DutyRosterController extends Controller
         }
 
         $dateCarbon = Carbon::parse($date);
+        if ($lockReason = Common::attendanceLockReason($resort_id, $dateCarbon)) {
+            return response()->json(['success' => false, 'message' => $lockReason], 422);
+        }
 
         // Check if employee has duty roster entry for this date — was
         // unscoped by resort_id, so it could match another resort's roster

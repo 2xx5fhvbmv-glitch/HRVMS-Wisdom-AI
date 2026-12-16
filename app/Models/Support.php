@@ -18,6 +18,7 @@ class Support extends Model {
         'category_id',
         'subject',
         'description',
+        'ai_transcript',
         'status',
         'attachments',
         'created_by',

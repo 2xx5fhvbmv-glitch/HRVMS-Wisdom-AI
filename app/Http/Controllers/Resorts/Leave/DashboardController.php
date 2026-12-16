@@ -1010,22 +1010,13 @@ class DashboardController extends Controller
                 $leaveRequest->status_class = "badge-themeWarning";
             }
 
-            // Can approve: only if current user has a Pending row in the approval chain or is a delegate
-            $hasCurrentUserPendingRow = $statuses->contains(function ($row) use ($loggedInEmployeeId) {
-                return (int)($row->approver_id ?? 0) === (int)$loggedInEmployeeId && strtolower(trim((string)($row->status ?? ''))) === 'pending';
-            });
-
-            // Check if current user is a delegate for any pending approver
-            $isDelegateForApprover = false;
-            if (!$hasCurrentUserPendingRow) {
-                $pendingApproverIds = $statuses->where('status', 'Pending')->pluck('approver_id')->filter()->toArray();
-                foreach ($pendingApproverIds as $pId) {
-                    if (\App\Helpers\Common::hasDelegationAuthority($loggedInEmployeeId, $pId, $this->resort->resort_id)) {
-                        $isDelegateForApprover = true;
-                        break;
-                    }
-                }
-            }
+            // Can approve: only when it is the current user's turn — the first
+            // Pending stage (statuses are ordered by id) is theirs, or they
+            // cover for its approver today (W1 — same rule as handleLeaveAction)
+            $currentStage = $statuses->firstWhere('status', 'Pending');
+            $hasCurrentUserPendingRow = $currentStage && (int)($currentStage->approver_id ?? 0) === (int)$loggedInEmployeeId;
+            $isDelegateForApprover = $currentStage && !$hasCurrentUserPendingRow && $currentStage->approver_id
+                && \App\Helpers\Common::hasDelegationAuthority($loggedInEmployeeId, $currentStage->approver_id, $this->resort->resort_id);
 
             $leaveRequest->can_approve = (bool)(($hasCurrentUserPendingRow || $isDelegateForApprover) && !$isFullyApproved && strtolower(trim($leaveRequest->status ?? '')) === 'pending');
 

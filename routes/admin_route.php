@@ -121,6 +121,7 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::post('/demo-env/reset', 'DemoEnvController@reset')->middleware('admin.reauth')->name('admin.demo_env.reset');
         Route::get('/resort/edit-permissions/{id}', 'ResortsController@editPermissions')->name('admin.resorts.edit_permissions');
         Route::post('/resort/update-permissions/{id}', 'ResortsController@updatePermissions')->middleware('admin.reauth')->name('admin.resorts.update_permissions');
+        Route::post('/resort/update-approval-flow/{id}', 'ResortsController@updateApprovalFlow')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.update_approval_flow');
 
         // AJAX Route
         Route::get('/get-positions-by-department', 'ResortsController@getPositionsByDepartment');

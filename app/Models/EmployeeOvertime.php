@@ -55,6 +55,10 @@ class EmployeeOvertime extends Model
                 $model->modified_by = $user->id;
             }
         });
+
+        // People AI sprint 3: no overtime edits by a signed-in user once the payroll cycle is closed.
+        self::saving(fn ($model) => ParentAttendace::refuseClosedPeriod($model));
+        self::deleting(fn ($model) => ParentAttendace::refuseClosedPeriod($model));
     }
 
     // Relationships

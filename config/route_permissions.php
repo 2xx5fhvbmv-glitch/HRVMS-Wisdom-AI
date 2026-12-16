@@ -100,6 +100,11 @@ return [
         'resort.employee.uploadCasualIntern'         => ['resort.masterimport.index', 'create'],
         // Lookups every portal user needs; each is resort-scoped in the controller (employee list also department-scoped).
         'resort.employeelist'        => ['*', 'any_authenticated'],
+        // F6 My Tasks: own tasks only, scoped in TaskController / TaskService::canSee.
+        'resort.tasks.index'         => ['*', 'any_authenticated'],
+        'resort.tasks.complete'      => ['*', 'any_authenticated'],
+        'resort.tasks.comment'       => ['*', 'any_authenticated'],
+        'resort.tasks.status'        => ['*', 'any_authenticated'],
         'resort.get.ResortDivision'  => ['*', 'any_authenticated'],
         'resort.get.position'        => ['*', 'any_authenticated'],
         'resort.airports.search'     => ['*', 'any_authenticated'],

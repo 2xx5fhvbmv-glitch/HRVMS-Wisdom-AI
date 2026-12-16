@@ -1470,9 +1470,18 @@
                                 toastr.success(response.message, "Success", {
                                     positionClass: 'toast-bottom-right'
                                 });
+                                // W2 travel gate: documents expiring during / soon after the leave (does not block).
+                                var travelWarnings = response.travel_warnings || [];
+                                if (travelWarnings.length) {
+                                    toastr.warning(travelWarnings.map(function (w) {
+                                        return $('<div>').text(w.doc + ' expires ' + w.expiry_date).html();
+                                    }).join('<br>') + '<br>HR has been told so it can be renewed before you travel.', "Travel documents", {
+                                        positionClass: 'toast-bottom-right', timeOut: 8000
+                                    });
+                                }
                                 window.setTimeout(function() {
                                     window.location.href = response.redirect_url;
-                                }, 2000);
+                                }, travelWarnings.length ? 8000 : 2000);
                             }
                             else{
                                 toastr.error(response.message, "Error", {

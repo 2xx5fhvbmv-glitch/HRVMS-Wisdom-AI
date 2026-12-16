@@ -1249,6 +1249,12 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
     Route::get('mark/notification-list', 'SitesettignsController@NotificationList')->name('resort.Mark.NotificationList');
     Route::delete('notification/notification-destroy/{id}', 'SitesettignsController@NotificationDestory')->name('resort.Mark.NotificationDestory');
 
+    /*** My Tasks (F6) — TaskController scopes every task to its assignee / creator / HR ***/
+    Route::get('tasks', 'TaskController@index')->name('resort.tasks.index');
+    Route::post('tasks/{id}/complete', 'TaskController@complete')->name('resort.tasks.complete');
+    Route::post('tasks/{id}/comment', 'TaskController@comment')->name('resort.tasks.comment');
+    Route::post('tasks/{id}/status', 'TaskController@updateStatus')->name('resort.tasks.status');
+
 
     // Grievance Appeals — Phase 2 of the appeals workflow.
     Route::get('grievance-and-disciplinary/appeals',                   'GrievanceAndDisciplinery\GrievanceAppealController@index')->name('GrievanceAndDisciplinery.Appeals.Index');

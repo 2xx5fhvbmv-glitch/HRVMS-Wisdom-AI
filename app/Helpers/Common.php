@@ -7610,6 +7610,20 @@ class Common
             ->all();
     }
 
+    /**
+     * W1: may this employee approve/reject the leave right now? Same rule as
+     * the web and API handleLeaveAction: the first Pending stage (lowest id)
+     * is theirs, or they cover for its approver today. Callers check the
+     * leave itself is still Pending.
+     */
+    public static function canActOnLeaveNow(int $leaveId, ?int $employeeId, int $resortId): bool
+    {
+        $approverId = (int) \App\Models\EmployeeLeaveStatus::where('leave_request_id', $leaveId)
+            ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+        return $employeeId && $approverId
+            && ($approverId === (int) $employeeId || self::hasDelegationAuthority($employeeId, $approverId, $resortId));
+    }
+
     public static function buildLeaveApprovalFlow(int $leaveId, ?int $viewerEmployeeId): array
     {
         $overallStatus = \App\Models\EmployeeLeave::where('id', $leaveId)->value('status') ?? 'Pending';
@@ -8846,6 +8860,74 @@ class Common
         // Everything is settled (or there's no Status column) — show the latest
         // known date so the overview column still reflects the current expiry.
         return (clone $base)->orderBy($dateCol, 'desc')->value($dateCol);
+    }
+
+    /**
+     * issue_date / expiry_date (Y-m-d or null) for one visa category (Insurance, Medical_Report, Visa, Work_Permit_Card,
+     * Passport_Copy, Work_Permit_Entry_Pass). Structured columns first — the same ones the web visa screens read
+     * (employee_insurances, work_permit_medical_renewals via visaNextDue; employees.visa_expiry_date /
+     * work_permit_expiry_date) — and the AI-extracted document fields only where no column exists (passport, entry
+     * pass, visa issue date). Moved from API ProfileController::visaDates; also used by Leave\LeaveTravelGate.
+     */
+    public static function visaDocumentDates($employee, string $category): array
+    {
+        $out = ['issue_date' => null, 'expiry_date' => null];
+        if (!$employee) {
+            return $out;
+        }
+        $rid = $employee->resort_id;
+        $eid = $employee->id;
+        $day = function ($v) {
+            $v = trim((string) $v);
+            if ($v === '' || str_starts_with($v, '0000') || in_array(strtolower($v), ['unavailable', 'n/a', 'na', 'not available', 'none', '-', '--'], true)) {
+                return null;
+            }
+            try {
+                return \Carbon\Carbon::parse($v)->toDateString();
+            } catch (\Throwable $e) {
+                return null;
+            }
+        };
+        $ocr = function (string $doc, array $keys) use ($rid, $eid) {
+            $raw = \App\Models\VisaEmployeeExpiryData::where('resort_id', $rid)->where('employee_id', $eid)->where('DocumentName', $doc)->latest('id')->value('Ai_extracted_data');
+            $fields = (is_array($raw) ? $raw : (json_decode((string) $raw, true) ?: []))['extracted_fields'] ?? [];
+            $fields = collect(is_array($fields) ? $fields : [])->mapWithKeys(fn ($v, $k) => [strtolower(rtrim(trim((string) $k), ': ')) => $v]);
+            foreach ($keys as $k) {
+                if (!empty($fields[strtolower($k)])) {
+                    return $fields[strtolower($k)];
+                }
+            }
+            return null;
+        };
+        $renewal = function (string $model, string $start, string $end) use ($rid, $eid) {
+            $expiry = self::visaNextDue($model, $rid, $eid, $end, 'desc');
+            $issue = $expiry ? $model::where('resort_id', $rid)->where('employee_id', $eid)->where($end, $expiry)->value($start) : null;
+            return [$issue, $expiry];
+        };
+
+        switch ($category) {
+            case 'Insurance':
+                [$issue, $expiry] = $renewal(\App\Models\EmployeeInsurance::class, 'insurance_start_date', 'insurance_end_date');
+                $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry ?: $ocr('Other', ['Insurance Expiry Date']))];
+                break;
+            case 'Medical_Report':
+                [$issue, $expiry] = $renewal(\App\Models\WorkPermitMedicalRenewal::class, 'start_date', 'end_date');
+                $out = ['issue_date' => $day($issue), 'expiry_date' => $day($expiry)];
+                break;
+            case 'Visa':
+                $out = ['issue_date' => $day($ocr('Other', ['Visa Issued Date'])), 'expiry_date' => $day($employee->visa_expiry_date ?: $ocr('Other', ['Visa Expiry Date']))];
+                break;
+            case 'Work_Permit_Card':
+                $out = ['issue_date' => null, 'expiry_date' => $day($employee->work_permit_expiry_date ?: $ocr('Other', ['Work Permit Expiry Date (Expiry On)']))];
+                break;
+            case 'Passport_Copy':
+                $out = ['issue_date' => $day($ocr('Passport_Copy', ['Date of Issue'])), 'expiry_date' => $day($ocr('Passport_Copy', ['Date of Expiry', 'Passport Expiry Date']))];
+                break;
+            case 'Work_Permit_Entry_Pass':
+                $out = ['issue_date' => $day($ocr('Work_Permit_Entry_Pass', ['Entry Pass Issued Date'])), 'expiry_date' => $day($ocr('Work_Permit_Entry_Pass', ['Last Entry Allowed']))];
+                break;
+        }
+        return $out;
     }
 
     /**
@@ -13357,6 +13439,45 @@ class Common
         ];
     }
 
+    /**
+     * Why attendance / overtime dated $date can no longer be edited, or null while it can (People AI sprint 3).
+     * Closed as soon as a payroll run covering $date has gone for approval or been locked; and, only when a resort sets
+     * payroll.attendance_lock_grace_days (empty by default), once its cycle's cut-off is more than that many days ago.
+     * Enforced on every edit path by the ParentAttendace / EmployeeOvertime model guards + assertAttendanceOpen().
+     */
+    public static function attendanceLockReason($resortId, $date): ?string
+    {
+        if (!$resortId || empty($date)) {
+            return null;
+        }
+        try {
+            $day = Carbon::parse($date)->startOfDay();
+        } catch (\Throwable $e) {
+            return null;
+        }
+        $cutoffDay = max(1, (int) (\App\Models\PayrollConfig::where('resort_id', $resortId)->value('cutoff_day') ?? 1));
+        // Same cycle rule as getCurrentCutoffPeriod(): a cycle runs cutoff+1 of one month to the cutoff day of the next.
+        $cycleEnd = $day->day <= min($cutoffDay, $day->daysInMonth) ? $day->copy() : $day->copy()->startOfMonth()->addMonthNoOverflow();
+        $cycleEnd->day(min($cutoffDay, $cycleEnd->daysInMonth));
+        // Time-based lock is opt-in per resort: empty policy = off (HR often fixes attendance days after cut-off, before the run).
+        $grace = \App\Services\Policy\PolicyResolver::get('payroll.attendance_lock_grace_days', null, null, (int) $resortId);
+        if ($grace !== null && $grace !== '' && Carbon::today()->gt($cycleEnd->copy()->addDays(max(0, (int) $grace)))) {
+            return 'Attendance for ' . $day->format('d M Y') . ' belongs to a closed payroll cycle (cut-off ' . $cycleEnd->format('d M Y') . ') and can no longer be changed.';
+        }
+        $inRun = DB::table('payroll')->where('resort_id', $resortId)
+            ->whereIn('status', ['pending_approval', 'approved', 'locked'])
+            ->whereDate('start_date', '<=', $day)->whereDate('end_date', '>=', $day)->exists();
+        return $inRun ? 'Payroll covering ' . $day->format('d M Y') . ' has been sent for approval or locked, so its attendance and overtime can no longer be changed.' : null;
+    }
+
+    /** Throws AttendancePeriodLockedException (rendered as a 422 with the reason) when attendanceLockReason() is set. */
+    public static function assertAttendanceOpen($resortId, $date): void
+    {
+        if ($reason = self::attendanceLockReason($resortId, $date)) {
+            throw new \App\Exceptions\AttendancePeriodLockedException($reason);
+        }
+    }
+
     public static function convertToWords($amount)
     {
         $fmt = new NumberFormatter('en', NumberFormatter::SPELLOUT);
@@ -14819,6 +14940,10 @@ class Common
      */
     public static function mirrorAttendanceOvertimeDecision($parentAttendanceId, string $status, $approverAdminId, $note = null): void
     {
+        $day = \App\Models\ParentAttendace::whereKey($parentAttendanceId)->first(['resort_id', 'date']);
+        if ($day) {
+            self::assertAttendanceOpen($day->resort_id, $day->date); // mass update below skips the model guard
+        }
         $update = ['status' => strtolower($status)];
         if ($status === 'Approved') {
             $update += ['approved_by' => $approverAdminId, 'approved_at' => now()];

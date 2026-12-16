@@ -23,6 +23,7 @@ use App\Models\ResortBenifitGrid;
 use App\Models\ResortSiteSettings;
 use App\Models\EmployeeTravelPass;
 use App\Models\EmployeeLeaveStatus;
+use App\Services\Approval\ApprovalChainResolver;
 use App\Models\PublicHoliday;
 use App\Models\ParentAttendace;
 use App\Models\ChildAttendace;
@@ -656,14 +657,10 @@ class LeaveController extends Controller
                     $leaveAllocation = Common::prorateLeaveByJoiningDate($leaveAllocation, $leaveRequest->joining_date ?? null, $leaveRequest->leave_category_id);
                     $leaveRequest->available_balance = $leaveAllocation - $leavesTaken;
 
-                    // Can approve: only if current user has a Pending row in the approval chain
+                    // Can approve: only when it is the current user's turn (W1 — same rule as handleLeaveAction)
                     $statusVal = $leaveRequest->status ?? $leaveRequest->leave_status ?? '';
                     $leaveIsPending = strtolower(trim((string)$statusVal)) === 'pending';
-                    $hasPendingRow = \App\Models\EmployeeLeaveStatus::where('leave_request_id', $leaveRequest->id)
-                        ->where('approver_id', $loggedInEmployeeId)
-                        ->where('status', 'Pending')
-                        ->exists();
-                    $leaveRequest->can_approve = (bool)($hasPendingRow && $leaveIsPending);
+                    $leaveRequest->can_approve = $leaveIsPending && Common::canActOnLeaveNow((int) $leaveRequest->id, (int) $loggedInEmployeeId, (int) $resort_id);
 
                     return $leaveRequest;
                 });
@@ -690,14 +687,11 @@ class LeaveController extends Controller
                             })->all();
                     });
 
-                // can_approve: only if current user has a Pending row in the approval chain
-                $finalLeaveIds = $finalLeaveRequests->pluck('id')->toArray();
-                $finalLeaveIdsWithPending = $finalLeaveIds ? EmployeeLeaveStatus::whereIn('leave_request_id', $finalLeaveIds)->where('approver_id', $loggedInEmployeeId)->where('status', 'Pending')->pluck('leave_request_id')->toArray() : [];
-                $finalLeaveRequests->each(function ($request) use ($loggedInEmployeeId, $finalLeaveIdsWithPending) {
-                    $hasPendingRow = in_array($request->id, $finalLeaveIdsWithPending);
+                // can_approve: only when it is the current user's turn (W1 — same rule as handleLeaveAction)
+                $finalLeaveRequests->each(function ($request) use ($loggedInEmployeeId, $resort_id) {
                     $statusVal = $request->status ?? $request->leave_status ?? '';
                     $leaveIsPending = strtolower(trim((string)$statusVal)) === 'pending';
-                    $request->can_approve = (bool)($hasPendingRow && $leaveIsPending);
+                    $request->can_approve = $leaveIsPending && Common::canActOnLeaveNow((int) $request->id, (int) $loggedInEmployeeId, (int) $resort_id);
                 });
 
                 $show_department_filter = $canViewWholeResort;
@@ -1253,36 +1247,10 @@ class LeaveController extends Controller
             ]);
         }
 
-        // Can approve: (1) applicant's reporting_to, (2) applicant is GM and current user is HR/EXCOM/HOD, (3) current user has a Pending status row, (4) HR/EXCOM can approve any pending leave
-        $reportingToInt = (int)($leaveDetail->applicant_reporting_to ?? $leaveDetail->reporting_to ?? 0);
-        $currentUserRank = trim((string)($employee->rank ?? ''));
-        $applicantRankStr = trim((string)($leaveDetail->rank ?? ''));
-        $isReportingManager = $reportingToInt > 0 && $reportingToInt === (int)$employee->id;
-        $isGMLeaveApprover = ($applicantRankStr === '8') && in_array($currentUserRank, ['1', '2', '3'], true);
-        $rankConfig = config('settings.Position_Rank');
-        $currentUserRankLabel = $rankConfig[$currentUserRank] ?? '';
-        $isHROrExcom = in_array($currentUserRankLabel, ['HR', 'EXCOM', 'GM']);
+        // W1: show Approve/Reject only to whoever handleLeaveAction will let act
+        // now — the first Pending stage's approver, or their delegate today.
         $leaveIsPending = strtolower(trim($leaveDetail->status ?? '')) === 'pending';
-        $currentUserHasPendingStatus = EmployeeLeaveStatus::where('leave_request_id', $decodedId)
-            ->where('status', 'Pending')
-            ->where('approver_id', $employee->id)
-            ->exists();
-
-        // Check if current user is a delegate for any pending approver in the chain
-        $isDelegateForPendingApprover = false;
-        if (!$currentUserHasPendingStatus && !$isHROrExcom) {
-            $pendingApproverIds = EmployeeLeaveStatus::where('leave_request_id', $decodedId)
-                ->where('status', 'Pending')
-                ->pluck('approver_id')->toArray();
-            foreach ($pendingApproverIds as $pId) {
-                if (Common::hasDelegationAuthority($employee->id, $pId, $resort_id)) {
-                    $isDelegateForPendingApprover = true;
-                    break;
-                }
-            }
-        }
-
-        $canApproveThisLeave = (bool)(($isReportingManager || $isGMLeaveApprover || $currentUserHasPendingStatus || $isHROrExcom || $isDelegateForPendingApprover) && $leaveIsPending);
+        $canApproveThisLeave = $leaveIsPending && Common::canActOnLeaveNow((int) $decodedId, (int) $employee->id, (int) $resort_id);
 
         // Fetch departure pass (travel pass) linked to this leave, if any
         $departurePass = EmployeeTravelPass::where('leave_request_id', $decodedId)
@@ -1927,6 +1895,7 @@ class LeaveController extends Controller
                     'status' => "Pending",
                     'is_paid_override' => $targetIsCasualOrIntern ? $request->is_paid_override : null,
                 ]);
+                $travelWarnings[$leave->id] = \App\Services\Leave\LeaveTravelGate::attach($leave, $applicantEmployeeRecord, $leaveDetails); // W2: warns, never blocks
 
                 // Save transportation and dates if provided
                 if ($request->has('transportation')) {
@@ -2210,6 +2179,23 @@ class LeaveController extends Controller
                     }
                 }
 
+                // Decision 1 / W1: a resort on a configured chain uses its
+                // steps instead of the rank chain above; either way a leave
+                // with no approver (clinic staff aside) goes to the HR head
+                // instead of staying Pending forever.
+                $chainSteps = ApprovalChainResolver::approversFor($applicantEmployeeRecord, 'leave');
+                if ($chainSteps !== null) {
+                    // The clinic stage (sick / maternity) still acts first; the
+                    // configured steps replace only the rank-based approvers.
+                    $clinicStage = $approvalFlow->filter(fn ($a) => (int) $a->rank === 12)->unique('id');
+                    $approvalFlow = $clinicStage->concat(collect($chainSteps)->map(fn ($s) => (object) $s)
+                        ->reject(fn ($s) => $clinicStage->contains('id', $s->id)))->values();
+                }
+                if ($approvalFlow->reject(fn ($a) => (int) $a->rank === 12)->isEmpty()
+                    && ($hrHead = ApprovalChainResolver::hrHead($resort_id, $emp_id))) {
+                    $approvalFlow->push($hrHead);
+                }
+
                 // Log the approvers for the leave request
                 foreach ($approvalFlow as $approver) {
                     EmployeeLeaveStatus::create([
@@ -2259,6 +2245,7 @@ class LeaveController extends Controller
             }
 
             DB::commit();
+            \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
 
             // ── Notifications after leave submission ──
             try {
@@ -2267,8 +2254,9 @@ class LeaveController extends Controller
                 $leaveFromFormatted = Common::formatDate($fromDate);
                 $leaveToFormatted = Common::formatDate($toDate);
 
-                // Notify each approver in the chain
-                foreach ($approvalFlow as $approver) {
+                // Notify each approver in the chain (configured chain: only the
+                // first — handleLeaveAction notifies the next on each approval)
+                foreach ((isset($chainSteps) && $chainSteps !== null) ? $approvalFlow->take(1) : $approvalFlow as $approver) {
                     $approverEmp = Employee::find($approver->id);
                     if ($approverEmp) {
                         Common::notifyEmployees(
@@ -2338,6 +2326,7 @@ class LeaveController extends Controller
                 'day_off_days_taken' => $dayOffSplitQty,
                 'day_off_balance_before' => $dayOffBalanceBefore,
                 'day_off_balance_after' => max(0, $dayOffBalanceBefore - $dayOffSplitQty),
+                'travel_warnings' => array_merge(...array_values($travelWarnings ?? [])), // W2
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -2747,6 +2736,9 @@ class LeaveController extends Controller
 
         for ($date = $from->copy(); $date->lte($to); $date->addDay()) {
             $dateStr = $date->format('Y-m-d');
+            if (Common::attendanceLockReason($resortId, $dateStr)) {
+                continue;   // closed payroll cycle: attendance is frozen (sprint 3 cut-off lock); still mark the open days
+            }
 
             $parentAttendance = ParentAttendace::where('resort_id', $resortId)
                 ->where('Emp_id', $empId)
@@ -2850,70 +2842,61 @@ class LeaveController extends Controller
             ], 200);
         }
 
-        // Check if current user has a pending approval row in the chain
-        $currentUserPendingStatus = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
-            ->where('approver_id', $currentApproverId)
-            ->where('status', 'Pending')
-            ->exists();
-
-        // Check if current user is a delegate for any pending approver in this chain
-        $delegateForApproverId = null;
-        if (!$currentUserPendingStatus) {
-            $pendingApproverIds = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
-                ->where('status', 'Pending')
-                ->pluck('approver_id')
-                ->toArray();
-
-            foreach ($pendingApproverIds as $pendingApproverId) {
-                if (Common::hasDelegationAuthority($currentApproverId, $pendingApproverId, $this->resort->resort_id)) {
-                    $delegateForApproverId = $pendingApproverId;
-                    break;
-                }
-            }
+        if (!in_array($action, ['Approved', 'Rejected'], true)) {
+            return response()->json(['status' => 'error', 'message' => 'Invalid action.'], 200);
         }
 
-        $isDelegateApprover = ($delegateForApproverId !== null);
-        $isHROrExcom = false; // Approval is now purely chain-based
+        // W1: approvals run in chain order, like the mobile API — only the
+        // first Pending row (lowest id, the order the rows were created in)
+        // may act: its approver, or someone covering for them today.
+        $currentStep = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
+            ->where('status', 'Pending')
+            ->orderBy('id')
+            ->first();
+        $isDelegateApprover = $currentStep
+            && (int) $currentStep->approver_id !== (int) $currentApproverId
+            && Common::hasDelegationAuthority($currentApproverId, $currentStep->approver_id, $this->resort->resort_id);
 
-        // If the current user doesn't have a pending row and is not a delegate — block
-        if (!$currentUserPendingStatus && !$isDelegateApprover) {
+        if (!$currentStep || ((int) $currentStep->approver_id !== (int) $currentApproverId && !$isDelegateApprover)) {
             $actionname = ($action == "Rejected") ? "reject" : "approve";
+            $inChain = EmployeeLeaveStatus::where('leave_request_id', $leaveId)->where('status', 'Pending')
+                ->where('approver_id', $currentApproverId)->exists();
             return response()->json([
                 'status' => 'error',
-                'message' => "You cannot $actionname this request. You are not in the approval chain or your approval is not pending.",
+                'message' => $inChain
+                    ? "You cannot $actionname this request yet. It must first be actioned by the previous approver."
+                    : "You cannot $actionname this request. You are not in the approval chain or your approval is not pending.",
             ], 403);
         }
 
-        // Approval is chain-based only: user must have a Pending row or be a delegate for one
         $applicant = Employee::find($leave->emp_id);
-        $hasCurrentUserPendingRow = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
-            ->where('approver_id', $currentApproverId)
-            ->where('status', 'Pending')
-            ->exists();
-
-        if (!$applicant || (!$hasCurrentUserPendingRow && !$isDelegateApprover)) {
+        if (!$applicant) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'You are not in the approval chain for this leave request.',
             ], 403);
         }
 
-        // Determine which approver_id to update in the chain
-        $effectiveApproverId = $isDelegateApprover ? $delegateForApproverId : $currentApproverId;
         $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : '';
 
-        // Update approval chain records — only the effective approver's row
-        EmployeeLeaveStatus::where('leave_request_id', $leave->id)
-            ->where('approver_id', $effectiveApproverId)
-            ->where('status', 'Pending')
+        // Update approval chain records — only the current step's row
+        EmployeeLeaveStatus::where('id', $currentStep->id)
             ->update([
                 'status'     => $action,
                 'comments'   => ($comments ?? '') . $delegateComment,
                 'approved_at'=> now(),
             ]);
 
+        $usesSteps = ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave');
+
         if ($action == 'Approved') {
             $pendingCount = EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->count();
+            // HR/GM shortcut-approve, legacy chain only — same as the API: an
+            // HR (rank 3) or GM (rank 8) stage approving finalizes the leave;
+            // later stages are left as they are. A configured chain runs every step.
+            if (!$usesSteps && in_array((int) $currentStep->approver_rank, [3, 8], true)) {
+                $pendingCount = 0;
+            }
             if ($pendingCount === 0) {
                 $leave->status = 'Approved';
                 $leave->save();
@@ -2978,14 +2961,58 @@ class LeaveController extends Controller
                         'Leave',
                         $leave->id
                     );
+
+                    // Configured chain: the next approver was not told at
+                    // submit (legacy chains notify every approver then).
+                    if ($usesSteps) {
+                        $nextApproverId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                            ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+                        if ($nextApproverId) {
+                            Common::notifyEmployees(
+                                $leave->resort_id,
+                                [(int) $nextApproverId],
+                                'Leave Approval Required',
+                                $applicantName . ' has applied for leave from ' . $leaveFrom . ' to ' . $leaveTo . '. Please review.',
+                                'Leave',
+                                $leave->id
+                            );
+                        }
+                    }
                 }
             } catch (\Exception $notifEx) {
                 \Log::warning('Leave approval notification error: ' . $notifEx->getMessage());
             }
 
+            \App\Services\Leave\LeaveTravelGate::onApproved($leave->fresh()); // W2: renewal task once fully approved
+
             return response()->json([
                 'status'  => 'success',
                 'message' => $pendingCount === 0 ? 'Leave approved successfully.' : 'Leave approved at your level. Awaiting next approval.',
+            ], 200);
+        } elseif ($action === 'Rejected' && (int) $currentStep->approver_rank === 12) {
+            // Clinic staff stage (rank 12) can comment but never rejects the
+            // leave — same as the API: its row is marked, the chain moves on.
+            if ($usesSteps) {
+                try {
+                    $nextApproverId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                        ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+                    if ($nextApproverId) {
+                        Common::notifyEmployees(
+                            $leave->resort_id,
+                            [(int) $nextApproverId],
+                            'Leave Approval Required',
+                            'A leave request is awaiting your approval.',
+                            'Leave',
+                            $leave->id
+                        );
+                    }
+                } catch (\Exception $notifEx) {
+                    \Log::warning('Leave clinic-review notification error: ' . $notifEx->getMessage());
+                }
+            }
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Clinic review recorded. The leave moves to the next approver.',
             ], 200);
         } elseif ($action === 'Rejected') {
             // Rejection at any level rejects the entire leave

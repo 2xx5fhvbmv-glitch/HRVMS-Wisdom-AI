@@ -217,28 +217,9 @@ class AnnouncementController extends Controller
 
         $announcement->save();
 
-        // // 🔔 Send notification only for Published and Scheduled
-        if (in_array($announcement->status, ['Published'])) {
-            $employee = Employee::findOrFail($announcement->employee_id);
-            $title = 'New Announcement: ' . $announcement->category->name;
-            $msg ='Congratulations ' . $announcement->employee->resortAdmin->full_name . '! ' . $announcement->message;
-            $moduleName = "People - Announcement";
-
-            $deviceToken = $employee->device_token;
-            $body = $msg;
-
-            
-            Common::sendPushNotificationForMobile([$deviceToken], $title, $body, $moduleName, NULL,NULL,NULL,NULL); 
-            
-            event(new ResortNotificationEvent(Common::nofitication(
-                $announcement->resort_id,
-                10,
-                $title,
-                $msg,
-                '0',
-                $announcement->employee_id,
-                $moduleName
-            )));
+        // Scheduled ones notify when announcements:publish-scheduled publishes them.
+        if ($announcement->status === 'Published') {
+            self::notifyPublished($announcement);
         }
         
 
@@ -332,27 +313,9 @@ class AnnouncementController extends Controller
 
         $announcement->save();
 
-         // 🔔 Send notification only for Published and Scheduled
-        if (in_array($announcement->status, ['Published'])) {
-            $employee = Employee::findOrFail($announcement->employee_id);
-
-            $title = 'New Announcement: ' . $announcement->category->name;
-            $msg = 'Congratulations ' . $announcement->employee->resortAdmin->full_name . '! ' . $announcement->message;
-            $moduleName = "People - Announcement";
-
-            $deviceToken = $employee->device_token;
-            $body = $msg;
-
-            Common::sendPushNotificationForMobile([$deviceToken], $title, $body, $moduleName,NULL,NULL,NULL,NULL);
-
-            event(new ResortNotificationEvent(Common::nofitication(
-                $announcement->resort_id,
-                10,
-                $title,
-                $msg,
-                $announcement->employee_id,
-                $moduleName
-            )));
+        // Only when it goes live (or now names someone else): editing a live one must not re-notify.
+        if ($announcement->status === 'Published' && $announcement->wasChanged(['status', 'employee_id'])) {
+            self::notifyPublished($announcement);
         }
 
         return response()->json([
@@ -360,6 +323,28 @@ class AnnouncementController extends Controller
             'message' => 'Announcement saved successfully as ' . $request->action_type,
             'redirect_url'=>route('people.announcements')
         ]);
+    }
+
+    /**
+     * In-app + push notice to the employee the announcement is about, once it goes live: Publish Now (store /
+     * update) or the scheduled run (announcements:publish-scheduled). Never throws.
+     */
+    public static function notifyPublished(Announcement $announcement): void
+    {
+        try {
+            $announcement->loadMissing(['category', 'employee.resortAdmin']);
+            Common::notifyEmployees(
+                $announcement->resort_id,
+                [$announcement->employee_id],
+                'New Announcement: ' . optional($announcement->category)->name,
+                'Congratulations ' . optional(optional($announcement->employee)->resortAdmin)->full_name . '! ' . $announcement->message,
+                'People - Announcement',
+                $announcement->id,
+                'announcement'
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Announcement #' . $announcement->id . ' notification failed: ' . $e->getMessage());
+        }
     }
 
     public function view($id)

@@ -1029,9 +1029,13 @@ class AccommodationController extends Controller
         if (isset($this->user->GetEmployee) && (int) $emp_id === (int) $this->user->GetEmployee->id) {
             return response()->json(['success' => false, 'message' => 'You cannot assign accommodation to yourself.'], 403);
         }
-
         try {
             DB::beginTransaction();
+            // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($assignId, $emp_id, $this->resort_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $refusal], 422);
+            }
 
             $anyAssigned                                    =   AssingAccommodation::where('emp_id', $emp_id)->where('resort_id', $this->resort_id)->first();
             if (!$anyAssigned) {
@@ -1200,9 +1204,13 @@ class AccommodationController extends Controller
         if ($oldBed->id == $newBed->id) {
             return response()->json(['success' => false, 'message' => 'Employee is already assigned to this bed.'], 422);
         }
-
         try {
             DB::beginTransaction();
+            // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($newBed->id, $emp_id, $this->resort_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $refusal], 422);
+            }
 
             $oldAvailableAccommodationId = $oldBed->available_a_id;
             $oldEffectedDate = $oldBed->effected_date;

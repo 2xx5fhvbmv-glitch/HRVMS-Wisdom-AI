@@ -26,12 +26,13 @@ class Kernel extends ConsoleKernel
         $schedule->command('links:survey-reminder-notification')->dailyAt('09:00');
         $schedule->command('incident:send-meeting-reminders')->dailyAt('09:00');
         $schedule->command('wisdom:sync-policies')->hourly()->withoutOverlapping();
-        $schedule->command('announcements:publish-scheduled')->daily(); // or hourly()
+        $schedule->command('announcements:publish-scheduled')->hourly(); // was daily (midnight): one scheduled for today waited a day
         $schedule->command('monthly-check-in:update-status')->hourly();
         $schedule->command('links:onboarding-new-emp-hire-notification')->dailyAt('09:00');
         $schedule->command('weekly:CheckExtraHours')->weeklyOn(1, '00:00');
         $schedule->command('Daily:CheckExtraHours')->daily();
-        $schedule->command('Monthly:CheckEveryVisaModule')->monthly();
+        // Daily (was monthly) so a renewed visa's breach closes itself the next morning; the command skips duplicates.
+        $schedule->command('Monthly:CheckEveryVisaModule')->dailyAt('07:00');
         $schedule->command('Daily:CheckVisaExpiryReminders')->dailyAt('09:00');
         // Guardrail #2 from docs/notification-guardrails.md — surfaces push
         // failures (bad FCM creds, JWT/OAuth errors, silently-dropped
@@ -67,6 +68,8 @@ class Kernel extends ConsoleKernel
         // nothing ever cleaned up; sweep anything older than an hour.
         $schedule->command('payroll:cleanup-payslip-pdfs')->hourly();
         $schedule->command('filemanagement:cleanup-temp-files')->hourly();
+        // F6 task module: day-before reminders + one overdue alert for high/urgent tasks.
+        $schedule->command('tasks:remind')->dailyAt('08:30');
 
 
 
