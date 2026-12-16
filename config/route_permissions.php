@@ -102,6 +102,7 @@ return [
         'resort.employeelist'        => ['*', 'any_authenticated'],
         // F6 My Tasks: own tasks only, scoped in TaskController / TaskService::canSee.
         'resort.tasks.index'         => ['*', 'any_authenticated'],
+        'resort.tasks.store'         => ['*', 'any_authenticated'],   // TaskService::assignableQuery decides the assignee
         'resort.tasks.complete'      => ['*', 'any_authenticated'],
         'resort.tasks.comment'       => ['*', 'any_authenticated'],
         'resort.tasks.status'        => ['*', 'any_authenticated'],

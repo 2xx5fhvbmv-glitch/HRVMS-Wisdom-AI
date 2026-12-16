@@ -1251,6 +1251,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
 
     /*** My Tasks (F6) — TaskController scopes every task to its assignee / creator / HR ***/
     Route::get('tasks', 'TaskController@index')->name('resort.tasks.index');
+    Route::post('tasks', 'TaskController@store')->name('resort.tasks.store');
     Route::post('tasks/{id}/complete', 'TaskController@complete')->name('resort.tasks.complete');
     Route::post('tasks/{id}/comment', 'TaskController@comment')->name('resort.tasks.comment');
     Route::post('tasks/{id}/status', 'TaskController@updateStatus')->name('resort.tasks.status');

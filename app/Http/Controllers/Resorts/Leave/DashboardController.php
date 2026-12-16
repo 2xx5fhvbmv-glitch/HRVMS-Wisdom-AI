@@ -116,7 +116,7 @@ class DashboardController extends Controller
 
         $show_department_filter = $isFromHRDepartment;
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id, $isFromHRDepartment ? null : $userDeptId);
-        return view('resorts.leaves.dashboard.admin-dashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.admin-dashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
     }
 
     public function HR_Dashobard()
@@ -213,7 +213,7 @@ class DashboardController extends Controller
         // AI Insights (cached, 2-day refresh) — resort-wide for HR.
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id);
 
-        return view('resorts.leaves.dashboard.hrdashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.hrdashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
     }
 
     /**
@@ -495,7 +495,34 @@ class DashboardController extends Controller
         });
 
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id, $isFromHRDepartment ? null : $hodDeptId);
-        return view('resorts.leaves.dashboard.hoddashboard', compact('page_header','page_title', 'upcomingHolidays', 'todayBirthdays', 'tomorrowBirthdays', 'resort_departments', 'total_applied_leaves', 'total_approved_leaves', 'total_pending_leaves', 'total_rejected_leaves', 'show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.hoddashboard', compact('page_header','page_title', 'upcomingHolidays', 'todayBirthdays', 'tomorrowBirthdays', 'resort_departments', 'total_applied_leaves', 'total_approved_leaves', 'total_pending_leaves', 'total_rejected_leaves', 'show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
+    }
+
+    /**
+     * A4 "Expat travel risks" widget: Pending / Approved leaves not yet over whose travel check flagged a document
+     * (employees_leaves.travel_warnings), department-scoped like every other list.
+     */
+    private function travelRisks()
+    {
+        $deptIds = Common::getScopedDepartmentIds();
+        if ($deptIds === []) {
+            return collect();
+        }
+        return DB::table('employees_leaves as el')
+            ->join('employees as e', 'e.id', '=', 'el.emp_id')
+            ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->leftJoin('leave_categories as lc', 'lc.id', '=', 'el.leave_category_id')
+            ->where('el.resort_id', $this->resort->resort_id)->where('e.resort_id', $this->resort->resort_id)
+            ->whereIn('el.status', ['Pending', 'Approved'])->whereNotNull('el.travel_warnings')
+            ->where('el.to_date', '>=', Carbon::today()->toDateString())
+            ->when($deptIds !== null, fn ($q) => $q->whereIn('e.Dept_id', $deptIds))
+            ->orderBy('el.from_date')->limit(10)
+            ->get(['el.id', 'el.from_date', 'el.to_date', 'el.status', 'el.travel_warnings', 'e.Emp_id', 'ra.first_name', 'ra.last_name', 'lc.leave_type'])
+            ->map(function ($row) {
+                $row->warnings = \App\Services\Leave\LeaveTravelGate::describe(\App\Services\Leave\LeaveTravelGate::stored($row));
+                return $row;
+            })
+            ->filter(fn ($row) => $row->warnings !== '')->values();
     }
 
     public function excom_dashboard()

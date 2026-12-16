@@ -197,6 +197,7 @@
                         </div>
                     </div>
 
+                    @include('resorts.leaves.dashboard._travel_risks')
                     <div class="col-12  @if(App\Helpers\Common::checkRouteWisePermission('leave.request',config('settings.resort_permissions.view')) == false) d-none @endif">
                         <div class="card h-auto">
                             <div class="card-title">

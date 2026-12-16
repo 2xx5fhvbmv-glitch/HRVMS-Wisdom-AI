@@ -70,6 +70,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('filemanagement:cleanup-temp-files')->hourly();
         // F6 task module: day-before reminders + one overdue alert for high/urgent tasks.
         $schedule->command('tasks:remind')->dailyAt('08:30');
+        // A1 leave approval SLA: remind the approver once, then tell the HR head once (never auto-approves).
+        $schedule->command('leave:sla-escalate')->hourly()->withoutOverlapping();
 
 
 

@@ -33,6 +33,46 @@
         @if (session('error'))<div class="alert alert-danger">{{ session('error') }}</div>@endif
         @if ($errors->any())<div class="alert alert-danger">{{ $errors->first() }}</div>@endif
 
+        @if ($employee)
+            <details class="card mb-3" id="newTaskCard" @if ($errors->any()) open @endif>
+                <summary class="p-3 fw-bold">New task</summary>
+                <form method="POST" action="{{ route('resort.tasks.store') }}" class="row g-2 px-3 pb-3" id="newTaskForm">
+                    @csrf
+                    <div class="col-md-6">
+                        <label class="form-label" for="taskTitle">Title</label>
+                        <input type="text" name="title" id="taskTitle" class="form-control" maxlength="191" required value="{{ old('title') }}">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label" for="taskAssignee">Assign to</label>
+                        <select name="assigned_to" id="taskAssignee" class="form-select" required>
+                            @foreach ($assignees as $a)
+                                <option value="{{ $a->id }}" @selected((int) old('assigned_to', $employee->id) === (int) $a->id)>{{ $a->resortAdmin->full_name ?? '' }} ({{ $a->Emp_id }}){{ (int) $a->id === (int) $employee->id ? ' — me' : '' }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-12">
+                        <label class="form-label" for="taskDescription">Description</label>
+                        <textarea name="description" id="taskDescription" class="form-control" rows="2" maxlength="5000">{{ old('description') }}</textarea>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="taskDue">Due date</label>
+                        <input type="date" name="due_at" id="taskDue" class="form-control" min="{{ now()->toDateString() }}" value="{{ old('due_at') }}">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label" for="taskPriority">Priority</label>
+                        <select name="priority" id="taskPriority" class="form-select">
+                            @foreach (\App\Models\Task::PRIORITIES as $p)
+                                <option value="{{ $p }}" @selected(old('priority', 'normal') === $p)>{{ ucfirst($p) }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-md-4 d-flex align-items-end">
+                        <button type="submit" class="btn btn-themeBlue">Create task</button>
+                    </div>
+                </form>
+            </details>
+        @endif
+
         <div class="card">
             @if (!$employee)
                 <p class="p-3 mb-0">Your account is not linked to an employee record, so it has no tasks.</p>

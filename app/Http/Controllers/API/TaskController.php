@@ -79,6 +79,34 @@ class TaskController extends Controller
         ]]);
     }
 
+    /** POST api/tasks — create and assign (TaskService::assignableQuery decides who may be the assignee). */
+    public function store(Request $request)
+    {
+        $employee = $this->employee();
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found.'], 403);
+        }
+        $task = TaskService::createManual($employee, $request->validate(TaskService::CREATE_RULES));
+        return response()->json(['success' => true, 'message' => 'Task created.', 'data' => self::present($task)], 201);
+    }
+
+    /** GET api/tasks/assignees — the people the caller may assign a task to (?search= filters by name / Emp_id). */
+    public function assignees(Request $request)
+    {
+        $employee = $this->employee();
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found.'], 403);
+        }
+        $request->validate(['search' => 'nullable|string|max:100']);
+        $q = TaskService::assignableQuery($employee)->with('resortAdmin');
+        if ($s = trim((string) $request->search)) {
+            $q->where(fn ($w) => $w->where('Emp_id', 'like', "%{$s}%")
+                ->orWhereHas('resortAdmin', fn ($a) => $a->whereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$s}%"])));
+        }
+        return response()->json(['success' => true, 'data' => $q->orderBy('Emp_id')->limit(100)->get()
+            ->map(fn ($e) => ['id' => $e->id, 'emp_id' => $e->Emp_id, 'name' => $e->resortAdmin->full_name ?? null])->values()]);
+    }
+
     public function show($id)
     {
         $task = $this->find($id);

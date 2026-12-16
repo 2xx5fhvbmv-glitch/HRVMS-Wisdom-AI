@@ -9,10 +9,12 @@ use App\Models\Task;
 use App\Models\TaskComment;
 use Carbon\Carbon;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 /**
- * F6 task module: the one writer of tasks / task_comments, used by the web "My Tasks" page, the mobile API and
+ * F6 task module: the one writer of tasks / task_comments / task_events, used by the web "My Tasks" page, the mobile API and
  * other modules (e.g. Leave\LeaveTravelGate raises a renewal task on approval). All ids are employees.id.
  */
 class TaskService
@@ -36,9 +38,50 @@ class TaskService
         }
 
         $task = Task::create($data);
+        self::logEvent($task, $task->created_by, 'created', ['assigned_to' => (int) $task->assigned_to, 'priority' => $task->priority]);
         self::notify($task, [$task->assigned_to], 'New Task', 'You have a new task: ' . $task->title
             . ($task->due_at ? ' (due ' . $task->due_at->format('d M Y') . ')' : '') . '.', 'task-assigned');
         return $task;
+    }
+
+    /** Ranks that assign to their own department: EXCOM, HOD, MGR, EDHOD (config settings.Position_Rank). */
+    public const LEADER_RANKS = [1, 2, 4, 11];
+
+    /**
+     * Active employees of $by's resort that $by may assign a task to: HR / full data access → anyone; EXCOM / HOD /
+     * manager → their scoped departments; everyone → themselves.
+     */
+    public static function assignableQuery(Employee $by)
+    {
+        $q = Employee::where('resort_id', $by->resort_id)
+            ->where(fn ($w) => $w->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']));
+        if (Common::hasFullDataAccess($by)) {
+            return $q;
+        }
+        $deptIds = in_array((int) $by->rank, self::LEADER_RANKS, true) ? (Common::getScopedDepartmentIds($by) ?: []) : [];
+        return $q->where(fn ($w) => $w->where('id', $by->id)->orWhereIn('Dept_id', $deptIds));
+    }
+
+    /** Validation rules shared by the web form and POST api/tasks. */
+    public const CREATE_RULES = [
+        'title'       => 'required|string|max:191',
+        'description' => 'nullable|string|max:5000',
+        'assigned_to' => 'required|integer',
+        'due_at'      => 'nullable|date|after_or_equal:today',
+        'priority'    => 'nullable|in:low,normal,high,urgent',
+    ];
+
+    /** A task created by a person (web form / mobile). Refuses an assignee outside assignableQuery(). */
+    public static function createManual(Employee $by, array $data): Task
+    {
+        if (!self::assignableQuery($by)->whereKey((int) $data['assigned_to'])->exists()) {
+            throw ValidationException::withMessages(['assigned_to' => 'You cannot assign a task to this employee.']);
+        }
+        return self::create([
+            'resort_id' => $by->resort_id, 'title' => $data['title'], 'description' => $data['description'] ?? null,
+            'assigned_to' => (int) $data['assigned_to'], 'created_by' => $by->id, 'priority' => $data['priority'] ?? 'normal',
+            'due_at' => !empty($data['due_at']) ? Carbon::parse($data['due_at'])->endOfDay() : null,
+        ]);
     }
 
     /** Assignee, creator or HR of the same resort. */
@@ -69,16 +112,26 @@ class TaskService
         if ($status === 'cancelled') {
             abort_unless((int) $by->id === (int) $task->created_by || Common::isHR($by), 403, 'Only the task creator or HR can cancel a task.');
         }
+        $from = $task->status;
         $task->update(['status' => $status, 'completed_at' => null]);
+        self::logEvent($task, $by->id, $status === 'cancelled' ? 'cancelled' : 'status', ['from' => $from, 'to' => $status]);
         if ($status === 'cancelled' && (int) $task->assigned_to !== (int) $by->id) {
             self::notify($task, [$task->assigned_to], 'Task Cancelled', 'Task cancelled: ' . $task->title . '.', 'task-cancelled');
         }
         return $task;
     }
 
+    /** Add a comment and tell the other party (assignee <-> creator; both when HR comments; nobody for a system task's assignee). */
     public static function comment(Task $task, ?Employee $by, string $body): TaskComment
     {
-        return TaskComment::create(['task_id' => $task->id, 'employee_id' => $by?->id, 'body' => $body]);
+        $comment = TaskComment::create(['task_id' => $task->id, 'employee_id' => $by?->id, 'body' => $body]);
+        self::logEvent($task, $by?->id, 'comment', ['comment_id' => $comment->id]);
+        $to = array_values(array_unique(array_filter([(int) $task->assigned_to, (int) $task->created_by], fn ($id) => $id && $id !== (int) $by?->id)));
+        if ($to) {
+            self::notify($task, $to, 'Task Comment', ($by?->resortAdmin->full_name ?? 'Someone') . ' commented on "' . $task->title . '": '
+                . Str::limit($body, 100), 'task-comment');
+        }
+        return $comment;
     }
 
     /** Mark done (optionally with a proof file, stored through StorageHelper) and tell the creator. */
@@ -93,6 +146,7 @@ class TaskService
             $proofPath = $upload['path'];
         }
         $task->update(['status' => 'done', 'completed_at' => now(), 'proof_path' => $proofPath]);
+        self::logEvent($task, $by->id, 'completed', ['proof' => (bool) $proof]);
 
         if ($task->created_by && (int) $task->created_by !== (int) $by->id) {
             self::notify($task, [$task->created_by], 'Task Completed', 'Task completed: ' . $task->title . '.', 'task-completed');
@@ -137,6 +191,17 @@ class TaskService
             });
 
         return $sent;
+    }
+
+    /** One task_events row (audit). Never breaks the action it records. */
+    public static function logEvent(Task $task, $actorId, string $event, array $meta = []): void
+    {
+        try {
+            DB::table('task_events')->insert(['task_id' => $task->id, 'resort_id' => $task->resort_id, 'employee_id' => $actorId ?: null,
+                'event' => $event, 'meta' => $meta ? json_encode($meta) : null, 'created_at' => now()]);
+        } catch (\Throwable $e) {
+            \Log::warning("Task {$task->id} event '{$event}' not logged: " . $e->getMessage());
+        }
     }
 
     private static function notify(Task $task, array $empIds, string $title, string $message, string $pageId): void

@@ -23,14 +23,14 @@ use Illuminate\Support\Facades\Route;
 
 	Route::middleware(['auth:api', 'account.active', 'forcePasswordChange:api', 'applyResortSmtp'])->group(function () {
 
-		Route::get('on-boarding/get-onboarding-virtual-facility', [App\Http\Controllers\API\OnBoardingController::class, 'getOnboardingVirtualFacility']);
+		Route::get('on-boarding/get-onboarding-virtual-facility', [App\Http\Controllers\API\OnBoardingController::class, 'getOnboardingVirtualFacility'])->middleware('api.module:people');
 
 		Route::post('remove-device-token', [App\Http\Controllers\API\LoginController::class, 'removeDeviceToken']);
 		Route::post('logout', [App\Http\Controllers\API\LoginController::class, 'apiLogout'])->name('api.resort.logout');
 
 		//Employees
 		Route::get('resort/employees/{resort_id}', [App\Http\Controllers\API\EmployeeController::class, 'getEmployees']);
-		Route::get('resort/employee-leave/{emp_id}', [App\Http\Controllers\API\EmployeeController::class, 'getEmployeesLeaves']);
+		Route::get('resort/employee-leave/{emp_id}', [App\Http\Controllers\API\EmployeeController::class, 'getEmployeesLeaves'])->middleware('api.module:leave');
 
 
 		//get division, departments, sections and potions of resort
@@ -40,7 +40,7 @@ use Illuminate\Support\Facades\Route;
 		Route::get('resort/positions', [App\Http\Controllers\API\ManningController::class, 'getPositions']);
 
 		//benefit grid and costs for budget calculation
-		Route::get('resort/budget-costs', [App\Http\Controllers\API\BudgetCostController::class, 'getBudgetCosts']);
+		Route::get('resort/budget-costs', [App\Http\Controllers\API\BudgetCostController::class, 'getBudgetCosts'])->middleware('api.module:workforce-planning');
 		Route::get('resort/benefit-grids', [App\Http\Controllers\API\BenefitGridController::class, 'getBenefitGrids']);
 		Route::get('resort/benefit-grids-by-rank', [App\Http\Controllers\API\BenefitGridController::class, 'getBenefitGridsByRank']);
 
@@ -128,6 +128,8 @@ use Illuminate\Support\Facades\Route;
 
 		//Tasks (F6) — not a resort module; the controller scopes every task to its assignee / creator / HR.
 		Route::get('tasks', [App\Http\Controllers\API\TaskController::class, 'index']);
+		Route::post('tasks', [App\Http\Controllers\API\TaskController::class, 'store']);
+		Route::get('tasks/assignees', [App\Http\Controllers\API\TaskController::class, 'assignees']); // before tasks/{id}
 		Route::get('tasks/{id}', [App\Http\Controllers\API\TaskController::class, 'show']);
 		Route::post('tasks/{id}/status', [App\Http\Controllers\API\TaskController::class, 'updateStatus']);
 		Route::post('tasks/{id}/comment', [App\Http\Controllers\API\TaskController::class, 'comment']);
@@ -190,7 +192,7 @@ use Illuminate\Support\Facades\Route;
 			// above) — kept in this GM-inclusive group rather than added to the whole
 			// HOD Middleware group below, which covers Accommodation/Employee
 			// Management/Boarding Pass routes not part of this report.
-			Route::get('timeandattendance/todo-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'mobileTodoList']);
+			Route::get('timeandattendance/todo-list', [App\Http\Controllers\API\TimeAndAttendanceController::class, 'mobileTodoList'])->middleware('api.module:time-and-attendance');
 		});
 
 		//HOD Middleware
@@ -218,8 +220,8 @@ use Illuminate\Support\Facades\Route;
 			});
 
 			//Employee Management
-			Route::get('employee-management/hod-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hodEmployeeOverview']);
-			Route::get('employee-management/hod-organization-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hodOrganizationOverview']);
+			Route::get('employee-management/hod-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hodEmployeeOverview'])->middleware('api.module:people');
+			Route::get('employee-management/hod-organization-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hodOrganizationOverview'])->middleware('api.module:people');
 
 
 			//Boarding Pass
@@ -294,9 +296,9 @@ use Illuminate\Support\Facades\Route;
 			});
 
 			//Employee Managament
-			Route::post('employee-management/hr-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hrEmployeeOverview']);
-			Route::get('employee-management/hr-organization-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hrOrganizationOverview']);
-			Route::get('employee-management/leave-request-list', [App\Http\Controllers\API\EmployeeManagementController::class, 'leaveRequestList']);
+			Route::post('employee-management/hr-employee-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hrEmployeeOverview'])->middleware('api.module:people');
+			Route::get('employee-management/hr-organization-overview', [App\Http\Controllers\API\EmployeeManagementController::class, 'hrOrganizationOverview'])->middleware('api.module:people');
+			Route::get('employee-management/leave-request-list', [App\Http\Controllers\API\EmployeeManagementController::class, 'leaveRequestList'])->middleware('api.module:leave');
 
 			//Boarding Pass
 			Route::middleware('api.module:leave')->group(function () {
@@ -521,7 +523,7 @@ use Illuminate\Support\Facades\Route;
 		});
 
 		// HR onboarding dashboard — self-gated on HR department inside the controller.
-		Route::get('on-boarding/hr-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'hrDashboard']);
+		Route::get('on-boarding/hr-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'hrDashboard'])->middleware('api.module:people');
 
 		//Incident
 		Route::middleware('api.module:incident')->group(function () {
@@ -549,11 +551,11 @@ use Illuminate\Support\Facades\Route;
 		Route::get('calendar/event/{id}', [App\Http\Controllers\API\CalendarController::class, 'eventDetails']);
 
 		// 3rd party shop (Employee)
-		Route::get('shop/employee-dashboard', [App\Http\Controllers\API\ShopController::class, 'employeeDashboard']);
-		Route::get('shop/consent-request-view/{consent_request_id}', [App\Http\Controllers\API\ShopController::class, 'consentRequestview']);
-		Route::post('shop/consent-request-handle', [App\Http\Controllers\API\ShopController::class, 'consentRequestHandle']);
-		Route::get('shop/consent-request-history', [App\Http\Controllers\API\ShopController::class, 'consentRequestHistory']);
-		Route::get('shop/product-details/{product_id}', [App\Http\Controllers\API\ShopController::class, 'productDetails']);
+		Route::get('shop/employee-dashboard', [App\Http\Controllers\API\ShopController::class, 'employeeDashboard'])->middleware('api.module:payroll');
+		Route::get('shop/consent-request-view/{consent_request_id}', [App\Http\Controllers\API\ShopController::class, 'consentRequestview'])->middleware('api.module:payroll');
+		Route::post('shop/consent-request-handle', [App\Http\Controllers\API\ShopController::class, 'consentRequestHandle'])->middleware('api.module:payroll');
+		Route::get('shop/consent-request-history', [App\Http\Controllers\API\ShopController::class, 'consentRequestHistory'])->middleware('api.module:payroll');
+		Route::get('shop/product-details/{product_id}', [App\Http\Controllers\API\ShopController::class, 'productDetails'])->middleware('api.module:payroll');
 
 		//Monthly-Check-In
 		Route::middleware('api.module:performance')->group(function () {
@@ -636,12 +638,12 @@ use Illuminate\Support\Facades\Route;
 		Route::get('clinic/past-medical-history', [App\Http\Controllers\API\ClinicController::class, 'pastMedicalHistory']);
 
 		//Request
-		Route::get('request/request-dashboard', [App\Http\Controllers\API\RequestController::class, 'requestDashboard']);
-		Route::post('request/request-store', [App\Http\Controllers\API\RequestController::class, 'RequestStore']);
-		Route::get('request/request-guarantor-list', [App\Http\Controllers\API\RequestController::class, 'PeopleGuarantorRequestList']);
-		Route::post('request/guarantor-request-handle', [App\Http\Controllers\API\RequestController::class, 'PeopleGuarantorRequestHandleAction']);
-		Route::get('request/salary-advance-details/{id}', [App\Http\Controllers\API\RequestController::class, 'salaryAdvanceDetails']);
-		Route::get('request/guarantor-employee-list', [App\Http\Controllers\API\RequestController::class, 'GuarantorEmployeeList']);
+		Route::get('request/request-dashboard', [App\Http\Controllers\API\RequestController::class, 'requestDashboard'])->middleware('api.module:people');
+		Route::post('request/request-store', [App\Http\Controllers\API\RequestController::class, 'RequestStore'])->middleware('api.module:people');
+		Route::get('request/request-guarantor-list', [App\Http\Controllers\API\RequestController::class, 'PeopleGuarantorRequestList'])->middleware('api.module:people');
+		Route::post('request/guarantor-request-handle', [App\Http\Controllers\API\RequestController::class, 'PeopleGuarantorRequestHandleAction'])->middleware('api.module:people');
+		Route::get('request/salary-advance-details/{id}', [App\Http\Controllers\API\RequestController::class, 'salaryAdvanceDetails'])->middleware('api.module:people');
+		Route::get('request/guarantor-employee-list', [App\Http\Controllers\API\RequestController::class, 'GuarantorEmployeeList'])->middleware('api.module:people');
 
 		//SOS — general employee-facing (any authenticated employee)
 		Route::middleware('api.module:sos')->group(function () {
@@ -690,57 +692,57 @@ use Illuminate\Support\Facades\Route;
 		});
 
 		//Resignation
-		Route::get('resignation/resignation-dashboard', [App\Http\Controllers\API\ResignationController::class, 'resignationDashboard']);
-		Route::post('resignation/resignation-store', [App\Http\Controllers\API\ResignationController::class, 'resignationStore']);
-		Route::post('resignation/resignation-withdraw', [App\Http\Controllers\API\ResignationController::class, 'resignationWithdraw']);
-		Route::post('resignation/form-submit', [App\Http\Controllers\API\ResignationController::class, 'formSubmit']);
-		Route::post('resignation/emp-confirm-meeting', [App\Http\Controllers\API\ResignationController::class, 'empConfirmMeeting']);
+		Route::get('resignation/resignation-dashboard', [App\Http\Controllers\API\ResignationController::class, 'resignationDashboard'])->middleware('api.module:people');
+		Route::post('resignation/resignation-store', [App\Http\Controllers\API\ResignationController::class, 'resignationStore'])->middleware('api.module:people');
+		Route::post('resignation/resignation-withdraw', [App\Http\Controllers\API\ResignationController::class, 'resignationWithdraw'])->middleware('api.module:people');
+		Route::post('resignation/form-submit', [App\Http\Controllers\API\ResignationController::class, 'formSubmit'])->middleware('api.module:people');
+		Route::post('resignation/emp-confirm-meeting', [App\Http\Controllers\API\ResignationController::class, 'empConfirmMeeting'])->middleware('api.module:people');
 
 		// Mobile-audit P1: new endpoints
-		Route::get('resignation/exit-interview-questions', [App\Http\Controllers\API\ResignationController::class, 'exitInterviewQuestions']);
-		Route::get('resignation/rejection-details', [App\Http\Controllers\API\ResignationController::class, 'rejectionDetails']);
+		Route::get('resignation/exit-interview-questions', [App\Http\Controllers\API\ResignationController::class, 'exitInterviewQuestions'])->middleware('api.module:people');
+		Route::get('resignation/rejection-details', [App\Http\Controllers\API\ResignationController::class, 'rejectionDetails'])->middleware('api.module:people');
 
 		// Mobile-audit P1: alias for the already-generic form submission —
 		// formSubmit() already accepts assignment_id + response_data and works
 		// for any exit_clearance_form type, exit_interview included.
-		Route::post('resignation/exit-interview-submit', [App\Http\Controllers\API\ResignationController::class, 'formSubmit']);
+		Route::post('resignation/exit-interview-submit', [App\Http\Controllers\API\ResignationController::class, 'formSubmit'])->middleware('api.module:people');
 
 		//On Boarding
-		Route::get('on-boarding/on-boarding-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'onBoardingDashboard']);
-		Route::get('on-boarding/assigned-staff-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'AssignedStaffDashboard']);
+		Route::get('on-boarding/on-boarding-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'onBoardingDashboard'])->middleware('api.module:people');
+		Route::get('on-boarding/assigned-staff-dashboard', [App\Http\Controllers\API\OnBoardingController::class, 'AssignedStaffDashboard'])->middleware('api.module:people');
 
 		// Mobile-audit P2: new content endpoints
-		Route::get('on-boarding/harassment-prevention-content', [App\Http\Controllers\API\OnBoardingController::class, 'harassmentPreventionContent']);
-		Route::get('on-boarding/access-details', [App\Http\Controllers\API\OnBoardingController::class, 'accessDetails']);
-		Route::post('on-boarding/schedule-task-calendar', [App\Http\Controllers\API\OnBoardingController::class, 'scheduleTaskCalender']);
-		Route::post('on-boarding/send-selfie-image', [App\Http\Controllers\API\OnBoardingController::class, 'sendSelfiImage']);
-		Route::post('on-boarding/store-acknowledgement', [App\Http\Controllers\API\OnBoardingController::class, 'storeAcknowledgement']);
-		Route::get('on-boarding/acknowledgement-view-files', [App\Http\Controllers\API\OnBoardingController::class, 'acknowledgementViewFiles']);
+		Route::get('on-boarding/harassment-prevention-content', [App\Http\Controllers\API\OnBoardingController::class, 'harassmentPreventionContent'])->middleware('api.module:people');
+		Route::get('on-boarding/access-details', [App\Http\Controllers\API\OnBoardingController::class, 'accessDetails'])->middleware('api.module:people');
+		Route::post('on-boarding/schedule-task-calendar', [App\Http\Controllers\API\OnBoardingController::class, 'scheduleTaskCalender'])->middleware('api.module:people');
+		Route::post('on-boarding/send-selfie-image', [App\Http\Controllers\API\OnBoardingController::class, 'sendSelfiImage'])->middleware('api.module:people');
+		Route::post('on-boarding/store-acknowledgement', [App\Http\Controllers\API\OnBoardingController::class, 'storeAcknowledgement'])->middleware('api.module:people');
+		Route::get('on-boarding/acknowledgement-view-files', [App\Http\Controllers\API\OnBoardingController::class, 'acknowledgementViewFiles'])->middleware('api.module:people');
 
 		// Mobile onboarding P3: remaining Figma screens — thin reads over the
 		// same employee_itineraries / employee_itineraries_meeting /
 		// onboarding_contents rows above, plus task actions for assigned staff.
-		Route::get('on-boarding/accommodation-detail', [App\Http\Controllers\API\OnBoardingController::class, 'accommodationDetail']);
-		Route::get('on-boarding/key-contacts', [App\Http\Controllers\API\OnBoardingController::class, 'keyContacts']);
-		Route::get('on-boarding/hotel-details', [App\Http\Controllers\API\OnBoardingController::class, 'hotelDetails']);
-		Route::get('on-boarding/cultural-insights', [App\Http\Controllers\API\OnBoardingController::class, 'culturalInsights']);
-		Route::get('on-boarding/employee-handbook', [App\Http\Controllers\API\OnBoardingController::class, 'employeeHandbookList']);
-		Route::get('on-boarding/policy-content/{type}', [App\Http\Controllers\API\OnBoardingController::class, 'policyContent']);
-		Route::get('on-boarding/itinerary-timeline', [App\Http\Controllers\API\OnBoardingController::class, 'itineraryTimeline']);
-		Route::post('on-boarding/task-action', [App\Http\Controllers\API\OnBoardingController::class, 'taskAction']);
-		Route::get('on-boarding/meetings', [App\Http\Controllers\API\OnBoardingController::class, 'meetings']);
-		Route::post('on-boarding/meetings/add-link', [App\Http\Controllers\API\OnBoardingController::class, 'addMeetingLink']);
+		Route::get('on-boarding/accommodation-detail', [App\Http\Controllers\API\OnBoardingController::class, 'accommodationDetail'])->middleware('api.module:people');
+		Route::get('on-boarding/key-contacts', [App\Http\Controllers\API\OnBoardingController::class, 'keyContacts'])->middleware('api.module:people');
+		Route::get('on-boarding/hotel-details', [App\Http\Controllers\API\OnBoardingController::class, 'hotelDetails'])->middleware('api.module:people');
+		Route::get('on-boarding/cultural-insights', [App\Http\Controllers\API\OnBoardingController::class, 'culturalInsights'])->middleware('api.module:people');
+		Route::get('on-boarding/employee-handbook', [App\Http\Controllers\API\OnBoardingController::class, 'employeeHandbookList'])->middleware('api.module:people');
+		Route::get('on-boarding/policy-content/{type}', [App\Http\Controllers\API\OnBoardingController::class, 'policyContent'])->middleware('api.module:people');
+		Route::get('on-boarding/itinerary-timeline', [App\Http\Controllers\API\OnBoardingController::class, 'itineraryTimeline'])->middleware('api.module:people');
+		Route::post('on-boarding/task-action', [App\Http\Controllers\API\OnBoardingController::class, 'taskAction'])->middleware('api.module:people');
+		Route::get('on-boarding/meetings', [App\Http\Controllers\API\OnBoardingController::class, 'meetings'])->middleware('api.module:people');
+		Route::post('on-boarding/meetings/add-link', [App\Http\Controllers\API\OnBoardingController::class, 'addMeetingLink'])->middleware('api.module:people');
 
 		//Announcement
-		Route::get('announcement/announcement-list', [App\Http\Controllers\API\AnnouncementController::class, 'announcementListing']);
-		Route::get('announcement/send-congratulation/{announcementId}', [App\Http\Controllers\API\AnnouncementController::class, 'sendCongratulation']);
+		Route::get('announcement/announcement-list', [App\Http\Controllers\API\AnnouncementController::class, 'announcementListing'])->middleware('api.module:people');
+		Route::get('announcement/send-congratulation/{announcementId}', [App\Http\Controllers\API\AnnouncementController::class, 'sendCongratulation'])->middleware('api.module:people');
 
 		// Mobile-audit P1: new detail endpoint + alias for the existing list
 		// under the route name the mobile team's audit doc expects.
 		// announcement/list MUST be registered before announcement/{id} —
 		// otherwise the {id} wildcard swallows "list" as its parameter.
-		Route::get('announcement/list', [App\Http\Controllers\API\AnnouncementController::class, 'announcementListing']);
-		Route::get('announcement/{id}', [App\Http\Controllers\API\AnnouncementController::class, 'announcementDetail']);
+		Route::get('announcement/list', [App\Http\Controllers\API\AnnouncementController::class, 'announcementListing'])->middleware('api.module:people');
+		Route::get('announcement/{id}', [App\Http\Controllers\API\AnnouncementController::class, 'announcementDetail'])->middleware('api.module:people');
 
 
 		//employeeInAppNotification

@@ -2856,8 +2856,11 @@ class LeaveController extends Controller
         $isDelegateApprover = $currentStep
             && (int) $currentStep->approver_id !== (int) $currentApproverId
             && Common::hasDelegationAuthority($currentApproverId, $currentStep->approver_id, $this->resort->resort_id);
+        // A7: HR acts on a clinic step whose clinic staff cannot sign in.
+        $isClinicOverride = $currentStep && !$isDelegateApprover
+            && Common::canOverrideClinicStep($currentStep, (int) $currentApproverId, (int) $this->resort->resort_id);
 
-        if (!$currentStep || ((int) $currentStep->approver_id !== (int) $currentApproverId && !$isDelegateApprover)) {
+        if (!$currentStep || ((int) $currentStep->approver_id !== (int) $currentApproverId && !$isDelegateApprover && !$isClinicOverride)) {
             $actionname = ($action == "Rejected") ? "reject" : "approve";
             $inChain = EmployeeLeaveStatus::where('leave_request_id', $leaveId)->where('status', 'Pending')
                 ->where('approver_id', $currentApproverId)->exists();
@@ -2877,7 +2880,7 @@ class LeaveController extends Controller
             ], 403);
         }
 
-        $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : '';
+        $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : ($isClinicOverride ? ' (Acted by HR: clinic staff unavailable)' : '');
 
         // Update approval chain records — only the current step's row
         EmployeeLeaveStatus::where('id', $currentStep->id)

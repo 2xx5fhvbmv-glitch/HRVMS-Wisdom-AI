@@ -4325,7 +4325,11 @@ class LeaveController extends Controller
             $lastApproverRank                           =   array_key_exists($lastStatus->approver_rank, $rankConfig) ? $rankConfig[$lastStatus->approver_rank] : '';
             $actionname                                 =   ($action == "Rejected") ? "reject" : "approve";
 
-            if ($lastStatus && $lastStatus->approver_id != $currentApproverId) {
+            // A7: HR acts on a clinic step whose clinic staff cannot sign in.
+            $isClinicOverride                           =   $lastStatus->approver_id != $currentApproverId
+                                                            && Common::canOverrideClinicStep($lastStatus, (int) $currentApproverId, (int) $user->resort_id);
+
+            if ($lastStatus && $lastStatus->approver_id != $currentApproverId && !$isClinicOverride) {
                 return response()->json(array_merge([
                     'status'                            =>  false,
                     'message'                           =>  "You cannot $actionname this request. The request must first be approved by the $lastApproverRank.",
@@ -4338,11 +4342,13 @@ class LeaveController extends Controller
             // never in scope either.) employees_leaves_status's
             // signature_img/signature_name/signed_at columns stay
             // unused/nullable — not written to from this path anymore.
-            EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('approver_id', $currentApproverId)->update(array_filter([
+            EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                ->when($isClinicOverride, fn ($q) => $q->where('id', $lastStatus->id), fn ($q) => $q->where('approver_id', $currentApproverId))
+                ->update(array_filter([
                 'leave_request_id'                      =>  $leave->id,
-                'approver_id'                           =>  $currentApproverId,
+                'approver_id'                           =>  $isClinicOverride ? null : $currentApproverId, // the clinic row keeps its approver
                 'status'                                =>  $action,
-                'comments'                              =>  $comments, // Save comments if provided
+                'comments'                              =>  $isClinicOverride ? trim(($comments ?? '') . ' (Acted by HR: clinic staff unavailable)') : $comments, // Save comments if provided
                 'approved_at'                           =>  now(),
             ], fn($v) => $v !== null));
 
@@ -4444,7 +4450,7 @@ class LeaveController extends Controller
 
             } else if ($action === 'Rejected') {
 
-                if($employee->rank != 12)
+                if($employee->rank != 12 && !$isClinicOverride) // a clinic step never rejects the leave, whoever acts on it
                 {
                     $leave->status                          =   "Rejected";
                     $leave->save();

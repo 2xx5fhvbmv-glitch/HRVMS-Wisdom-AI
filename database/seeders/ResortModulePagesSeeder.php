@@ -1013,6 +1013,14 @@ class ResortModulePagesSeeder extends Seeder
                 "TypeOfPage"      => "InsideOfMenu",
                 "type"            => "normal",
                 "place_order"     => "3"
+              ],
+            [   // F6, live DBs: 2026_12_16_160100_add_my_tasks_menu_page
+                "page_name"       => "My Tasks",
+                "Module_Id"       => "4",
+                "internal_route"  => "resort.tasks.index",
+                "TypeOfPage"      => "InsideOfMenu",
+                "type"            => "normal",
+                "place_order"     => "2"
               ]
         ];
 

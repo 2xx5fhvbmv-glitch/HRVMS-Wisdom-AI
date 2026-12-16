@@ -194,6 +194,7 @@
                     <canvas id="myStackedBarChart" class="mb-3"></canvas>
                 </div>
             </div>
+            @include('resorts.leaves.dashboard._travel_risks')
             <div class="col-12">
                 <div class="card h-auto">
                     <div class="card-title">

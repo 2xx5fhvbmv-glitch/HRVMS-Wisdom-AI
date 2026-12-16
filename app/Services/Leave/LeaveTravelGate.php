@@ -5,6 +5,7 @@ namespace App\Services\Leave;
 use App\Helpers\Common;
 use App\Models\Employee;
 use App\Models\EmployeeLeave;
+use App\Models\EmployeeLeaveStatus;
 use App\Models\LeaveCategory;
 use App\Services\Policy\PolicyResolver;
 use App\Services\TaskService;
@@ -13,8 +14,8 @@ use Carbon\Carbon;
 /**
  * W2 expat travel gate. Deterministic, no AI: before an expat travels on a travel-type leave, the work permit, visa
  * and passport must stay valid until the return date plus the leave.travel_buffer_days policy. A warning never blocks
- * the leave; it is stored on employees_leaves.travel_warnings for the approvers, HR is told once on submission, and on
- * final approval the HR head gets one high-priority renewal task.
+ * the leave; it is stored on employees_leaves.travel_warnings for the approvers, HR and the first
+ * non-clinic approver are told once on submission, and on final approval the HR head gets one high-priority renewal task.
  * Document dates come from Common::visaDocumentDates (the same source as the mobile profile's visa screen).
  */
 class LeaveTravelGate
@@ -100,14 +101,19 @@ class LeaveTravelGate
         return trim(($e->resortAdmin->first_name ?? '') . ' ' . ($e->resortAdmin->last_name ?? '')) ?: ('employee ' . $e->Emp_id);
     }
 
-    /** After the leave(s) are committed: tell the HR heads once per leave with warnings. [leave id => warnings]. Never throws. */
+    /**
+     * After the leave(s) are committed: tell the HR heads and (A4) the first non-clinic approver — the reporting
+     * manager on most chains — once per leave with warnings. [leave id => warnings]. Never throws.
+     */
     public static function notifyHr(array $warningsByLeave): void
     {
         foreach (array_filter($warningsByLeave) as $leaveId => $warnings) {
             try {
                 $leave = EmployeeLeave::find($leaveId);
                 $e = Employee::with('resortAdmin')->find($leave->emp_id);
-                Common::notifyEmployees($leave->resort_id, self::hrHeadIds((int) $leave->resort_id), 'Travel Document Warning',
+                $managerId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')
+                    ->where('approver_rank', '!=', '12')->orderBy('id')->value('approver_id');
+                Common::notifyEmployees($leave->resort_id, array_merge(self::hrHeadIds((int) $leave->resort_id), [(int) $managerId]), 'Travel Document Warning',
                     self::name($e) . ' applied for leave until ' . Carbon::parse($leave->to_date)->format('d M Y') . ': ' . self::describe($warnings) . '.',
                     'Leave', $leave->id, 'leave-travel-warning');
             } catch (\Throwable $ex) {

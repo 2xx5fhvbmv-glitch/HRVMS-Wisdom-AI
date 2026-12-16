@@ -367,8 +367,8 @@ class Common
         return array_map(fn ($v) => self::isSpreadsheetFormula($v) ? "'" . $v : $v, $row);
     }
 
-    /** W1-C: self-scoped pages (each controller narrows to the user's own / own team's data) that every position may view. */
-    public const SELF_SERVICE_PAGE_ROUTES = ['Performance.Review.mySelf', 'Performance.Review.myTeam'];
+    /** W1-C: self-scoped pages (each controller narrows to the user's own / own team's data) that every position may view. F6: + My Tasks. */
+    public const SELF_SERVICE_PAGE_ROUTES = ['Performance.Review.mySelf', 'Performance.Review.myTeam', 'resort.tasks.index'];
 
     /**
      * W1-C: the View tick on the self-service pages for one position — what 2026_12_11_100000 gave every position that
@@ -7613,15 +7613,18 @@ class Common
     /**
      * W1: may this employee approve/reject the leave right now? Same rule as
      * the web and API handleLeaveAction: the first Pending stage (lowest id)
-     * is theirs, or they cover for its approver today. Callers check the
-     * leave itself is still Pending.
+     * is theirs, or they cover for its approver today, or (A7) it is a clinic
+     * step nobody can sign in for and they are HR. Callers check the leave
+     * itself is still Pending.
      */
     public static function canActOnLeaveNow(int $leaveId, ?int $employeeId, int $resortId): bool
     {
-        $approverId = (int) \App\Models\EmployeeLeaveStatus::where('leave_request_id', $leaveId)
-            ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+        $step = \App\Models\EmployeeLeaveStatus::where('leave_request_id', $leaveId)
+            ->where('status', 'Pending')->orderBy('id')->first(['approver_id', 'approver_rank']);
+        $approverId = (int) ($step->approver_id ?? 0);
         return $employeeId && $approverId
-            && ($approverId === (int) $employeeId || self::hasDelegationAuthority($employeeId, $approverId, $resortId));
+            && ($approverId === (int) $employeeId || self::hasDelegationAuthority($employeeId, $approverId, $resortId)
+                || self::canOverrideClinicStep($step, $employeeId, $resortId));
     }
 
     public static function buildLeaveApprovalFlow(int $leaveId, ?int $viewerEmployeeId): array
@@ -13041,14 +13044,38 @@ class Common
 
     }
 
+    /**
+     * Clinic staff (rank 12) for the leave chain's clinic stage. A7: only someone who can sign in — with nobody,
+     * callers skip the stage instead of leaving sick / maternity leave Pending forever.
+     */
     public static function findClinicStaff($resort_id)
     {
-        $clinicStaff                                    =   Employee::where('resort_id', $resort_id)
-                                                            ->where('rank', 12) // Assuming rank 12 is for clinic staff
-                                                            ->select('id', 'rank')
-                                                            ->first();
+        return self::whereCanSignIn(Employee::where('resort_id', $resort_id)->where('rank', 12))
+            ->select('id', 'rank')->orderBy('id')->first();
+    }
 
-        return $clinicStaff;
+    /** A7: employees who can sign in (web and app logins both need a login-allowed status and an active resort_admins row). */
+    public static function whereCanSignIn($employeeQuery)
+    {
+        return $employeeQuery->whereIn('employees.status', Employee::LOGIN_ALLOWED_STATUSES)
+            ->whereExists(fn ($q) => $q->select(DB::raw(1))->from('resort_admins')
+                ->whereColumn('resort_admins.id', 'employees.Admin_Parent_id')->whereNull('resort_admins.deleted_at')
+                ->whereRaw('LOWER(resort_admins.status) = ?', ['active']));
+    }
+
+    public static function hasActiveLogin(int $employeeId): bool
+    {
+        return self::whereCanSignIn(Employee::whereKey($employeeId))->exists();
+    }
+
+    /** A7: HR may act on a clinic (rank 12) leave step whose approver cannot sign in. */
+    public static function canOverrideClinicStep($step, ?int $employeeId, int $resortId): bool
+    {
+        return $step && $employeeId && (string) $step->approver_rank === '12'
+            && (int) $step->approver_id !== (int) $employeeId
+            && !self::hasActiveLogin((int) $step->approver_id)
+            && ($hr = Employee::where('resort_id', $resortId)->find($employeeId)) // never isHR(null): that reads the session user
+            && self::isHR($hr);
     }
 
     // Resort page wise Permissions

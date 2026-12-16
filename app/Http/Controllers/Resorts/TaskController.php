@@ -31,7 +31,9 @@ class TaskController extends Controller
         $employee = $this->employee();
         $status = in_array($request->status, array_merge(Task::STATUSES, ['all']), true) ? $request->status : 'active';
         $tasks = collect();
+        $assignees = collect();
         if ($employee) {
+            $assignees = TaskService::assignableQuery($employee)->with('resortAdmin')->orderBy('Emp_id')->get();
             $q = TaskService::visibleQuery($employee, $request->boolean('all'))->with(['assignee.resortAdmin', 'creator.resortAdmin', 'comments.employee.resortAdmin']);
             if ($status === 'active') {
                 $q->whereIn('status', Task::OPEN);
@@ -40,7 +42,15 @@ class TaskController extends Controller
             }
             $tasks = $q->orderByRaw('due_at IS NULL')->orderBy('due_at')->orderByDesc('id')->limit(200)->get();
         }
-        return view('resorts.tasks.index', compact('page_title', 'tasks', 'status', 'employee'));
+        return view('resorts.tasks.index', compact('page_title', 'tasks', 'status', 'employee', 'assignees'));
+    }
+
+    public function store(Request $request)
+    {
+        $employee = $this->employee();
+        abort_unless($employee, 403, 'Your account is not linked to an employee record.');
+        TaskService::createManual($employee, $request->validate(TaskService::CREATE_RULES));
+        return back()->with('success', 'Task created.');
     }
 
     public function complete(Request $request, $id)
