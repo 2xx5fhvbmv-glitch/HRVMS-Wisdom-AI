@@ -9655,16 +9655,20 @@ class Common
 
     /**
      * Overlay AI-written body + recommendation onto pre-computed dashboard
-     * insight cards via the FastAPI /dashboard_insights endpoint. Numbers stay
+     * insight cards (FastAPI /dashboard_insights, or /ta_insights). Numbers stay
      * authoritative (computed by the caller); the LLM only narrates them.
-     * Best-effort — any failure (service down, timeout, bad JSON) leaves the
-     * computed bodies untouched. Returns the (possibly modified) insights array.
+     *
+     * People AI §2: no AI call inside a page GET. The AI answer is stored in the
+     * Cache keyed by resort + sha256 of the exact card payload. A hit overlays it
+     * now; a miss queues App\Jobs\GenerateDashboardInsightsAi and returns the
+     * computed bodies with an '_ai_pending' marker, which applyDashboardAi()
+     * resolves on a later page load once the job has stored the answer.
      *
      * @param array  $insights  keyed by card key; each ['title','body','details'?]
-     * @param string $domain    analyst persona, e.g. 'leave management', 'payroll'
+     * @param string $domain    analyst persona, e.g. 'leave management', 'payroll' ('' for ta_insights)
      * @param array  $cardKeys  which keys to enrich
      */
-    public static function enrichDashboardInsights(array $insights, string $domain, array $cardKeys): array
+    public static function enrichDashboardInsights(array $insights, string $domain, array $cardKeys, string $endpoint = 'dashboard_insights'): array
     {
         $cards = [];
         foreach ($cardKeys as $k) {
@@ -9682,41 +9686,53 @@ class Common
         $currency = 'USD';
         try { $currency = self::getDisplayCurrency() ?: 'USD'; } catch (\Throwable $e) {}
 
-        $url = rtrim((string) config('services.ai_service.url'), '/') . '/dashboard_insights';
-        $payload = [
-            'domain'         => $domain,
+        $payload = ($domain !== '' ? ['domain' => $domain] : []) + [
             'resort_country' => 'Maldives',
             'currency'       => $currency,
             'cards'          => $cards,
         ];
 
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload),
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-            CURLOPT_TIMEOUT        => 45,
-            CURLOPT_CONNECTTIMEOUT => 5,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        curl_close($curl);
+        $resortId = (int) (auth()->guard('resort-admin')->user()->resort_id ?? 0);
+        $cacheKey = 'dashboard_ai:' . $resortId . ':' . hash('sha256', $endpoint . json_encode($payload));
 
-        if ($errno !== 0 || !$response) {
-            \Log::warning("dashboard insights AI enrichment failed (domain={$domain}, url={$url}): " . ($err ?: 'no response'));
+        $aiCards = \Cache::get($cacheKey);
+        if (is_array($aiCards)) {
+            return self::overlayDashboardAi($insights, $aiCards, $cardKeys);
+        }
+        $pending = ['key' => $cacheKey, 'cards' => $cardKeys, 'resort_id' => $resortId, 'endpoint' => $endpoint, 'payload' => $payload];
+        self::queueDashboardAi($pending);
+        $insights['_ai_pending'] = $pending;
+        return $insights;
+    }
+
+    /** One queued job per payload, however many page loads see the miss; a failed run is retried after the lock expires. */
+    private static function queueDashboardAi(array $p): void
+    {
+        if (\Cache::add($p['key'] . ':queued', 1, now()->addMinutes(15))) {
+            \App\Jobs\GenerateDashboardInsightsAi::dispatch((int) $p['resort_id'], (string) $p['endpoint'], (array) $p['payload'], (string) $p['key']);
+        }
+    }
+
+    /** Overlay a stored dashboard AI answer queued by enrichDashboardInsights(); drops the marker either way. */
+    public static function applyDashboardAi(array $insights): array
+    {
+        $pending = $insights['_ai_pending'] ?? null;
+        unset($insights['_ai_pending']);
+        if (!is_array($pending) || empty($pending['key'])) {
             return $insights;
         }
-
-        $decoded = json_decode($response, true);
-        $aiCards = $decoded['cards'] ?? null;
-        if (!is_array($aiCards)) {
-            \Log::warning("dashboard insights AI enrichment returned unexpected payload (domain={$domain})");
-            return $insights;
+        $aiCards = \Cache::get($pending['key']);
+        if (is_array($aiCards)) {
+            return self::overlayDashboardAi($insights, $aiCards, (array) ($pending['cards'] ?? []));
         }
+        if (isset($pending['payload'], $pending['endpoint'])) {
+            self::queueDashboardAi($pending);
+        }
+        return $insights;
+    }
 
+    private static function overlayDashboardAi(array $insights, array $aiCards, array $cardKeys): array
+    {
         foreach ($cardKeys as $k) {
             if (!isset($insights[$k]) || empty($aiCards[$k]) || !is_array($aiCards[$k])) continue;
             $body = trim((string) ($aiCards[$k]['body'] ?? ''));
@@ -9726,6 +9742,19 @@ class Common
             $insights[$k]['ai'] = ($body !== '' || $rec !== '');
         }
         return $insights;
+    }
+
+    /** ai_usage row for a call to the Python AI service (no token counts there). */
+    public static function recordAiServiceUsage(?int $resortId, string $endpoint, float $startedAt, bool $ok): void
+    {
+        \App\Services\Ai\AiUsage::record([
+            'resort_id'   => $resortId,
+            'feature'     => 'ai_service.' . $endpoint,
+            'provider'    => 'ai_service',
+            'model'       => null,
+            'duration_ms' => (int) ((microtime(true) - $startedAt) * 1000),
+            'status'      => $ok ? 'ok' : 'error',
+        ]); // user_id: AiUsage takes the signed-in resort admin (null in a job)
     }
 
     /**

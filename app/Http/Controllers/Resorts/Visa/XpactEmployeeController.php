@@ -989,7 +989,7 @@ class XpactEmployeeController extends Controller
                 }
                 $decoded = json_decode($response, true);
                 return is_array($decoded) && is_array($decoded['extracted_fields'] ?? null) ? $decoded : ['__error' => 'no extracted_fields'];
-            });
+            }, null, ['feature' => 'ai_service.extract_work_details', 'provider' => 'ai_service', 'record_call' => true]);
                 if (!empty($AI_Data['__curl']))
                 {
                     return response()->json(['status' => false, 'message' => $this->genericError('ai', $AI_Data['__error'])]);

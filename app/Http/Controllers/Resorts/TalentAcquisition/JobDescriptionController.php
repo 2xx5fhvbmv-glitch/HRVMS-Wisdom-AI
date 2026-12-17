@@ -321,31 +321,30 @@ class JobDescriptionController extends Controller
             $advisory = null;
             try {
                 $aiUrl = rtrim((string) config('services.ai_service.url'), '/') . '/check_compliance';
-                $curl = curl_init();
-                curl_setopt_array($curl, [
-                    CURLOPT_URL            => $aiUrl,
-                    CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_POST           => true,
-                    CURLOPT_POSTFIELDS     => [
-                        'job_description' => new \CURLFile($absolute_path, 'application/pdf', $filename),
-                    ],
-                    CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Accept: application/json'],
-                    // OCR + LLM can be slow; allow generous wall before giving up.
-                    CURLOPT_TIMEOUT        => 90,
-                    CURLOPT_CONNECTTIMEOUT => 5,
-                ]);
-                $response = curl_exec($curl);
-                $errno    = curl_errno($curl);
-                $err      = curl_error($curl);
-                curl_close($curl);
-
-                $checks = null;
-                if ($errno === 0 && $response) {
-                    $decoded = json_decode($response, true);
-                    $checks  = (is_array($decoded) && isset($decoded['compliance']) && is_array($decoded['compliance']))
-                        ? $decoded['compliance']
-                        : null;
-                }
+                // Same JD text for the same position = same verdict: cached per resort by sha256 of
+                // what the PDF is rendered from (the PDF bytes carry a timestamp). Failures aren't cached.
+                $err = '';
+                $response = '';
+                $checks = \App\Services\AiProcessingCache::remember((int) $jobDescription->Resort_id, 'ai_service.check_compliance',
+                    $jobDescription->Position_id . '|' . $jobDescription->jobdescription,
+                    function () use ($aiUrl, $absolute_path, $filename, &$err, &$response) {
+                        try {
+                            $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                                ->acceptJson()->connectTimeout(5)
+                                // OCR + LLM can be slow; allow generous wall before giving up.
+                                ->timeout(90)
+                                ->attach('job_description', (string) file_get_contents($absolute_path), $filename, ['Content-Type' => 'application/pdf'])
+                                ->post($aiUrl);
+                        } catch (\Throwable $e) {
+                            $err = $e->getMessage();
+                            return null;
+                        }
+                        $response = $resp->body();
+                        $decoded  = $resp->json();
+                        return (is_array($decoded) && isset($decoded['compliance']) && is_array($decoded['compliance']))
+                            ? $decoded['compliance']
+                            : null;
+                    }, null, ['feature' => 'ai_service.check_compliance', 'provider' => 'ai_service', 'record_call' => true]);
 
                 if (!is_array($checks) || empty($checks)) {
                     \Log::warning("JD compliance check unavailable (jd #{$jobDescription->id}, url={$aiUrl}): " . ($err ?: substr((string) $response, 0, 300)));

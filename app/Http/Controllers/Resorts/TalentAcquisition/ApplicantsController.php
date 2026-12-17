@@ -168,40 +168,33 @@ class ApplicantsController extends Controller
             return response()->json(['success' => false, 'message' => 'Could not prepare the job description for analysis.']);
         }
 
-        // 4) Call the Wisdom AI ATS scorer (JD PDF + CV PDF -> {score})
-        $jdTmp = tempnam(sys_get_temp_dir(), 'wai_jd_') . '.pdf';
-        $cvTmp = tempnam(sys_get_temp_dir(), 'wai_cv_') . '.pdf';
-        file_put_contents($jdTmp, $jdPdf);
-        file_put_contents($cvTmp, $cvBytes);
-
+        // 4) Call the Wisdom AI ATS scorer (JD PDF + CV PDF -> {score}). Same CV + same JD = same answer:
+        //    cached per resort by sha256 of both (AiProcessingCache; failures are not cached).
         $url  = rtrim((string) config('services.ai_service.url'), '/') . '/score_resume';
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => [
-                'job_description' => curl_file_create($jdTmp, 'application/pdf', 'job_description.pdf'),
-                'resume'          => curl_file_create($cvTmp, 'application/pdf', 'cv.pdf'),
-            ],
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Accept: application/json'],
-            CURLOPT_TIMEOUT        => 120,
-            CURLOPT_CONNECTTIMEOUT => 5,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
-        @unlink($jdTmp);
-        @unlink($cvTmp);
+        $data = \App\Services\AiProcessingCache::remember($resort_id, 'ai_service.score_resume',
+            hash('sha256', $cvBytes) . '|' . hash('sha256', ($positionTitle ?: '') . '|' . $jd->jobdescription),
+            function () use ($url, $jdPdf, $cvBytes) {
+                try {
+                    $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                        ->acceptJson()->connectTimeout(5)->timeout(120)
+                        ->attach('job_description', $jdPdf, 'job_description.pdf', ['Content-Type' => 'application/pdf'])
+                        ->attach('resume', $cvBytes, 'cv.pdf', ['Content-Type' => 'application/pdf'])
+                        ->post($url);
+                } catch (\Throwable $e) {
+                    \Log::warning("WAI score_resume failed (url={$url}): " . $e->getMessage());
+                    return ['__error' => 'unavailable'];
+                }
+                if ($resp->status() >= 400 || !is_array($resp->json())) {
+                    \Log::warning("WAI score_resume failed (url={$url}, http={$resp->status()}): " . substr($resp->body(), 0, 300));
+                    return ['__error' => 'unavailable'];
+                }
+                return isset($resp->json()['score']) ? $resp->json() : ['__error' => 'unexpected'];
+            }, null, ['feature' => 'ai_service.score_resume', 'provider' => 'ai_service', 'record_call' => true]);
 
-        if ($errno !== 0 || !$response || $httpCode >= 400) {
-            \Log::warning("WAI score_resume failed (url={$url}, http={$httpCode}): ".($err ?: $response));
+        if (($data['__error'] ?? null) === 'unavailable') {
             return response()->json(['success' => false, 'message' => 'The Wisdom AI service is unavailable right now. Please try again shortly.']);
         }
 
-        $data  = json_decode($response, true);
         $score = isset($data['score']) ? (int) $data['score'] : null;
         if ($score === null) {
             return response()->json(['success' => false, 'message' => 'The AI returned an unexpected response.']);
@@ -822,31 +815,48 @@ class ApplicantsController extends Controller
             . "Notes:\n" . ($notes ?: 'None') . "\n\n"
             . "Comments:\n" . ($comments->isNotEmpty() ? $comments->map(fn($c, $i) => ($i + 1) . ". " . $c)->implode("\n") : 'None');
 
+        // Same notes + comments = same summary: cached per resort by sha256 of the exact prompt
+        // (AiProcessingCache logs a hit to ai_usage; the real call is logged below with its tokens).
+        $model = \App\Services\Ai\AiModels::for('ta.applicant_summary');
         try {
-            $resp = Http::withToken($key)
-                ->withHeaders([
-                    'HTTP-Referer' => config('app.url', 'https://app.thewisdom.ai'),
-                    'X-Title'      => 'HRVMS Wisdom AI',
-                ])
-                ->timeout(30)
-                ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
-                    'model'       => config('services.openrouter.model'),
-                    'messages'    => [
-                        ['role' => 'system', 'content' => 'You are a concise, factual HR analyst.'],
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                    'temperature' => 0.3,
-                    'max_tokens'  => 300,
-                ]);
+            $result = \App\Services\AiProcessingCache::remember((int) $this->resort->resort_id, 'ta.applicant_summary', $prompt,
+                function () use ($key, $model, $prompt) {
+                    $started = microtime(true);
+                    $resp = Http::withToken($key)
+                        ->withHeaders([
+                            'HTTP-Referer' => config('app.url', 'https://app.thewisdom.ai'),
+                            'X-Title'      => 'HRVMS Wisdom AI',
+                        ])
+                        ->timeout(30)
+                        ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
+                            'model'       => $model,
+                            'messages'    => [
+                                ['role' => 'system', 'content' => 'You are a concise, factual HR analyst.'],
+                                ['role' => 'user', 'content' => $prompt],
+                            ],
+                            'temperature' => 0.3,
+                            'max_tokens'  => 300,
+                            'usage'       => ['include' => true],
+                        ]);
+                    $analysis = $resp->successful() ? trim($resp->json('choices.0.message.content') ?? '') : '';
+                    \App\Services\Ai\AiUsage::record(array_filter(\App\Services\Ai\AiUsage::fromOpenRouter((array) $resp->json()), fn ($v) => $v !== null) + [
+                        'resort_id'   => (int) $this->resort->resort_id,
+                        'feature'     => 'ta.applicant_summary',
+                        'provider'    => 'openrouter',
+                        'model'       => $model,
+                        'duration_ms' => (int) ((microtime(true) - $started) * 1000),
+                        'status'      => $analysis !== '' ? 'ok' : 'error',
+                    ]);
+                    if (!$resp->successful()) {
+                        return ['__error' => 'AI service error (HTTP ' . $resp->status() . ').'];
+                    }
+                    return $analysis !== '' ? ['analysis' => $analysis] : ['__error' => 'AI returned an empty response.'];
+                }, $model, ['feature' => 'ta.applicant_summary', 'provider' => 'openrouter']);
 
-            if (!$resp->successful()) {
-                return response()->json(['success' => false, 'message' => 'AI service error (HTTP ' . $resp->status() . ').']);
+            if (isset($result['__error'])) {
+                return response()->json(['success' => false, 'message' => $result['__error']]);
             }
-
-            $analysis = trim($resp->json('choices.0.message.content') ?? '');
-            if (empty($analysis)) {
-                return response()->json(['success' => false, 'message' => 'AI returned an empty response.']);
-            }
+            $analysis = $result['analysis'];
 
             $applicant->ai_analysis = $analysis;
             $applicant->ai_analysis_generated_at = now();

@@ -2895,7 +2895,7 @@ class EmployeeController extends Controller
             $decoded = json_decode($response, true);
             // FastAPI errors come back as {"detail": ...}: answer them as before, but don't cache them.
             return is_array($decoded) && !isset($decoded['detail']) ? $decoded : ['__error' => 'no data', '__reply' => $decoded];
-        });
+        }, null, ['feature' => 'ai_service.extract_education_exp_details', 'provider' => 'ai_service', 'record_call' => true]);
         if (!empty($AI_Data['__curl']))
         {
             \Log::warning('extractDetails: AI service call failed', ['doc_type' => $flag, 'error' => $AI_Data['__error']]);

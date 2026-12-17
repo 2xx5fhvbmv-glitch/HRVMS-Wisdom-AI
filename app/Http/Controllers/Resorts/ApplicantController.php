@@ -203,50 +203,54 @@ class ApplicantController extends Controller
         // The new endpoint returns the form-field schema directly.
         $url  = rtrim((string) config('services.cv_extractor.url'), '/') . '/extract_cv';
 
-        $cFile = curl_file_create(
-            $file->getRealPath(),
-            $file->getClientMimeType(),
-            $file->getClientOriginalName()
-        );
+        // Same file = same fields: cached by sha256 of the bytes, per resort (the signed-in admin's, else the
+        // vacancy of the applicant link this session opened; 0 when neither). Errors are not cached.
+        $pinned   = Session::get('applicant_link');
+        $resortId = (int) (Auth::guard('resort-admin')->user()->resort_id
+            ?? ($pinned ? Vacancies::where('id', $pinned['vacancy_id'])->value('resort_id') : 0));
+        $httpCode = 200;
+        $decoded = \App\Services\AiProcessingCache::remember($resortId, 'ai_service.extract_cv', (string) file_get_contents($file->getRealPath()),
+            function () use ($url, $file, &$httpCode) {
+                try {
+                    // Scanned PDFs hit the OCR fallback which adds 30-60s on top
+                    // of the 5-15s LLM inference — verified ~74s on the user's
+                    // actual labour-document PDF. 120s covers worst-case while
+                    // text-layer PDFs still complete in <20s. The applicant is
+                    // staring at a spinner; the UX cost of a slow response is
+                    // patience, not a 502.
+                    // The Wisdom AI service has no auth of its own beyond the
+                    // shared-secret header (see config/services.php 'wisdom_ai').
+                    $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                        ->connectTimeout(5)->timeout(120)
+                        ->attach('pdf_file', (string) file_get_contents($file->getRealPath()), $file->getClientOriginalName(), ['Content-Type' => $file->getClientMimeType()])
+                        ->post($url);
+                } catch (\Throwable $e) {
+                    \Log::warning("CV extract failed (url={$url}): " . $e->getMessage());
+                    return ['__error' => 'unreachable'];
+                }
+                $httpCode = $resp->status();
+                $body = $resp->json();
+                if (!is_array($body)) {
+                    return ['__error' => $resp->body() === '' ? 'unreachable' : 'shape'];
+                }
+                return $httpCode >= 400 ? ['__error' => 'http', 'body' => $body] : $body;
+            }, null, ['feature' => 'ai_service.extract_cv', 'provider' => 'ai_service', 'record_call' => true]);
 
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => ['pdf_file' => $cFile],
-            // The Wisdom AI service has no auth of its own beyond this
-            // shared-secret header (see config/services.php 'wisdom_ai').
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key')],
-            // Scanned PDFs hit the OCR fallback which adds 30-60s on top
-            // of the 5-15s LLM inference — verified ~74s on the user's
-            // actual labour-document PDF. 120s covers worst-case while
-            // text-layer PDFs still complete in <20s. The applicant is
-            // staring at a spinner; the UX cost of a slow response is
-            // patience, not a 502.
-            CURLOPT_TIMEOUT        => 120,
-            CURLOPT_CONNECTTIMEOUT => 5,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
-
-        if ($errno !== 0 || !$response) {
-            \Log::warning("CV extract failed (url={$url}): " . ($err ?: 'no response'));
+        if (($decoded['__error'] ?? null) === 'unreachable') {
             return response()->json([
                 'success' => false,
                 'message' => 'Could not parse the CV. You can fill the form manually.',
             ], 502);
         }
 
-        $decoded = json_decode($response, true);
-        if (!is_array($decoded)) {
+        if (($decoded['__error'] ?? null) === 'shape') {
             return response()->json([
                 'success' => false,
                 'message' => 'AI returned an unexpected response. Fill the form manually.',
             ], 502);
+        }
+        if (($decoded['__error'] ?? null) === 'http') {
+            $decoded = $decoded['body'];
         }
 
         // FastAPI HTTPException emits {"detail": {...}} with a non-2xx

@@ -1860,6 +1860,7 @@ class WorkforcePlanningDashboardController extends Controller
                     'occupancy_percent' => $m['occupancy'] / 100, // the staffing model is trained on a 0-1 fraction
                 ], $missing);
 
+                $aiStarted = microtime(true);
                 $ch = curl_init();
                 curl_setopt_array($ch, [
                     CURLOPT_URL            => $batchUrl,
@@ -1877,6 +1878,8 @@ class WorkforcePlanningDashboardController extends Controller
                 $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 $err      = curl_error($ch);
                 curl_close($ch);
+                // Deterministic staffing formula (no LLM); already cached per resort + month + occupancy above.
+                Common::recordAiServiceUsage((int) $resort_id, 'predict_staff_batch', $aiStarted, $body && $httpCode >= 200 && $httpCode < 300);
 
                 $batchOk = false;
                 if ($body && $httpCode >= 200 && $httpCode < 300) {

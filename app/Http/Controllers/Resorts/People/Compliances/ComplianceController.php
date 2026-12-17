@@ -182,7 +182,7 @@ class ComplianceController extends Controller
                     'basic_salary'  => $emp->basic_salary,
                 ];
             }
-            $this->enrichComplianceWithAi($r, $ctx);
+            $this->enrichComplianceWithAi($r, $ctx, true); // Regenerate: always a fresh answer
             $r->refresh();
             if ($r->ai_status === 'ready') {
                 $okCount++;
@@ -356,6 +356,7 @@ class ComplianceController extends Controller
         // the existing AI_URL the live .env defines.
         $url = rtrim((string) config('services.ai_service.url'), '/') . '/compliance_scan';
 
+        $aiStarted = microtime(true);
         $curl = curl_init();
         curl_setopt_array($curl, [
             CURLOPT_URL            => $url,
@@ -373,6 +374,7 @@ class ComplianceController extends Controller
         $errno    = curl_errno($curl);
         $err      = curl_error($curl);
         curl_close($curl);
+        Common::recordAiServiceUsage((int) $resort_id, 'compliance_scan', $aiStarted, $errno === 0 && $response && is_array(json_decode($response, true)));
 
         if ($errno !== 0 || !$response) {
             $msg = $errno === CURLE_OPERATION_TIMEDOUT
@@ -470,7 +472,7 @@ class ComplianceController extends Controller
         ]);
     }
 
-    private function enrichComplianceWithAi($compliance, array $context = []): void
+    private function enrichComplianceWithAi($compliance, array $context = [], bool $fresh = false): void
     {
         if (!$compliance) return;
 
@@ -493,39 +495,54 @@ class ComplianceController extends Controller
         // would previously fail the row on first try and leave HR clicking
         // Regenerate repeatedly. One retry catches that without ballooning
         // wall-clock — the per-row budget is still inside the 60 s wall.
-        $maxAttempts = 2;
+        //
+        // A breach re-detected with the same rule, text and context (a new row each day) gets the stored
+        // explanation: cached per resort by sha256 of the payload. Regenerate ($fresh) always asks again.
         $response    = false;
         $errno       = 0;
         $err         = '';
-        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-            $curl = curl_init();
-            curl_setopt_array($curl, [
-                CURLOPT_URL            => $url,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_POST           => true,
-                CURLOPT_POSTFIELDS     => json_encode($payload),
-                CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-                // 45 s leaves enough room for one retry inside Hostinger's
-                // ~60 s reverse-proxy wall when this helper is called from
-                // a non-batched code path. The batched (regenerateAi) caller
-                // pages in groups of 10 so the wall isn't a concern there.
-                CURLOPT_TIMEOUT        => 45,
-                CURLOPT_CONNECTTIMEOUT => 5,
-            ]);
-            $response = curl_exec($curl);
-            $errno    = curl_errno($curl);
-            $err      = curl_error($curl);
-            curl_close($curl);
-            if ($errno === 0 && $response) {
-                break; // success → exit retry loop
+        $call = function () use ($url, $payload, &$response, &$errno, &$err) {
+            $maxAttempts = 2;
+            for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                $curl = curl_init();
+                curl_setopt_array($curl, [
+                    CURLOPT_URL            => $url,
+                    CURLOPT_RETURNTRANSFER => true,
+                    CURLOPT_POST           => true,
+                    CURLOPT_POSTFIELDS     => json_encode($payload),
+                    CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
+                    // 45 s leaves enough room for one retry inside Hostinger's
+                    // ~60 s reverse-proxy wall when this helper is called from
+                    // a non-batched code path. The batched (regenerateAi) caller
+                    // pages in groups of 10 so the wall isn't a concern there.
+                    CURLOPT_TIMEOUT        => 45,
+                    CURLOPT_CONNECTTIMEOUT => 5,
+                ]);
+                $response = curl_exec($curl);
+                $errno    = curl_errno($curl);
+                $err      = curl_error($curl);
+                curl_close($curl);
+                if ($errno === 0 && $response) {
+                    break; // success → exit retry loop
+                }
+                // Don't retry on timeouts — they'd just blow the wall budget.
+                if ($errno === CURLE_OPERATION_TIMEDOUT) {
+                    break;
+                }
             }
-            // Don't retry on timeouts — they'd just blow the wall budget.
-            if ($errno === CURLE_OPERATION_TIMEDOUT) {
-                break;
-            }
+            $decoded = ($errno === 0 && $response) ? json_decode($response, true) : null;
+            return (is_array($decoded) && !empty($decoded['description'])) ? $decoded : ['__error' => 'failed'];
+        };
+        $usage = ['feature' => 'ai_service.compliance_explain', 'provider' => 'ai_service', 'record_call' => true];
+        if ($fresh) {
+            $aiStarted = microtime(true);
+            $decoded = $call();
+            Common::recordAiServiceUsage((int) $compliance->resort_id, 'compliance_explain', $aiStarted, !isset($decoded['__error']));
+        } else {
+            $decoded = \App\Services\AiProcessingCache::remember((int) $compliance->resort_id, 'ai_service.compliance_explain', json_encode($payload), $call, null, $usage);
         }
 
-        if ($errno !== 0 || !$response) {
+        if (isset($decoded['__error']) && ($errno !== 0 || !$response)) {
             $compliance->ai_status        = $errno === CURLE_OPERATION_TIMEDOUT ? 'timeout' : 'failed';
             $compliance->ai_generated_at  = now();
             $compliance->save();
@@ -533,8 +550,7 @@ class ComplianceController extends Controller
             return;
         }
 
-        $decoded = json_decode($response, true);
-        if (!is_array($decoded) || empty($decoded['description'])) {
+        if (isset($decoded['__error'])) {
             $compliance->ai_status        = 'failed';
             $compliance->ai_generated_at  = now();
             $compliance->save();

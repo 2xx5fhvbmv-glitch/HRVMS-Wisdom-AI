@@ -640,11 +640,22 @@ class BudgetController extends Controller
                 $totalVacant       += (int) ($p->vacantcount ?? 0);
             }
 
-            // Try to use the cached AI recommendation. If none — or the user
-            // clicked Regenerate via ?regenerate=1 — call the FastAPI service.
+            // Use the stored AI recommendation. None yet: queue it (People AI §2 — no AI call
+            // inside this page load; the chip shows 'AI generating…' until the job stores it).
+            // Only an explicit Regenerate (?regenerate=1) calls the FastAPI service in-request.
             $regenerate = $request && $request->query('regenerate') === '1'
                 && Common::checkRouteWisePermission('resort.budget.comparebudget', config('settings.resort_permissions.edit')); // audit run-5 W19
-            if ($manningResponse && (empty($manningResponse->ai_suggestions) || $regenerate)) {
+            if ($manningResponse && !$regenerate && empty($manningResponse->ai_suggestions)) {
+                // One queued run per budget per 15 min, however many times the page is opened.
+                if (\Cache::add('budget_ai_queued:' . $manningResponse->id, 1, now()->addMinutes(15))) {
+                    $manningResponse->ai_suggestions_status = 'pending';
+                    $manningResponse->save();
+                    \App\Jobs\GenerateBudgetRecommendations::dispatch((int) $manningResponse->id, $this->budgetAiPayload($positions, $department));
+                }
+                $aiSuggestions = [];
+                $aiStatus      = $manningResponse->ai_suggestions_status;
+                $aiGeneratedAt = $manningResponse->ai_suggestions_at;
+            } elseif ($manningResponse && $regenerate) {
                 $cached = $this->fetchAiBudgetRecommendations($manningResponse, $positions, $department);
                 $aiSuggestions = $cached['recommendations'] ?? [];
                 $aiStatus      = $cached['status'] ?? null;
@@ -815,17 +826,16 @@ class BudgetController extends Controller
     }
 
     /**
-     * Hit the FastAPI service for per-position headcount + budget
-     * recommendations. Cached on the manning_responses row so subsequent
-     * page loads return instantly. Failures are stored too (with a
-     * `failed` status) so we can show a sensible UI without re-calling.
+     * Per-position headcount + budget recommendations, called now (Regenerate). Stored on the
+     * manning_responses row by GenerateBudgetRecommendations, which the page load queues instead.
      */
     private function fetchAiBudgetRecommendations($manningResponse, $positions, $department): array
     {
-        // Stamp 'pending' so a concurrent view doesn't re-call the AI.
-        $manningResponse->ai_suggestions_status = 'pending';
-        $manningResponse->save();
+        return (new \App\Jobs\GenerateBudgetRecommendations((int) $manningResponse->id, $this->budgetAiPayload($positions, $department)))->handle();
+    }
 
+    private function budgetAiPayload($positions, $department): array
+    {
         $payloadPositions = [];
         foreach ($positions as $p) {
             $payloadPositions[] = [
@@ -835,74 +845,10 @@ class BudgetController extends Controller
                 'current_total_basic_salary'  => (float) $p->current_budget,
             ];
         }
-        $payload = [
+        return [
             'department_name' => optional($department)->name ?: 'Department',
             'currency'        => 'USD',
             'positions'       => $payloadPositions,
-        ];
-
-        // Resolve the AI host. Prefer AI_BASE_URL (added for the new
-        // budget / compliance endpoints) then fall back to the existing
-        // AI_URL the rest of the codebase already uses — that's the var
-        // the live .env actually defines, so without this fallback the
-        // controller silently hit localhost:8001 on prod and Regenerate
-        // AI looked like a no-op.
-        $url = rtrim((string) config('services.ai_service.url'), '/') . '/budget_recommendations';
-
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload),
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-            // Same Hostinger-proxy guardrails as the visa AI calls — 90 s
-            // upper bound (the page intentionally has a longer budget than
-            // the OCR endpoints because this is a one-shot text-only LLM
-            // call, not an image OCR pipeline).
-            CURLOPT_TIMEOUT        => 90,
-            CURLOPT_CONNECTTIMEOUT => 10,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        curl_close($curl);
-
-        if ($errno !== 0 || !$response) {
-            $manningResponse->ai_suggestions_status = $errno === CURLE_OPERATION_TIMEDOUT ? 'timeout' : 'failed';
-            $manningResponse->ai_suggestions_at     = now();
-            $manningResponse->save();
-            \Log::warning('budget AI call failed: ' . ($err ?: 'no response'));
-            return [
-                'recommendations' => json_decode($manningResponse->ai_suggestions, true) ?: [],
-                'status'          => $manningResponse->ai_suggestions_status,
-                'generated_at'    => $manningResponse->ai_suggestions_at,
-            ];
-        }
-
-        $decoded = json_decode($response, true);
-        $recs    = is_array($decoded) ? ($decoded['recommendations'] ?? null) : null;
-        if (!is_array($recs)) {
-            $manningResponse->ai_suggestions_status = 'failed';
-            $manningResponse->ai_suggestions_at     = now();
-            $manningResponse->save();
-            \Log::warning('budget AI returned unparseable body: ' . substr((string) $response, 0, 500));
-            return [
-                'recommendations' => json_decode($manningResponse->ai_suggestions, true) ?: [],
-                'status'          => 'failed',
-                'generated_at'    => $manningResponse->ai_suggestions_at,
-            ];
-        }
-
-        $manningResponse->ai_suggestions        = json_encode($recs);
-        $manningResponse->ai_suggestions_status = 'ready';
-        $manningResponse->ai_suggestions_at     = now();
-        $manningResponse->save();
-
-        return [
-            'recommendations' => $recs,
-            'status'          => 'ready',
-            'generated_at'    => $manningResponse->ai_suggestions_at,
         ];
     }
 

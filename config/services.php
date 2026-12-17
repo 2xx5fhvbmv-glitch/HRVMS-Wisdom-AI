@@ -69,6 +69,18 @@ return [
         // Vision/PDF-capable model for in-app visa document extraction
         // (replaces the external PaddleOCR service). Must accept PDF/image input.
         'vision_model' => env('OPENROUTER_VISION_MODEL', 'google/gemini-2.5-flash'),
+        // Model tiering (App\Services\Ai\AiModels::for($task)): small/fast model for extraction, classification and
+        // routine drafting, the heavier one only for synthesis. 'standard' = 'model' above, 'vision' = 'vision_model'
+        // above; 'fast' falls back to 'model' while OPENROUTER_MODEL_FAST is unset, so nothing changes until it is set.
+        'tiers' => [
+            'fast' => env('OPENROUTER_MODEL_FAST'),
+        ],
+        'tasks' => [
+            'visa.extract'          => 'vision',
+            'ta.applicant_summary'  => 'fast',
+            'data_setup.mapping'    => 'fast',
+            'wisdom.chat'           => 'standard',
+        ],
     ],
 
     /*

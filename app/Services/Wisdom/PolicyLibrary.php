@@ -129,9 +129,17 @@ class PolicyLibrary
                 if (str_ends_with($f->File_Path, '.enc')) {
                     $bytes = Common::decryptFileBytes($bytes);
                 }
-                $chunks = self::http()->attach('file', $bytes, $f->File_Name)
-                    ->post('/policies/index', ['resort_id' => $resortId, 'file_id' => $f->id, 'file_name' => $f->File_Name])
-                    ->throw()->json('chunks');
+                // Already-indexed files are skipped above (by file id), so each policy file is embedded once.
+                $started = microtime(true);
+                $ok = false;
+                try {
+                    $chunks = self::http()->attach('file', $bytes, $f->File_Name)
+                        ->post('/policies/index', ['resort_id' => $resortId, 'file_id' => $f->id, 'file_name' => $f->File_Name])
+                        ->throw()->json('chunks');
+                    $ok = true;
+                } finally {
+                    Common::recordAiServiceUsage($resortId, 'policies_index', $started, $ok);
+                }
                 $result['indexed']++;
                 if (!$chunks) {
                     $result['failed'][] = "{$f->File_Name}: no readable text (a scanned PDF needs a text version)";
@@ -161,7 +169,15 @@ class PolicyLibrary
     /** Passages from the resort's own policies and from the employment-law library, with document and page. */
     public static function search(int $resortId, string $question, int $k = 4): array
     {
-        return self::http()->timeout(30)->post('/policies/search', ['resort_id' => $resortId, 'query' => $question, 'k' => $k])->throw()->json();
+        $started = microtime(true);
+        $ok = false;
+        try {
+            $result = self::http()->timeout(30)->post('/policies/search', ['resort_id' => $resortId, 'query' => $question, 'k' => $k])->throw()->json();
+            $ok = true;
+            return $result;
+        } finally {
+            Common::recordAiServiceUsage($resortId, 'policies_search', $started, $ok);
+        }
     }
 
     private static function http()

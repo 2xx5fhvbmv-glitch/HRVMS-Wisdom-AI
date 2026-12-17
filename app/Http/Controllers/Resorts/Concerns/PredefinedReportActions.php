@@ -87,12 +87,13 @@ trait PredefinedReportActions
         // carries resort, report name, the filtered + department-scoped rows
         // and the viewer's sensitive-column strip, so hashing it gives each
         // distinct (report, filters, scope) its own entry.
-        $cacheKey = 'report_ai_insight:predefined:' . md5($json);
+        $cacheKey = 'report_ai_insight:predefined:' . (int) optional($this->resort)->resort_id . ':' . hash('sha256', $json);
         $cached   = (string) \Cache::get($cacheKey, '');
         if ($cached !== '') {
             return $cached;
         }
 
+        $aiStarted = microtime(true);
         $curl = curl_init();
         curl_setopt_array($curl, [
             CURLOPT_URL            => $url,
@@ -112,11 +113,12 @@ trait PredefinedReportActions
         $response = curl_exec($curl);
         $err      = curl_error($curl);
         curl_close($curl);
+        $decoded  = $err ? null : json_decode($response, true);
+        \App\Helpers\Common::recordAiServiceUsage((int) optional($this->resort)->resort_id ?: null, 'report_analysis', $aiStarted, is_array($decoded) && !empty($decoded['analysis']));
         if ($err) {
             return '';
         }
 
-        $decoded  = json_decode($response, true);
         $analysis = $this->sanitizeInsights(is_array($decoded) ? (string) ($decoded['analysis'] ?? '') : '');
         if ($analysis !== '') {
             \Cache::put($cacheKey, $analysis, now()->addDay());

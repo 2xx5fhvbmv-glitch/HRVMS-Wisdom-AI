@@ -57,6 +57,12 @@
 							<p>Resort Data Setup</p>
 						</a>
 					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.ai_usage.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.ai_usage.index') active @endif">
+							<i class="fas fa-robot nav-icon"></i>
+							<p>AI Usage</p>
+						</a>
+					</li>
 					@if(\App\Support\Demo\Demo::enabled() && (Auth::guard('admin')->user()->type ?? null) === 'super')
 						<li class="nav-item">
 							<a href="{{route('admin.demo_env.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.demo_env.index') active @endif">

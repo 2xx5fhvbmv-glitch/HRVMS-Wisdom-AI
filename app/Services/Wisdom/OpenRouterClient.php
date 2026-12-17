@@ -49,8 +49,26 @@ class OpenRouterClient
      */
     public function chat(array $ctx, array $history): array
     {
+        $this->usage = [];
+        $started = microtime(true);
+        $result = $this->runChat($ctx, $history);
+        // ai_usage (super-admin report), next to wisdom_usage which WisdomChatController still writes; empty usage = never called.
+        if ($this->usage) {
+            \App\Services\Ai\AiUsage::record([
+                'resort_id' => $ctx['resort_id'] ?? null, 'feature' => 'wisdom.chat', 'provider' => 'openrouter',
+                'model' => \App\Services\Ai\AiModels::for('wisdom.chat'),
+                'prompt_tokens' => $this->usage['prompt_tokens'], 'completion_tokens' => $this->usage['completion_tokens'],
+                'cached_tokens' => $this->usage['cached_tokens'], 'cost_usd' => $this->usage['cost'],
+                'duration_ms' => (int) ((microtime(true) - $started) * 1000), 'status' => !empty($result['ok']) ? 'ok' : 'error',
+            ]);
+        }
+        return $result;
+    }
+
+    private function runChat(array $ctx, array $history): array
+    {
         $key   = config('services.openrouter.key');
-        $model = config('services.openrouter.model');
+        $model = \App\Services\Ai\AiModels::for('wisdom.chat');
         $base  = rtrim(config('services.openrouter.base_url'), '/');
 
         if (empty($key)) {

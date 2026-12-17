@@ -381,7 +381,7 @@ class RenewalController extends Controller
                 $decoded = json_decode($response, true);
                 // An error reply is not document data (mobile QA #11).
                 return is_array($decoded['extracted_fields'] ?? null) ? $decoded : ['__error' => 'no extracted_fields'];
-            });
+            }, null, ['feature' => 'ai_service.extract_work_details', 'provider' => 'ai_service', 'record_call' => true]);
                 if (!empty($AI_Data['__curl']))
                 {
                     return response()->json(['status' => false, 'message' => $this->genericError('ai', $AI_Data['__error'])]);
@@ -1585,6 +1585,7 @@ class RenewalController extends Controller
             $response = curl_exec($curl);
             $err = curl_error($curl);
             curl_close($curl);
+            \App\Services\Ai\AiUsage::record(['resort_id' => $this->resort->resort_id, 'feature' => 'ai_service.extract_work_details', 'provider' => 'ai_service', 'status' => $err ? 'error' : 'ok']);
             if($err) 
             {
                 return response()->json(['status' => false, 'message' => $this->genericError('ai', $err)]);
@@ -1706,6 +1707,7 @@ class RenewalController extends Controller
             $response = curl_exec($curl);
             $err = curl_error($curl);
             curl_close($curl);
+            \App\Services\Ai\AiUsage::record(['resort_id' => $this->resort->resort_id, 'feature' => 'ai_service.extract_education_exp_details', 'provider' => 'ai_service', 'status' => $err ? 'error' : 'ok']);
             if($err) 
             {
                 return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);
@@ -1770,6 +1772,7 @@ class RenewalController extends Controller
             $response = curl_exec($curl);
             $err = curl_error($curl);
             curl_close($curl);
+            \App\Services\Ai\AiUsage::record(['resort_id' => $this->resort->resort_id, 'feature' => 'ai_service.extract_education_exp_details', 'provider' => 'ai_service', 'status' => $err ? 'error' : 'ok']);
             if($err) 
             {
                 return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);
@@ -1838,6 +1841,7 @@ class RenewalController extends Controller
             $response = curl_exec($curl);
             $err = curl_error($curl);
             curl_close($curl);
+            \App\Services\Ai\AiUsage::record(['resort_id' => $this->resort->resort_id, 'feature' => 'ai_service.extract_education_exp_details', 'provider' => 'ai_service', 'status' => $err ? 'error' : 'ok']);
             if($err) 
             {
                 return response()->json(['status' => true,'data'=>'', 'message' => $this->genericError('ai', $err)]);

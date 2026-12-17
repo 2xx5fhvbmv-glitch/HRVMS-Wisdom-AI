@@ -578,15 +578,11 @@ class ReportController extends Controller
         // generated the insight for saw HR's whole-resort analysis
         // narrated back to them, not their own department's. Cache per
         // (report, viewer scope) instead, so each distinct scope gets its
-        // own analysis of its own data.
+        // own analysis of its own data. The key also carries the sha256 of
+        // the exact payload (People AI §2), so another date range or changed
+        // data gets its own analysis instead of the first one generated.
         $scopedDeptIds = Common::getScopedDepartmentIds();
         $scopeKey = is_array($scopedDeptIds) ? implode('-', $scopedDeptIds) : 'all';
-        $cacheKey = "report_ai_insight:{$report->id}:{$scopeKey}";
-
-        $analysisText = (string) \Cache::get($cacheKey, '');
-        if ($analysisText !== '') {
-            return $analysisText;
-        }
 
         // R-04 item 3: never forward bank/passport numbers or (for a
         // below-HR-level viewer) raw salary figures to the external AI
@@ -608,6 +604,13 @@ class ReportController extends Controller
         $requestData = ['resort_data' => ['additionalProp1' => ['columns' => $columns, 'data' => $formattedData]]];
 
         $jsonData = json_encode($requestData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        $cacheKey = "report_ai_insight:{$report->id}:{$scopeKey}:" . hash('sha256', $jsonData);
+        $analysisText = (string) \Cache::get($cacheKey, '');
+        if ($analysisText !== '') {
+            return $analysisText;
+        }
+
+        $aiStarted = microtime(true);
         $curl = curl_init();
         curl_setopt_array($curl, [
             // R-04: env() at call time returns null once config:cache runs
@@ -631,10 +634,11 @@ class ReportController extends Controller
         $response = curl_exec($curl);
         $err = curl_error($curl);
         curl_close($curl);
+        $analysisText = $err ? '' : $extractAnalysis($response);
+        Common::recordAiServiceUsage((int) $this->resort->resort_id, 'report_analysis', $aiStarted, $analysisText !== '');
         if ($err) {
             return '';
         }
-        $analysisText = $extractAnalysis($response);
         if ($analysisText !== '') {
             \Cache::put($cacheKey, $analysisText, now()->addDay());
         }

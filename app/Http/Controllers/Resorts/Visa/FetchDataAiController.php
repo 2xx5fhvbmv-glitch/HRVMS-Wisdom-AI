@@ -98,9 +98,10 @@ class FetchDataAiController extends Controller
         // service). Synchronous — a couple of vision calls fit under the web
         // timeout, so no queue worker is needed on this host.
         // F7: the same PDF is read once per resort and doc type (AiProcessingCache).
-        $visionModel = (string) config('services.openrouter.vision_model', 'google/gemini-2.5-flash');
+        $visionModel = \App\Services\Ai\AiModels::for('visa.extract');
+        $usage = ['feature' => 'visa.extract', 'provider' => 'openrouter']; // a hit is logged by the cache, a call by the extractor
         $xpat = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.xpat_sync', (string) file_get_contents($Xpatfile->getRealPath()),
-            fn () => $extractor->extract($Xpatfile, 'xpat_sync'), $visionModel);
+            fn () => $extractor->extract($Xpatfile, 'xpat_sync', $resortId), $visionModel, $usage);
         if (($xpat['status'] ?? '') !== 'done') {
             return $failJob($xpat['message'] ?? 'Could not read the Xpat document.');
         }
@@ -108,7 +109,7 @@ class FetchDataAiController extends Controller
         $quota = ['extracted_fields' => null];
         if ($quotaFile) {
             $quota = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.payment_schedule', (string) file_get_contents($quotaFile->getRealPath()),
-                fn () => $extractor->extract($quotaFile, 'payment_schedule'), $visionModel);
+                fn () => $extractor->extract($quotaFile, 'payment_schedule', $resortId), $visionModel, $usage);
             if (($quota['status'] ?? '') !== 'done') {
                 return $failJob($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
             }
