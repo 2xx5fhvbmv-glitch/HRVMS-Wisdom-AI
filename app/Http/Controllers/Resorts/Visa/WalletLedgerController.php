@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 
 /**
  * W3 review screens (read-only, behind visa.wallet_ledger_enabled) and Visa > Fee configuration.
- * HR / Finance only (Common::canWriteVisa, same rule as every visa write).
+ * HR / Finance read and write; GM reads only (Common::canAccessVisa), the save route carries visa.write.
  */
 class WalletLedgerController extends Controller
 {
@@ -20,7 +20,7 @@ class WalletLedgerController extends Controller
 
     private function resortId(): int
     {
-        abort_unless(Common::canWriteVisa(), 403, 'HR / Finance access only.');
+        abort_unless(Common::canAccessVisa(), 403, 'HR / Finance / GM access only.');
         return (int) auth()->guard('resort-admin')->user()->resort_id;
     }
 
@@ -53,12 +53,14 @@ class WalletLedgerController extends Controller
             'fees' => self::FEES,
             'effective' => Common::VisaRenewalCost($resortId),
             'overrides' => Common::visaFeeOverrides($resortId),
+            'canEdit' => Common::canWriteVisa(),
         ]);
     }
 
     /** One tenant-scope policy_values row (visa.fee_overrides); an empty amount drops that fee's override. */
     public function feeConfigStore(Request $request)
     {
+        abort_unless(Common::canWriteVisa(), 403, 'HR / Finance access only.');
         $resortId = $this->resortId();
         $request->validate([
             'fees' => 'required|array',

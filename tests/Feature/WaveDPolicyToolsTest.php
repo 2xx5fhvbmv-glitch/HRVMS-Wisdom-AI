@@ -275,6 +275,10 @@ class WaveDPolicyToolsTest extends TestCase
         $res = $this->postJson('/api/on-boarding/concierge', ['question' => 'Can I bring my pet?'])->assertOk()->json('data');
         $this->assertFalse($res['answered']);
         $this->assertStringContainsString('Please ask HR', $res['answer']);
+        $hrPhone = optional(Common::FindResortHR($this->resortId))->resortAdmin->personal_phone ?? null;
+        if ($hrPhone) {
+            $this->assertStringNotContainsString($hrPhone, $res['answer'], 'never the HR head\'s personal phone');
+        }
         $this->assertSame($tasks, DB::table('tasks')->count());
         $this->assertTrue($res['can_send_to_hr']);
         $this->assertSame(0, DB::table('hr_tickets')->where('employee_id', $employee->id)->count(), 'nothing created without opt-in');

@@ -144,6 +144,9 @@ class WaveBVisaWalletTest extends TestCase
         $this->assertEquals(['amount' => 200.0, 'unit' => '$'], $after['MEDICAL INSURANCE - INTERNATIONAL']);
         $this->assertEquals($before['WORK PERMIT FEE'], $after['WORK PERMIT FEE']);
         $this->as('hr.manager')->get('/resort/visa/fee-config')->assertOk()->assertSee('750.00');
+        // GM reads the page (no Save button) but can't save (owner decision 2026-12-18).
+        $this->as('gm')->get('/resort/visa/fee-config')->assertOk()->assertSee('750.00')->assertDontSee('>Save</button>', false);
+        $this->as('gm')->post('/resort/visa/fee-config', ['fees' => ['VISA FEE' => ['amount' => 1]]])->assertForbidden();
 
         // Clearing every field drops the overrides.
         $this->as('hr.manager')->postJson('/resort/visa/fee-config', ['fees' => ['VISA FEE' => ['amount' => '']]])->assertOk();
@@ -189,6 +192,13 @@ class WaveBVisaWalletTest extends TestCase
         $this->assertEquals(round(100 * $rate, 2), $f['windows'][60]['by_type']['insurance']['amount']);
         $this->assertEquals(166.0, $f['windows'][60]['by_type']['quota_slot']['amount']);
         $this->assertEquals($f['windows'][60]['total'], $f['windows'][90]['total']);
+        $this->assertSame(0, $f['stale']);
+
+        // A renewal more than 90 days overdue stays out of the totals but is counted as stale.
+        DB::table('employees')->where('id', $e->id)->update(['visa_expiry_date' => now()->subDays(200)->toDateString()]);
+        $stale = CashFlowForecast::forResort($this->resortId, [$e->Dept_id]);
+        $this->assertSame(1, $stale['stale']);
+        $this->assertEquals($f['windows'][90]['total'], $stale['windows'][90]['total']);
 
         // Another department's scope sees none of it.
         $other = DB::table('employees')->where('resort_id', $this->resortId)->where('Dept_id', '!=', $e->Dept_id)->value('Dept_id');
@@ -221,5 +231,6 @@ class WaveBVisaWalletTest extends TestCase
         $this->policy('visa.wallet_ledger_enabled', true);
         $this->as('hr.manager')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('Fee liabilities')->assertSee('Withdrawn / Refund pending');
         $this->as('hod.fnb')->get('/resort/visa/wallet-ledger')->assertForbidden();
+        $this->as('gm')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('Fee liabilities');
     }
 }

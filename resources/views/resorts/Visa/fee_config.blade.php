@@ -20,6 +20,7 @@
                 comes from the resort's budget cost rows, as before.</p>
             <form id="VisaFeeConfigForm">
                 @csrf
+                <fieldset @disabled(!($canEdit ?? true))>
                 <div class="table-responsive">
                     <table class="table">
                         <thead><tr><th>Fee</th><th>In use now</th><th>Set here</th><th>Unit</th></tr></thead>
@@ -44,9 +45,12 @@
                         </tbody>
                     </table>
                 </div>
+                </fieldset>
+                @if ($canEdit ?? true)
                 <div class="card-footer">
                     <button type="submit" class="btn eb-btn-primary btn-sm float-end">Save</button>
                 </div>
+                @endif
             </form>
         </div>
     </div>

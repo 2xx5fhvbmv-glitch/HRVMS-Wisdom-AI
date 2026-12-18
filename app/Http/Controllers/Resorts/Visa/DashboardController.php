@@ -81,7 +81,7 @@ class DashboardController extends Controller
             \Log::warning('visa cash-flow forecast failed: ' . $e->getMessage());
             $cashFlow = null;
         }
-        $canSeeFees = Common::canWriteVisa();
+        $canSeeFees = Common::canAccessVisa(); // GM reads the fee and ledger pages; only HR / Finance save
         // Wave C: plain-English summary of the forecast (stored AI text, else computed; the AI runs in a queued job).
         $cashFlowNarrative = $cashFlow ? \App\Services\Visa\VisaAi::forecastNarrative((int) $this->resort->resort_id, $cashFlow) : null;
 

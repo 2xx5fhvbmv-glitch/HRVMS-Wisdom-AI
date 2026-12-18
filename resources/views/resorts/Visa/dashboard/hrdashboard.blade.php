@@ -197,6 +197,9 @@
                         @if ($cashFlow['overdue']['count'])
                             <p class="mb-0 mt-2 text-danger small">Includes {{ $cashFlow['overdue']['count'] }} overdue item(s), {{ \App\Helpers\Common::formatMvr($cashFlow['overdue']['amount'], 0) }}, counted as due now.</p>
                         @endif
+                        @if (!empty($cashFlow['stale']))
+                            <p class="mb-0 mt-1 text-muted small">{{ $cashFlow['stale'] }} renewal(s) more than 90 days overdue are left out. Please update those documents.</p>
+                        @endif
                     </div>
                 </div>
                 @endif

@@ -6,6 +6,7 @@ use App\Helpers\Common;
 use App\Models\Employee;
 use App\Services\Ai\AiComplete;
 use App\Services\Wisdom\PolicyLibrary;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Onboarding concierge (Phase 3, decision 4): a cheap, policy-only assistant for the new hire on the mobile
@@ -101,7 +102,9 @@ class OnboardingConcierge
     private static function askHr(Employee $employee): string
     {
         $hr = Common::FindResortHR((int) $employee->resort_id);
-        $who = $hr ? trim(($hr->resortAdmin->full_name ?? 'HR') . ($hr->resortAdmin->personal_phone ? ', ' . $hr->resortAdmin->personal_phone : '')) : 'HR';
+        // Resort phone, never the HR head's personal phone (owner decision 2026-12-18).
+        $phone = DB::table('resorts')->where('id', (int) $employee->resort_id)->value('resort_phone');
+        $who = trim(($hr->resortAdmin->full_name ?? 'HR') . ($phone ? ', ' . $phone : ''));
         return "I don't have that in your onboarding information. Please ask HR ({$who}).";
     }
 }

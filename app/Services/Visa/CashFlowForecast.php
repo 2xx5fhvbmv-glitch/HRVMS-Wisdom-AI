@@ -39,12 +39,15 @@ class CashFlowForecast
             ->get();
 
         $items = []; // [type, employee_id, date, amount]
+        $stale = 0;  // renewals more than 90 days overdue: shown as a count so HR fixes the record
         foreach ($employees as $employee) {
             foreach (self::RENEWALS as $category => [$type, $fee]) {
                 $expiry = Common::visaDocumentDates($employee, $category)['expiry_date'] ?? null;
                 // ponytail: a renewal more than 90 days overdue is taken as stale data, not cash due; tune if HR disagrees.
                 if ($expiry && Carbon::parse($expiry)->between($today->copy()->subDays(90), $horizon)) {
                     $items[] = [$type, $employee->id, $expiry, $mvr($fees[$fee]['amount'] ?? 0, $fees[$fee]['unit'] ?? 'MVR')];
+                } elseif ($expiry && Carbon::parse($expiry)->lt($today->copy()->subDays(90))) {
+                    $stale++;
                 }
             }
         }
@@ -70,6 +73,6 @@ class CashFlowForecast
         }
         $overdue = array_filter($items, fn ($i) => Carbon::parse($i[2])->lt($today));
 
-        return ['currency' => 'MVR', 'windows' => $windows, 'overdue' => ['count' => count($overdue), 'amount' => round(array_sum(array_column($overdue, 3)), 2)]];
+        return ['currency' => 'MVR', 'windows' => $windows, 'overdue' => ['count' => count($overdue), 'amount' => round(array_sum(array_column($overdue, 3)), 2)], 'stale' => $stale];
     }
 }
