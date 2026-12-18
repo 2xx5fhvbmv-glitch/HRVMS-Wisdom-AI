@@ -205,6 +205,7 @@ class WaveBVisaWalletTest extends TestCase
         $this->assertEquals(0.0, CashFlowForecast::forResort($this->resortId, [$other])['windows'][90]['by_type']['work_permit']['amount']);
 
         $this->as('hr.manager')->get('/resort/visa/hr-dashboard')->assertOk()->assertSee('Cash-flow forecast');
+        $this->as('employee')->get('/resort/visa/hr-dashboard')->assertDontSee('Cash-flow forecast'); // visa costs: HR / Finance / GM only
     }
 
     public function test_bulk_xpat_sync_queues_one_job_per_employee()

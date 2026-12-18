@@ -73,13 +73,15 @@ class DashboardController extends Controller
         $visaInsights = $this->getCachedVisaInsights($this->resort->resort_id);
 
         // 30/60/90-day visa cash-flow forecast (deterministic), scoped to the viewer's departments.
-        try {
-            $deptIds = Common::getScopedDepartmentIds();
-            $cashFlow = \Cache::remember('visa:cashflow:' . $this->resort->resort_id . ':' . md5(json_encode($deptIds)), 600, // a few queries per expat; 10 min is fresh enough
-                fn () => \App\Services\Visa\CashFlowForecast::forResort((int) $this->resort->resort_id, $deptIds));
-        } catch (\Throwable $e) {
-            \Log::warning('visa cash-flow forecast failed: ' . $e->getMessage());
-            $cashFlow = null;
+        $cashFlow = null;
+        if (Common::canAccessVisa()) { // visa costs: HR / Finance / GM only
+            try {
+                $deptIds = Common::getScopedDepartmentIds();
+                $cashFlow = \Cache::remember('visa:cashflow:' . $this->resort->resort_id . ':' . md5(json_encode($deptIds)), 600, // a few queries per expat; 10 min is fresh enough
+                    fn () => \App\Services\Visa\CashFlowForecast::forResort((int) $this->resort->resort_id, $deptIds));
+            } catch (\Throwable $e) {
+                \Log::warning('visa cash-flow forecast failed: ' . $e->getMessage());
+            }
         }
         $canSeeFees = Common::canAccessVisa(); // GM reads the fee and ledger pages; only HR / Finance save
         // Wave C: plain-English summary of the forecast (stored AI text, else computed; the AI runs in a queued job).
