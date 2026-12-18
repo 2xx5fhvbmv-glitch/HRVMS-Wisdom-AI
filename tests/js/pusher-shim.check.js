@@ -6,7 +6,13 @@ const fs = require('fs');
 const src = fs.readFileSync(__dirname + '/../../resources/views/partials/pusher-init.blade.php', 'utf8');
 let js = src.split('<script>')[1].split('</script>')[0]
   .replace(/@if\(config\('app\.debug'\)\)[\s\S]*?@endif/, '')
-  .replace(/@json\([^)]*\)\)?/g, '"x"');
+  ;
+// @json(...) may hold nested parens (the Reverb options): replace each call by matching its brackets
+for (let i; (i = js.indexOf('@json(')) !== -1;) {
+  let d = 0, j = i + 5;
+  do { if (js[j] === '(') d++; else if (js[j] === ')') d--; j++; } while (d > 0);
+  js = js.slice(0, i) + '"x"' + js.slice(j);
+}
 const channels = {};
 global.document = { querySelector: () => null };
 global.window = {};

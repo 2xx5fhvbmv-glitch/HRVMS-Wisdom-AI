@@ -34,7 +34,9 @@ class ResortSetupAccessTest extends TestCase
         foreach (DB::table('module_pages')->whereIn('Module_Id', $this->modules)->pluck('id', 'Module_Id') as $module => $page) {
             DB::table('resort_pagewise_permissions')->insert(['resort_id' => $this->resortId, 'Module_id' => $module, 'page_permission_id' => $page]);
         }
-        $this->pageCount = DB::table('module_pages')->whereIn('Module_Id', $this->modules)->where('status', 'Active')->whereNull('deleted_at')->count();
+        // Self-service pages (e.g. resort.hr_tickets.index) are excluded from the counted perms below, so not counted here either.
+        $this->pageCount = DB::table('module_pages')->whereIn('Module_Id', $this->modules)->where('status', 'Active')->whereNull('deleted_at')
+            ->whereNotIn('id', DB::table('module_pages')->whereIn('internal_route', \App\Helpers\Common::SELF_SERVICE_PAGE_ROUTES)->pluck('id'))->count();
 
         $admin = new ResortAdmin;
         $admin->forceFill(['resort_id' => $this->resortId, 'first_name' => 'Access', 'last_name' => 'Admin', 'email' => 'access.admin@resort.test',
