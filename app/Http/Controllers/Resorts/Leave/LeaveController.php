@@ -1281,7 +1281,13 @@ class LeaveController extends Controller
         $annualTicket = Common::isHR() && Common::isAnnualLeaveCategory($leaveDetail->leave_category_id)
             ? Common::annualTicketState(Employee::find($leaveDetail->emp_id)) : null;
 
-        return view('resorts.leaves.leave.details', compact('page_title', 'empID', 'available_rank', 'leaveDetail', 'leaveBalances', 'leaveUsage', 'leave_categories', 'employee', 'canApproveThisLeave', 'departurePass', 'localTransportation', 'annualTicket'));
+        // Wave C: deterministic risk signals (+ the stored AI brief) for whoever may decide now or HR; e-ticket reader for HR.
+        $leaveAiOn = Common::moduleEnabled((int) $resort_id, 'leave');
+        $riskCard = $leaveAiOn && $leaveIsPending && ($canApproveThisLeave || Common::isHR())
+            ? \App\Services\Leave\LeaveInsights::riskCard(DB::table('employees_leaves')->where('resort_id', $resort_id)->find($decodedId)) : null;
+        $canReadTicket = $leaveAiOn && Common::isHR();
+
+        return view('resorts.leaves.leave.details', compact('page_title', 'empID', 'available_rank', 'leaveDetail', 'leaveBalances', 'leaveUsage', 'leave_categories', 'employee', 'canApproveThisLeave', 'departurePass', 'localTransportation', 'annualTicket', 'riskCard', 'canReadTicket'));
     }
 
     public function getLeaveHistory(Request $request)
@@ -2246,6 +2252,7 @@ class LeaveController extends Controller
 
             DB::commit();
             \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            \App\Services\Leave\LeaveInsights::queueRiskBrief(array_keys($travelWarnings ?? [])); // Wave C: AI brief ready before the approver opens the card
 
             // ── Notifications after leave submission ──
             try {

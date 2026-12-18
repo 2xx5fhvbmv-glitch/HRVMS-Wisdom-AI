@@ -46,6 +46,11 @@ return [
     | every push notification with no visible error beyond an FCM 401 in the
     | log. Routing through config() here fixes that regardless of caching.
     */
+    // Mobile push driver: fcm (default) | null | log (on-prem without Google — see docs/on-prem-install.md).
+    'push' => [
+        'driver' => env('PUSH_DRIVER', 'fcm'),
+    ],
+
     'fcm' => [
         'project_id' => env('FCM_PROJECT_ID'),
         'service_account_email' => env('FCM_SERVICE_ACCOUNT_EMAIL'),
@@ -80,6 +85,22 @@ return [
             'ta.applicant_summary'  => 'fast',
             'data_setup.mapping'    => 'fast',
             'wisdom.chat'           => 'standard',
+            // Wave C applied AI (App\Services\Ai\AiComplete)
+            'visa.forecast_narrative' => 'fast',
+            'visa.xpat_filter'      => 'fast',
+            'visa.receipt_read'     => 'vision',
+            'leave.ticket_read'     => 'vision',
+            'leave.seasonal_summary' => 'fast',
+            'leave.risk_brief'      => 'fast',
+            'files.classify'        => 'vision',
+            'onboarding.concierge'  => 'fast',   // Wave D: employee onboarding Q&A (decision 4: cheap, policy-only)
+            'payroll.commentary'    => 'fast',
+            'people.workforce_health' => 'fast',
+            'people.exit_letter'    => 'standard',
+            // Wave C part 2b (compliance / support)
+            'compliance.top_risks'  => 'fast',
+            'support.triage'        => 'fast',
+            'support.handoff_summary' => 'fast',
         ],
     ],
 

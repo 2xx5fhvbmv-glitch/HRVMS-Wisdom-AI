@@ -357,31 +357,27 @@ class ComplianceController extends Controller
         $url = rtrim((string) config('services.ai_service.url'), '/') . '/compliance_scan';
 
         $aiStarted = microtime(true);
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload),
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-            // Longer than the per-row enrichment because this is a single
-            // big-context LLM call. Still under Hostinger's ~60 s wall by
-            // having the FE button confirm with the user first.
-            CURLOPT_TIMEOUT        => 80,
-            CURLOPT_CONNECTTIMEOUT => 10,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        curl_close($curl);
-        Common::recordAiServiceUsage((int) $resort_id, 'compliance_scan', $aiStarted, $errno === 0 && $response && is_array(json_decode($response, true)));
+        // Laravel Http (was raw curl): same header, timeouts (80 s / 10 s connect) and body; fakeable in tests.
+        $response = null;
+        $timedOut = false;
+        try {
+            // Longer than the per-row enrichment because this is a single big-context LLM call.
+            $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                ->acceptJson()->asJson()->connectTimeout(10)->timeout(80)->post($url, $payload);
+            $response = $resp->successful() ? $resp->body() : null;
+            $err = $resp->successful() ? '' : 'HTTP ' . $resp->status();
+        } catch (\Illuminate\Http\Client\ConnectionException $e) {
+            $err = $e->getMessage();
+            $timedOut = str_contains(strtolower($err), 'timed out');
+        }
+        Common::recordAiServiceUsage((int) $resort_id, 'compliance_scan', $aiStarted, $response && is_array(json_decode($response, true)));
 
-        if ($errno !== 0 || !$response) {
-            $msg = $errno === CURLE_OPERATION_TIMEDOUT
+        if (!$response) {
+            $msg = $timedOut
                 ? 'AI anomaly scan timed out. Try again in a moment.'
                 : 'AI anomaly scan failed. Check that the AI service is reachable.';
             \Log::warning("compliance anomaly scan failed: " . ($err ?: 'no response'));
-            return response()->json(['success' => false, 'message' => $msg], $errno === CURLE_OPERATION_TIMEDOUT ? 504 : 502);
+            return response()->json(['success' => false, 'message' => $msg], $timedOut ? 504 : 502);
         }
 
         $decoded = json_decode($response, true);
@@ -498,39 +494,30 @@ class ComplianceController extends Controller
         //
         // A breach re-detected with the same rule, text and context (a new row each day) gets the stored
         // explanation: cached per resort by sha256 of the payload. Regenerate ($fresh) always asks again.
-        $response    = false;
-        $errno       = 0;
-        $err         = '';
-        $call = function () use ($url, $payload, &$response, &$errno, &$err) {
+        // Laravel Http (was raw curl) so the nightly run and tests can fake it; same header, timeouts, body, parsing.
+        $response = null;   // raw body, for the log
+        $failed   = false;  // no answer at all (connection error / timeout / non-2xx)
+        $timedOut = false;
+        $call = function () use ($url, $payload, &$response, &$failed, &$timedOut) {
             $maxAttempts = 2;
             for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
-                $curl = curl_init();
-                curl_setopt_array($curl, [
-                    CURLOPT_URL            => $url,
-                    CURLOPT_RETURNTRANSFER => true,
-                    CURLOPT_POST           => true,
-                    CURLOPT_POSTFIELDS     => json_encode($payload),
-                    CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-                    // 45 s leaves enough room for one retry inside Hostinger's
-                    // ~60 s reverse-proxy wall when this helper is called from
-                    // a non-batched code path. The batched (regenerateAi) caller
-                    // pages in groups of 10 so the wall isn't a concern there.
-                    CURLOPT_TIMEOUT        => 45,
-                    CURLOPT_CONNECTTIMEOUT => 5,
-                ]);
-                $response = curl_exec($curl);
-                $errno    = curl_errno($curl);
-                $err      = curl_error($curl);
-                curl_close($curl);
-                if ($errno === 0 && $response) {
-                    break; // success → exit retry loop
+                [$failed, $timedOut, $response] = [false, false, null];
+                try {
+                    $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                        ->acceptJson()->asJson()->connectTimeout(5)->timeout(45)
+                        ->post($url, $payload);
+                    $response = $resp->body();
+                    $failed = !$resp->successful() || $response === '';
+                } catch (\Illuminate\Http\Client\ConnectionException $e) {
+                    $failed = true;
+                    $timedOut = str_contains(strtolower($e->getMessage()), 'timed out');
                 }
                 // Don't retry on timeouts — they'd just blow the wall budget.
-                if ($errno === CURLE_OPERATION_TIMEDOUT) {
+                if (!$failed || $timedOut) {
                     break;
                 }
             }
-            $decoded = ($errno === 0 && $response) ? json_decode($response, true) : null;
+            $decoded = !$failed ? json_decode((string) $response, true) : null;
             return (is_array($decoded) && !empty($decoded['description'])) ? $decoded : ['__error' => 'failed'];
         };
         $usage = ['feature' => 'ai_service.compliance_explain', 'provider' => 'ai_service', 'record_call' => true];
@@ -539,14 +526,20 @@ class ComplianceController extends Controller
             $decoded = $call();
             Common::recordAiServiceUsage((int) $compliance->resort_id, 'compliance_explain', $aiStarted, !isset($decoded['__error']));
         } else {
-            $decoded = \App\Services\AiProcessingCache::remember((int) $compliance->resort_id, 'ai_service.compliance_explain', json_encode($payload), $call, null, $usage);
+            // The cache key ignores context values that are just today's date (e.g. overtime_logged_at), so a breach
+            // re-detected unchanged on the nightly run reuses the stored explanation instead of a new AI call.
+            $hashPayload = $payload;
+            if (is_array($context)) {
+                $hashPayload['context'] = array_filter($context, fn ($v) => !is_string($v) || substr($v, 0, 10) !== Carbon::today()->toDateString());
+            }
+            $decoded = \App\Services\AiProcessingCache::remember((int) $compliance->resort_id, 'ai_service.compliance_explain', json_encode($hashPayload), $call, null, $usage);
         }
 
-        if (isset($decoded['__error']) && ($errno !== 0 || !$response)) {
-            $compliance->ai_status        = $errno === CURLE_OPERATION_TIMEDOUT ? 'timeout' : 'failed';
+        if (isset($decoded['__error']) && $failed) {
+            $compliance->ai_status        = $timedOut ? 'timeout' : 'failed';
             $compliance->ai_generated_at  = now();
             $compliance->save();
-            \Log::warning("compliance AI enrichment failed (compliance #{$compliance->id}, url={$url}): " . ($err ?: 'no response'));
+            \Log::warning("compliance AI enrichment failed (compliance #{$compliance->id}, url={$url}): no response");
             return;
         }
 
@@ -593,7 +586,11 @@ class ComplianceController extends Controller
           $lastCheckAt = Cache::get("compliance:last_run:{$resortId}")
                ?? Compliance::where('resort_id', $resortId)->max('reported_on');
 
-            return view('resorts.people.compliance.list', compact('positions', 'departments', 'page_title', 'complianceSummary', 'complianceChips', 'lastCheckAt'));
+          // Wave C 2b: deterministic risk scores + "top risks this week" (AI phrasing queued, computed until then).
+          $riskCard = \App\Services\Compliance\RiskScore::card((int) $resortId,
+               $this->complianceBaseQuery($resortId)->with(['employee.department', 'employee.resortAdmin'])->get());
+
+            return view('resorts.people.compliance.list', compact('positions', 'departments', 'page_title', 'complianceSummary', 'complianceChips', 'lastCheckAt', 'riskCard'));
 
      }
 
@@ -682,7 +679,7 @@ class ComplianceController extends Controller
      private function complianceBaseQuery($resortId)
      {
           return Compliance::where('resort_id', $resortId)
-               ->where('Dismissal_status', 'Pending')
+               ->where('Dismissal_status', 'Pending')->notSnoozed()
                ->whereHas('employee', function ($q) use ($resortId) {
                     $q->where('resort_id', $resortId)->whereHas('resortAdmin');
                });
@@ -747,7 +744,7 @@ class ComplianceController extends Controller
                ->whereHas('employee', function ($q) use ($resortId) {
                     $q->where('resort_id', $resortId)->whereHas('resortAdmin');
                })
-               ->where("Dismissal_status", "Pending")
+               ->where("Dismissal_status", "Pending")->notSnoozed()
                // Order so the most recently AI-regenerated rows surface
                // at the top. HR clicks "Regenerate AI" → the 15 rows
                // just processed now sit at positions 1-15 in the list,
@@ -772,7 +769,9 @@ class ComplianceController extends Controller
                {
                     $edit_class = 'd-none';
                }
+               $riskScores = \App\Services\Compliance\RiskScore::score((int) $resortId, $compliances);
                return datatables()->of($compliances)
+                    ->addColumn('risk', fn ($c) => $riskScores[$c->id]['score'] ?? 0)
                     ->addIndexColumn()  // This adds the DT_RowIndex column
                     // Rule name + severity badge together — severity reads
                     // as a property of the rule that fired, not something
@@ -944,7 +943,7 @@ class ComplianceController extends Controller
                     // hash, email, phone, ...) into every row.
                     ->only([
                          'DT_RowIndex', 'id', 'compliance_breached_name', 'rule_name', 'severity_ai', 'module_name',
-                         'description', 'remediation_ai', 'reported_on', 'status', 'action', 'created_at', 'rule_text', 'pay.amt', 'pay.cur',
+                         'description', 'remediation_ai', 'reported_on', 'status', 'action', 'created_at', 'rule_text', 'pay.amt', 'pay.cur', 'risk',
                          'employee_id', 'employee_name', 'employee_db_id', 'employee_full_name', 'position_title',
                          'gender', 'photo',
                          // Minimal nested shape kept for the redesigned page, which reads these paths.
@@ -968,6 +967,24 @@ class ComplianceController extends Controller
           if (Common::checkRouteWisePermission('people.compliance.index', config('settings.resort_permissions.create')) == false) {
                abort(403, 'Unauthorized access');
           }
+          $this->runChecks();
+
+          if ($request->expectsJson()) {
+               return response()->json([
+                    'success'    => true,
+                    'open_count' => $this->complianceBaseQuery($this->resort->resort_id)->count(),
+               ]);
+          }
+
+          return redirect()->route('people.compliance.index')->with('success', 'Compliance checks completed successfully.');
+     }
+
+     /**
+      * The rules engine for $this->resort (the signed-in resort admin). Shared by the "Run compliance check" button and
+      * the nightly `compliance:run-nightly` command, which signs in as the resort's HR person first.
+      */
+     public function runChecks(): void
+     {
           $resort = $this->resort;
 
           // Reset the per-run active-breach tracker. Every breach re-detected
@@ -1083,14 +1100,15 @@ class ComplianceController extends Controller
                          // Calculate the difference in months (shown in the message)
                          $probationMonths = round((int) $probationStartDate->diffInMonths($probationEndDate, true), 1);
 
-                         // Check if probation period is more than 3 calendar months
-                         if ($probationEndDate->gt($probationStartDate->copy()->addMonths(3)) && $probation->probation_status == 'Active') {
+                         // Check if probation period is more than the policy maximum (default 3 calendar months)
+                         $maxProbation = (int) PolicyResolver::get('compliance.max_probation_months', null, null, $resort->resort_id);
+                         if ($probationEndDate->gt($probationStartDate->copy()->addMonths($maxProbation)) && $probation->probation_status == 'Active') {
                               $row = $this->createComplianceOncePerDay([
                                    'resort_id' => $resort->resort_id,
                                    'employee_id' => $probation->id,
                                    'module_name' => 'Probation',
                                    'compliance_breached_name' => 'Extended Probation Period',
-                                   'description' => "Probation period for " . optional($probation->resortAdmin)->full_name . "(" . optional($probation->position)->position_title . ') is set to ' . $probationMonths . ' months. Reduce to comply with the 3-month maximum',
+                                   'description' => "Probation period for " . optional($probation->resortAdmin)->full_name . "(" . optional($probation->position)->position_title . ') is set to ' . $probationMonths . ' months. Reduce to comply with the ' . $maxProbation . '-month maximum',
                                    'reported_on' => Carbon::now(),
                                    'status' => 'Breached'
                               ]);
@@ -1181,7 +1199,7 @@ class ComplianceController extends Controller
                     // Senior HR and Management start
                     $total_employees = Employee::where('resort_id', $resort->resort_id)->where('status', 'Active')->get();
                     $total_employees_count = $total_employees->count();
-                    if($total_employees_count > 50)
+                    if($total_employees_count > (int) PolicyResolver::get('compliance.senior_hr_min_headcount', null, null, $resort->resort_id))
                     {
                          // Raw rank=3 excluded HR employees whose actual rank
                          // isn't literally 3 (e.g. HR-department HOD/EXCOM).
@@ -1565,9 +1583,10 @@ class ComplianceController extends Controller
                $endOfWeek =  Carbon::now()->copy()->endOfWeek();
 
                $overworkedEmployees = [];
+               $weeklyLimit = (float) PolicyResolver::get('compliance.weekly_hours_limit', null, null, $resort->resort_id);
                foreach (Common::weeklyNormalMinutes($resort->resort_id, $employeeIds, $startOfWeek->format('Y-m-d'), $endOfWeek->format('Y-m-d')) as $empId => $minutesByWeek)
                {
-                    if (!$minutesByWeek || max($minutesByWeek) <= 48 * 60) {
+                    if (!$minutesByWeek || max($minutesByWeek) <= $weeklyLimit * 60) {
                          continue;
                     }
                     $worstWeek = array_search(max($minutesByWeek), $minutesByWeek, true);
@@ -1582,7 +1601,7 @@ class ComplianceController extends Controller
                          'employee_id' => $employee->id,
                          'module_name' => 'Time & Attendance',
                          'compliance_breached_name' => 'Weekly Working Hours Limit',
-                         'description' => "Employee " . optional($employee->resortAdmin)->full_name . " (" . optional($employee->position)->position_title . ") worked {$totalHoursWorked} normal hours (breaks and approved overtime excluded) in the week of " . Carbon::parse($worstWeek)->format('d M Y') . ". Adjust the schedule to comply with the 48-hour weekly limit.",
+                         'description' => "Employee " . optional($employee->resortAdmin)->full_name . " (" . optional($employee->position)->position_title . ") worked {$totalHoursWorked} normal hours (breaks and approved overtime excluded) in the week of " . Carbon::parse($worstWeek)->format('d M Y') . ". Adjust the schedule to comply with the {$weeklyLimit}-hour weekly limit.",
                          'reported_on' => Carbon::now(),
                          'status' => 'Breached'
                     ];
@@ -1747,7 +1766,8 @@ class ComplianceController extends Controller
           // VisaEnd
 
           // Incident Compliance Start
-               $fourtieenEightHoursAgo = Carbon::now()->subHours(48);
+               $ministryHours = (int) PolicyResolver::get('compliance.ministry_notify_hours', null, null, $resort->resort_id);
+               $fourtieenEightHoursAgo = Carbon::now()->subHours($ministryHours);
                $Incidentemployees= array();
                // Missing resort scope — every resort's compliance run pulled
                // EVERY resort's severe/high-priority incidents and wrote new
@@ -1761,7 +1781,7 @@ class ComplianceController extends Controller
                                    ->whereHas( 'Investigation', function ($query) use ($fourtieenEightHoursAgo) {
                                         $query->where('Ministry_notified','No');
                                    })
-                                   ->get()->map(function ($incident) use(&$Incidentemployees) 
+                                    ->get()->map(function ($incident) use(&$Incidentemployees, $ministryHours) 
                                    {
                                         $incident->Fullname = $incident->victim->resortAdmin->first_name . ' ' . $incident->victim->resortAdmin->last_name;
                                         $incident->poistion = $incident->victim->position->position_title;
@@ -1771,7 +1791,7 @@ class ComplianceController extends Controller
                                                             'employee_id' => $incident->victims,
                                                             'module_name' => 'Incident Compliance',
                                                             'compliance_breached_name' => 'Ministry is not Notified yet',
-                                                            'description' => "High severity incident for {$incident->Fullname} was created more than 48 hours ago and ministry has not been notified yet.",
+                                                            'description' => "High severity incident for {$incident->Fullname} was created more than {$ministryHours} hours ago and ministry has not been notified yet.",
                                                             'reported_on' => Carbon::now(),
                                                             'status' => 'Breached'
                                                        ];
@@ -2144,15 +2164,6 @@ class ComplianceController extends Controller
           $this->resolveStaleBreaches($resort->resort_id);
 
           Cache::forever("compliance:last_run:{$resort->resort_id}", now()->toDateTimeString());
-
-          if ($request->expectsJson()) {
-               return response()->json([
-                    'success'    => true,
-                    'open_count' => $this->complianceBaseQuery($resort->resort_id)->count(),
-               ]);
-          }
-
-          return redirect()->route('people.compliance.index')->with('success', 'Compliance checks completed successfully.');
      }
 
      // Keys (resort|employee|module|breach) of every breach re-detected during
@@ -2413,7 +2424,7 @@ class ComplianceController extends Controller
                ->whereHas('employee', function ($q) use ($resortId) {
                     $q->where('resort_id', $resortId)->whereHas('resortAdmin');
                })
-               ->where('Dismissal_status', 'Pending')
+               ->where('Dismissal_status', 'Pending')->notSnoozed()
                ->get();
           
           // Transform data similar to how the DataTable displays it
@@ -2487,6 +2498,7 @@ class ComplianceController extends Controller
           $compliance->Dismissal_status = 'Rejected';
           $compliance->dismissal_reason = $request->input('reason');
           $compliance->save();
+          Compliance::audit($compliance, 'dismissed', $request->input('reason'), $this->resort->id);
 
           return response()->json(['success' => true, 'message' => 'Compliance dismissed successfully.'], 200);
      }
@@ -2509,8 +2521,69 @@ class ComplianceController extends Controller
           $compliance->Dismissal_status = 'Pending';
           $compliance->dismissal_reason = null;
           $compliance->save();
+          Compliance::audit($compliance, 'restored', null, $this->resort->id);
 
           return response()->json(['success' => true, 'message' => 'Compliance restored.'], 200);
+     }
+
+     /** Snooze an open breach for 1–90 days with a reason; it drops off the list until then (the nightly run keeps checking it). */
+     public function SnoozeCompliance(Request $request, $id)
+     {
+          if (!Common::canManageEmployeeRecords()) {
+               return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
+          }
+          $data = $request->validate(['days' => 'required|integer|min:1|max:90', 'reason' => 'required|string|max:255']);
+          $compliance = Compliance::where('id', base64_decode($id))->where('resort_id', $this->resort->resort_id)
+               ->where('Dismissal_status', 'Pending')->first();
+          if (!$compliance) {
+               return response()->json(['success' => false, 'message' => 'Compliance not found.'], 404);
+          }
+          $compliance->snoozed_until = now()->addDays((int) $data['days']);
+          $compliance->save();
+          Compliance::audit($compliance, 'snoozed', $data['reason'], $this->resort->id, $compliance->snoozed_until);
+          return response()->json(['success' => true, 'message' => 'Snoozed until ' . $compliance->snoozed_until->format('d M Y') . '.']);
+     }
+
+     /** HR marks a breach fixed by hand (Resolved, same marking as the auto-resolve), with a note. */
+     public function ResolveCompliance(Request $request, $id)
+     {
+          if (!Common::canManageEmployeeRecords()) {
+               return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
+          }
+          $data = $request->validate(['reason' => 'required|string|max:255']);
+          $compliance = Compliance::where('id', base64_decode($id))->where('resort_id', $this->resort->resort_id)
+               ->where('Dismissal_status', 'Pending')->first();
+          if (!$compliance) {
+               return response()->json(['success' => false, 'message' => 'Compliance not found.'], 404);
+          }
+          $compliance->status = 'Resolved';
+          $compliance->Dismissal_status = 'Resolved';
+          $compliance->snoozed_until = null;
+          $compliance->save();
+          Compliance::audit($compliance, 'resolved', $data['reason'], $this->resort->id);
+          return response()->json(['success' => true, 'message' => 'Marked as resolved.']);
+     }
+
+     /** Audit trail of manual actions on one breach (newest first). */
+     public function events($id)
+     {
+          abort_unless($this->canViewCompliance(), 403, 'Unauthorized access');
+          $resortId = $this->resort->resort_id;
+          $compliance = Compliance::where('resort_id', $resortId)->findOrFail((int) $id);
+          $rows = DB::table('compliance_events as ev')
+               ->leftJoin('resort_admins as a', function ($j) use ($resortId) {
+                    $j->on('a.id', '=', 'ev.acted_by')->where('a.resort_id', $resortId);
+               })
+               ->where('ev.resort_id', $resortId)->where('ev.compliance_id', $compliance->id)
+               ->orderByDesc('ev.id')->limit(50)
+               ->get(['ev.action', 'ev.reason', 'ev.until', 'ev.created_at', 'a.first_name', 'a.last_name']);
+          return response()->json(['success' => true, 'data' => $rows->map(fn ($r) => [
+               'action' => $r->action,
+               'reason' => $r->reason,
+               'until'  => $r->until ? Carbon::parse($r->until)->format('d M Y') : null,
+               'at'     => Carbon::parse($r->created_at)->format('d M Y, H:i'),
+               'by'     => trim($r->first_name . ' ' . $r->last_name) ?: 'System',
+          ])]);
      }
 
     /** "HH:MM" or "HH:MM:SS" → minutes after midnight; null when empty or malformed (e.g. "48:00"). */

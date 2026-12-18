@@ -20,7 +20,14 @@
     Changing .env still requires config:cache to be re-run — config()
     always serves the cached snapshot, not live .env reads.
 --}}
-@if(config('broadcasting.connections.pusher.key') && config('broadcasting.connections.pusher.options.cluster'))
+@php
+    // On-prem: BROADCAST_DRIVER/BROADCAST_CONNECTION=reverb points the same shim at a Reverb (Pusher-protocol) server.
+    $wsReverb = config('broadcasting.default') === 'reverb';
+    $wsKey = config($wsReverb ? 'broadcasting.connections.reverb.key' : 'broadcasting.connections.pusher.key');
+    $wsCluster = $wsReverb ? 'mt1' : config('broadcasting.connections.pusher.options.cluster'); // pusher-js 8 needs a cluster; Reverb ignores it
+    $wsClient = config('broadcasting.connections.reverb.client', []);
+@endphp
+@if($wsKey && $wsCluster)
 <script src="https://js.pusher.com/8.2.0/pusher.min.js"></script>
 <script>
 (function () {
@@ -36,8 +43,8 @@
 
     var csrfToken = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
 
-    var pusher = new Pusher(@json(config('broadcasting.connections.pusher.key')), {
-        cluster: @json(config('broadcasting.connections.pusher.options.cluster')),
+    var pusher = new Pusher(@json($wsKey), Object.assign({
+        cluster: @json($wsCluster),
         forceTLS: true,
         // Private/presence channels (Chat Module 1-1 + group threads) need
         // this to reach routes/web.php's /broadcasting/auth — without it
@@ -49,10 +56,16 @@
             transport: 'ajax',
             headers: { 'X-CSRF-TOKEN': csrfToken }
         }
-    });
+    }, @json($wsReverb) ? {
+        wsHost: @json($wsClient['host'] ?? null),
+        wsPort: @json($wsClient['port'] ?? null),
+        wssPort: @json($wsClient['port'] ?? null),
+        forceTLS: @json(($wsClient['scheme'] ?? 'http') === 'https'),
+        enabledTransports: ['ws', 'wss']
+    } : {}));
 
     pusher.connection.bind('connected', function () {
-        console.log('[pusher-shim] connected to cluster ' + @json(config('broadcasting.connections.pusher.options.cluster')));
+        console.log('[pusher-shim] connected to ' + @json($wsReverb ? 'reverb ' . ($wsClient['host'] ?? '') : 'cluster ' . $wsCluster));
     });
     pusher.connection.bind('error', function (err) {
         console.warn('[pusher-shim] connection error', err);

@@ -1239,7 +1239,8 @@
                     // File types that should be displayed using an <img> tag
                     let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
       
-                    $(".downloadLink").attr('href', fileUrl);
+                    // Downloads go through the server (access check + download log), not the preview link.
+                    $(".downloadLink").attr('href', @json(route('FileManage.download', '__u__')).replace('__u__', encodeURIComponent(unique_id))).removeAttr('download');
 
                     $(".downloadLink").attr('data-unique_id', unique_id);
          

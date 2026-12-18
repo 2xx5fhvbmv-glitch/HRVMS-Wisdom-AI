@@ -42,7 +42,12 @@ class AnnouncementController extends Controller
                                                                 ->where('announcement.status', 'Published')
                                                                 ->select('announcement.*', 'e.Admin_Parent_id','ra.first_name','ra.last_name','ra.profile_picture','ac.name as category_name','rp.position_title')
                                                                 ->orderBy('announcement.created_at', 'desc')
-                                                                ->get()->map(function ($item) {
+                                                                ->get();
+            $readIds                                    =   \DB::table('announcement_reads')->where('resort_id', $this->resort_id)
+                                                                ->where('employee_id', optional($this->user->GetEmployee)->id ?? 0)
+                                                                ->pluck('announcement_id')->flip();
+            $announcement                               =   $announcement->map(function ($item) use ($readIds) {
+                                                                    $item->is_read = $readIds->has($item->id);
                                                                     $item->who_congratulate =  AnnouncementNotification::join('employees as e', 'e.id', '=', 'announcement_notification.employee_id')
                                                                                                 ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
                                                                                                 ->where('announcement_id', $item->id)
@@ -151,6 +156,11 @@ class AnnouncementController extends Controller
             }
 
             $announcement->profile_picture               =   Common::getResortUserPicture($announcement->Admin_Parent_id);
+
+            // Read receipt: the first time this employee opens it.
+            if ($this->user->GetEmployee && $announcement->status === 'Published') {
+                \App\Services\PeopleService::markAnnouncementRead((int) $this->resort_id, (int) $announcement->id, (int) $this->user->GetEmployee->id);
+            }
 
             $announcement->attachments                   =   \App\Models\AnnouncementAttachment::where('announcement_id', $id)
                                                                 ->get()

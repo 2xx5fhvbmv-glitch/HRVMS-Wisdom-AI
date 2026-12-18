@@ -9,12 +9,12 @@ use InvalidArgumentException;
 
 /**
  * Resolves a policy (policy_definitions) for a resort / employee on a date. Layers, lowest to highest:
- * definition default < tenant < site < division < department < rank < residency < employee.
+ * definition default < tenant < site < division < department < rank < employment_type < residency < employee.
  * Inside one scope, of the rows effective on the date, the highest version wins, then the latest effective_from.
  */
 class PolicyResolver
 {
-    public const SCOPES = ['tenant', 'site', 'division', 'department', 'rank', 'residency', 'employee'];
+    public const SCOPES = ['tenant', 'site', 'division', 'department', 'rank', 'employment_type', 'residency', 'employee'];
 
     private static ?array $definitions = null;
     private static array $values = [];
@@ -89,6 +89,7 @@ class PolicyResolver
         $put('division', $employee->division_id ?? null);
         $put('department', $employee->Dept_id ?? null);
         $put('rank', $employee->rank ?? null);
+        $put('employment_type', $employee->employment_type ?? null);   // Full-Time / Casual / Internship ...
         $put('residency', self::residency($employee, $day, $resortId));
         $put('employee', $employee->id ?? null);
         return $ids;

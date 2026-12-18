@@ -590,7 +590,7 @@
                 data: 'employee_id' },
             {   
                 data: 'full_name', render: function(data, type, row) {
-                return '<div class="tableUser-block"><div class="img-circle"><img src="'+row.profile_picture+'" alt="user"></div><span class="userApplicants-btn">'+ row.first_name + ' ' + row.last_name + '</span></div>';
+                return '<div class="tableUser-block"><div class="img-circle"><img src="'+row.profile_picture+'" alt="user"></div><span class="userApplicants-btn">'+ row.first_name + ' ' + row.last_name + '</span>' + (row.priority && row.priority.label !== 'low' ? ' <span class="badge ' + (row.priority.label === 'high' ? 'badge-themeDanger' : 'badge-themeWarning') + '" title="' + row.priority.reason + '">' + (row.priority.label === 'high' ? 'Urgent' : 'Soon') + '</span>' : '') + '</div>';
             }},
             {   
                 data: 'department', render: function(data, type, row) {

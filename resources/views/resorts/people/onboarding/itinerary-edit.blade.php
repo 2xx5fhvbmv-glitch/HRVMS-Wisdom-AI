@@ -57,7 +57,7 @@
                                         <div class="uploadFile-btn">
                                             <a href="#" class="btn btn-themeSkyblue btn-sm">Upload File</a>
                                             <input type="file" id="entry_pass_file" name="entry_pass_file" 
-                                                {{ empty($itinerary->entry_pass_file) ? 'required' : '' }} 
+                                                {{ empty($itinerary->entry_pass_file) && \App\Services\OnboardingService::track($itinerary->employee) !== 'local' ? 'required' : '' }} 
                                                 data-parsley-required-message="Please upload entry pass" accept=".pdf">
                                         </div>
                                         <div class="uploadFile-text"></div>
@@ -80,7 +80,7 @@
                                         <div class="uploadFile-btn">
                                             <a href="#" class="btn btn-themeSkyblue btn-sm">Upload File</a>
                                             <input type="file" id="flight_ticket_file" name="flight_ticket_file" 
-                                                {{ empty($itinerary->flight_ticket_file) ? 'required' : '' }} 
+                                                {{ empty($itinerary->flight_ticket_file) && \App\Services\OnboardingService::track($itinerary->employee) !== 'local' ? 'required' : '' }} 
                                                 data-parsley-required-message="Please upload flight ticket" accept=".pdf">
                                         </div>
                                         <div class="uploadFile-text"></div>
@@ -125,6 +125,11 @@
                                         </div>
                                     </div>
                                     <div id="pickup-error"></div>
+                                </div>
+                                <div class="col-lg-4 col-sm-6">
+                                    <label for="pickup_chat_link" class="form-label">PICKUP CHAT LINK</label>
+                                    <input type="url" class="form-control" id="pickup_chat_link" name="pickup_chat_link" maxlength="500"
+                                        value="{{ $itinerary->pickup_chat_link }}" placeholder="Optional, e.g. a WhatsApp group link">
                                 </div>
 
                                 <div class="col-lg-4 col-sm-6">

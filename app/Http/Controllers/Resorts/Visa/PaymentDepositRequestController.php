@@ -164,6 +164,13 @@ class PaymentDepositRequestController extends Controller
                         'Deposit_withdraw' => 'Yes',
                         'Deposit_Amt' => $Employee_Deposite
                     ]);
+
+                    // W3: with the deposit ledger on, the leaver's deposit moves to Withdrawn / Refund pending (no-op while off).
+                    try {
+                        \App\Services\Visa\DepositWallets::releaseOnExit((int) $this->resort->resort_id, (int) $EmployeeId);
+                    } catch (\Throwable $e) {
+                        \Log::warning('visa deposit release failed: ' . $e->getMessage());
+                    }
                 }
 
                 // "No" decisions: snooze these employees off the deposit-request

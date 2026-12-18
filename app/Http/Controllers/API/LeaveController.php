@@ -834,6 +834,7 @@ class LeaveController extends Controller
 
             DB::commit();
             \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            \App\Services\Leave\LeaveInsights::queueRiskBrief(array_keys($travelWarnings ?? [])); // Wave C: AI brief ready before the approver opens the card
             return response()->json(['success' => true, 'message' => 'Leave application submitted successfully!',
                 'travel_warnings' => array_merge(...array_values($travelWarnings ?? []))], 200); // W2
         } catch (\Exception $e) {
@@ -2630,6 +2631,7 @@ class LeaveController extends Controller
 
             DB::commit();
             \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            \App\Services\Leave\LeaveInsights::queueRiskBrief(array_keys($travelWarnings ?? [])); // Wave C: AI brief ready before the approver opens the card
             return response()->json(['success' => true, 'message' => 'Leave application updated successfully!',
                 'travel_warnings' => array_merge(...array_values($travelWarnings ?? []))], 200); // W2
         } catch (\Exception $e) {
@@ -3430,6 +3432,12 @@ class LeaveController extends Controller
                 // Group them into one entry — see Common::groupCombinedLeaves().
                 $leaveDetails = self::markCombinedLeaves($leaveDetails);
 
+                // Wave C inbox prioritisation (deterministic): score each leave, most urgent first inside each day and
+                // days ordered by their most urgent leave.
+                $leaveDetails = $leaveDetails->each(function ($l) {
+                    $l->priority = \App\Services\Leave\LeaveInsights::priority($l);
+                })->sortByDesc(fn ($l) => $l->priority['score'])->values();
+
                 // Group the leave records by 'created_at' date (Access 'created_at' correctly as an object property)
                 $groupedByDate = $leaveDetails->groupBy(function ($item) {
                     return \Carbon\Carbon::parse($item->created_at)->format('Y-m-d');
@@ -3673,6 +3681,9 @@ class LeaveController extends Controller
                     // Flight-ticket tracking: HR answers for the employee's current cycle (POST resort/annual-leave-ticket); null otherwise.
                     $leaveDetail->annual_ticket              = Common::isHR($employee) && Common::isAnnualLeaveCategory($leaveDetail->leave_category_id)
                                                                     ? Common::annualTicketState(Employee::find($leaveDetail->emp_id)) : null;
+                    // Wave C: deterministic risk signals + the stored 2-sentence AI brief (null until the queued job ran).
+                    $leaveDetail->risk_card                  = ($leaveDetail->status ?? '') === 'Pending' && Common::moduleEnabled((int) $resortId, 'leave')
+                                                                    ? \App\Services\Leave\LeaveInsights::riskCard(DB::table('employees_leaves')->where('resort_id', $resortId)->find($leaveDetail->id)) : null;
 
                     // Give the approver context in one call instead of
                     // requiring a second lookup for the leave this one

@@ -108,6 +108,13 @@ class ContractResponseController extends Controller
             // Send contract email with download link
             $this->sendContractEmail($contract);
 
+            // F8 ledger: the candidate accepted this exact contract (hash of what they were shown).
+            \App\Services\AcknowledgementService::record([
+                'resort_id' => $contract->resort_id, 'employee_id' => $employee?->id, 'subject_type' => 'employment-contract',
+                'subject_id' => $contract->id, 'document' => $contract->generated_html ?: ($contract->file_path . '|' . $contract->id),
+                'signature_name' => 'Applicant #' . $contract->applicant_id,
+            ]);
+
             DB::commit();
 
             // After commit (best-effort, non-transactional): file the offer

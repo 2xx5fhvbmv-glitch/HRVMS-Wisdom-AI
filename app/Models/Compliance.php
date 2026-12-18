@@ -40,6 +40,7 @@ class Compliance extends Model
         'severity_ai',
         'ai_status',
         'ai_generated_at',
+        'snoozed_until',
     ];
 
     /**
@@ -134,6 +135,21 @@ class Compliance extends Model
                 }
             });
         return $closed;
+    }
+
+    /** Hide rows snoozed until a later time (snoozed_until in the future). */
+    public function scopeNotSnoozed($query)
+    {
+        return $query->where(fn ($q) => $q->whereNull('snoozed_until')->orWhere('snoozed_until', '<=', now()));
+    }
+
+    /** Audit one manual action on a breach (compliance_events): who, when, why. $actedBy = resort_admins.id. */
+    public static function audit(self $row, string $action, ?string $reason, ?int $actedBy, $until = null): void
+    {
+        \Illuminate\Support\Facades\DB::table('compliance_events')->insert([
+            'resort_id' => $row->resort_id, 'compliance_id' => $row->id, 'action' => $action, 'reason' => $reason,
+            'until' => $until, 'acted_by' => $actedBy, 'created_at' => now(),
+        ]);
     }
 
     protected static function booted(): void

@@ -157,6 +157,49 @@
                         </div>
                     </div>
                 </div>
+                @if (!empty($cashFlow))
+                {{-- Visa 30/60/90-day cash-flow forecast (CashFlowForecast): renewals at the configured fee + unpaid installments due. --}}
+                <div class="col-xl-6" id="visaCashFlowCard">
+                    <div class="card h-100">
+                        <div class="card-title">
+                            <div class="row g-2 align-items-center">
+                                <div class="col"><h3 class="text-nowrap">Cash-flow forecast</h3></div>
+                                @if ($canSeeFees)
+                                    <div class="col-auto">
+                                        <a href="{{ route('resort.visa.FeeConfig') }}" class="a-link">Fee configuration</a>
+                                        @if (\App\Services\Visa\DepositWallets::enabled((int) auth()->guard('resort-admin')->user()->resort_id))
+                                            · <a href="{{ route('resort.visa.WalletLedger') }}" class="a-link">Deposit wallets &amp; ledger</a>
+                                        @endif
+                                    </div>
+                                @endif
+                            </div>
+                        </div>
+                        @if (!empty($cashFlowNarrative['text']))
+                            <p class="mb-2 small" id="visaCashFlowNarrative">{{ $cashFlowNarrative['text'] }}@if ($cashFlowNarrative['ai']) <span class="badge badge-themeLight ms-1" title="Written by AI from the numbers below">AI</span>@endif</p>
+                        @endif
+                        <div class="table-responsive">
+                            <table class="table table-sm mb-0">
+                                <thead><tr><th></th>@foreach ($cashFlow['windows'] as $days => $w)<th class="text-end">Next {{ $days }} days</th>@endforeach</tr></thead>
+                                <tbody>
+                                    @foreach (\App\Services\Visa\CashFlowForecast::TYPES as $type => $label)
+                                        <tr>
+                                            <td>{{ $label }}</td>
+                                            @foreach ($cashFlow['windows'] as $w)<td class="text-end">{{ \App\Helpers\Common::formatMvr($w['by_type'][$type]['amount'], 0) }}</td>@endforeach
+                                        </tr>
+                                    @endforeach
+                                    <tr class="fw-bold">
+                                        <td>Total</td>
+                                        @foreach ($cashFlow['windows'] as $w)<td class="text-end">{{ \App\Helpers\Common::formatMvr($w['total'], 0) }}</td>@endforeach
+                                    </tr>
+                                </tbody>
+                            </table>
+                        </div>
+                        @if ($cashFlow['overdue']['count'])
+                            <p class="mb-0 mt-2 text-danger small">Includes {{ $cashFlow['overdue']['count'] }} overdue item(s), {{ \App\Helpers\Common::formatMvr($cashFlow['overdue']['amount'], 0) }}, counted as due now.</p>
+                        @endif
+                    </div>
+                </div>
+                @endif
                 <div class="col-xl-6 @if(Common::checkRouteWisePermission('resort.visa.Expiry',config('settings.resort_permissions.view')) == false) d-none @endif">
                     <div class="card">
                         <div class="card-title">

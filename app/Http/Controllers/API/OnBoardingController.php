@@ -133,6 +133,8 @@ class OnBoardingController extends Controller
             // but was never called from this, the main dashboard.
             $EmployeeItineraries->download_all               =   $this->resolveItineraryDownloads($EmployeeItineraries);
             $EmployeeItineraries->facility_tour_categories_image  =   $this->resolveFacilityTourCategories();
+            // W4: track (expat/local), skipped steps, readiness, team directory, roommates, do's & don'ts, pickup chat.
+            $EmployeeItineraries->onboarding_track           =   \App\Services\OnboardingService::pack($employee);
 
             return response()->json([
                 'success'                                   => true,
@@ -146,6 +148,54 @@ class OnBoardingController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * Onboarding concierge (decision 4): the new hire asks a question, answered only from their onboarding pack and
+     * the resort's Company Policies; otherwise "please ask HR". Own employee only, needs an onboarding itinerary.
+     */
+    public function concierge(Request $request)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $request->validate(['question' => 'required|string|min:3|max:500']);
+        $employee = $this->user->GetEmployee;
+        if (!$employee || !\App\Services\OnboardingService::itinerary($employee)) {
+            return response()->json(['success' => false, 'message' => 'Onboarding data not found'], 404);
+        }
+        return response()->json(['success' => true, 'data' => \App\Services\OnboardingConcierge::ask($employee, (string) $request->question)]);
+    }
+
+    /** Opt-in from the concierge's "ask HR" reply: an HR ticket with the exchange as transcript (+ handoff summary). */
+    public function conciergeSendToHr(Request $request)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $request->validate(['question' => 'required|string|min:3|max:500']);
+        $employee = $this->user->GetEmployee;
+        if (!$employee || !\App\Services\OnboardingService::itinerary($employee)) {
+            return response()->json(['success' => false, 'message' => 'Onboarding data not found'], 404);
+        }
+        $id = \App\Services\OnboardingConcierge::sendToHr($employee, (string) $request->question);
+        return response()->json(['success' => true, 'message' => 'Sent to HR.', 'ticket_id' => $id], 201);
+    }
+
+    /**
+     * W4 onboarding track for the caller (own employee only): expat/local, skipped steps, readiness, team directory
+     * with photos, roommates, do's & don'ts (expat), pickup chat.
+     */
+    public function onboardingTrack()
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $employee = $this->user->GetEmployee;
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+        }
+        return response()->json(['success' => true, 'data' => \App\Services\OnboardingService::pack($employee)]);
     }
 
     /**

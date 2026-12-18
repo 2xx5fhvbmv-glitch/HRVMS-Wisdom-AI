@@ -245,9 +245,7 @@ class EWTController extends Controller
             ]);
 
             // Get tax brackets
-            $brackets = DB::table('ewt_tax_brackets')
-                ->orderBy('min_salary')
-                ->get();
+            $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
             // Base query with correct relationships
             $query = Payroll::with([
@@ -446,9 +444,7 @@ class EWTController extends Controller
                 ]);
 
                 // Get tax brackets
-                $brackets = DB::table('ewt_tax_brackets')
-                    ->orderBy('min_salary')
-                    ->get();
+                $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
                 // Base query with correct relationships
                 $query = Payroll::with([

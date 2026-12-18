@@ -336,6 +336,8 @@
                         @endif
                     </div>
 
+                    @include('resorts.leaves.partials.ai-risk-ticket')
+
                     @if($canApproveThisLeave ?? false)
                     <div class="card-footer bg-light border-top py-3">
                         <div class="d-flex flex-wrap align-items-center gap-2">

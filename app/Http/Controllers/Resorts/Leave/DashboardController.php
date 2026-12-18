@@ -955,7 +955,12 @@ class DashboardController extends Controller
         $selectColumns[] = DB::raw('NULL as approval_status');
         $selectColumns[] = DB::raw('NULL as approver_id');
 
+        // Wave C inbox prioritisation: leaves waiting on me come first, soonest start first; the page is then ordered by
+        // LeaveInsights::priority (SLA, start date, travel risk, type). ponytail: the score orders within a page only —
+        // the SQL part keeps every "waiting on me" leave ahead, which is the inbox in practice.
         $leave_requests = $leave_requests_query
+            ->orderByRaw("CASE WHEN el.status = 'Pending' AND el.id IN (SELECT leave_request_id FROM employees_leaves_status WHERE approver_id = ? AND status = 'Pending') THEN 0 ELSE 1 END", [(int) $loggedInEmployeeId])
+            ->orderByRaw("CASE WHEN el.status = 'Pending' THEN el.from_date END ASC")
             ->orderBy('el.created_at', 'desc')
             ->select($selectColumns)
             ->skip($request->get('start', 0))
@@ -984,6 +989,7 @@ class DashboardController extends Controller
         // Can approve: (1) applicant's reporting_to, or (2) applicant is GM (rank 8) and current user is HR(3)/EXCOM(1)/HOD(2)
         $loggedInDeptId = $loggedInEmployee->Dept_id ?? null;
         $leave_requests = $leave_requests->map(function ($leaveRequest) use ($statusesGrouped, $rank, $loggedInEmployeeId, $loggedInRankStr, $approverIdToLabel, $loggedInDeptId) {
+            $rawFromDate = $leaveRequest->from_date; // Wave C priority needs the real date, not the 'd M' display
             $leaveRequest->from_date = Carbon::parse($leaveRequest->from_date)->format('d M');
             $leaveRequest->to_date = Carbon::parse($leaveRequest->to_date)->format('d M');
             $leaveRequest->profile_picture = Common::getResortUserPicture($leaveRequest->Admin_Parent_id);
@@ -1055,8 +1061,10 @@ class DashboardController extends Controller
             }
 
             $leaveRequest->routes = route('leave.details', base64_encode($leaveRequest->id));
+            $leaveRequest->priority = $leaveRequest->can_approve ? \App\Services\Leave\LeaveInsights::priority((object) (['from_date' => $rawFromDate] + (array) $leaveRequest)) : null;
             return $leaveRequest;
         });
+        $leave_requests = $leave_requests->sortBy(fn ($r) => $r->priority ? -$r->priority['score'] : 1, SORT_REGULAR)->values(); // stable: non-actionable rows keep their order
 
         return response()->json([
             'draw' => $request->get('draw', 1),

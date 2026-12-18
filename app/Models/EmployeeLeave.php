@@ -28,6 +28,29 @@ class EmployeeLeave extends Model
     ];
     public static function boot(){
         parent::boot();
+
+        // Advanced Rules: a matching "block" rule refuses the request (every apply path, web and mobile, creates
+        // through this model); the other actions run once the leave exists.
+        self::creating(function ($leave) {
+            if (!\App\Services\Policy\RuleEngine::userAction()) {
+                return;   // imports / queue / console: never blocked
+            }
+            $employee = Employee::find($leave->emp_id);
+            if ($employee && ($msg = \App\Services\Policy\RuleEngine::fire('leave_applied', $employee, self::ruleFields($leave), 'leave:new:' . $leave->emp_id, 'check'))) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['leave' => $msg]);
+            }
+        });
+        self::created(function ($leave) {
+            if (\App\Services\Policy\RuleEngine::userAction() && ($employee = Employee::with('resortAdmin')->find($leave->emp_id))) {
+                \App\Services\Policy\RuleEngine::fire('leave_applied', $employee, self::ruleFields($leave), 'leave:' . $leave->id);
+            }
+        });
+    }
+
+    private static function ruleFields($leave): array
+    {
+        return ['leave_days' => (float) $leave->total_days, 'leave_category_id' => (int) $leave->leave_category_id,
+            'days_until_start' => $leave->from_date ? (int) Carbon::today()->diffInDays(Carbon::parse($leave->from_date), false) : 0];
     }
 
     /** The approved leave this request extends, if any. */

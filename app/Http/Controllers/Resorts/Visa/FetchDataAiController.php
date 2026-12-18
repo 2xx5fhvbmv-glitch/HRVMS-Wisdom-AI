@@ -81,45 +81,9 @@ class FetchDataAiController extends Controller
             return response()->json(['success' => false, 'errors' => ['message' => 'Xpact File is Missing']], 422);
         }
 
-        $resortId  = $this->resort->resort_id;
-        $extractor = new \App\Services\Visa\OpenRouterDocExtractor();
-
-        // Records a failed job and returns the 202 the page polls (status -> failed).
-        $failJob = function (string $message) use ($resortId) {
-            $payload = ['success' => false, 'errors' => ['message' => $message]];
-            $job = VisaSyncJob::create(['resort_id' => $resortId, 'status' => 'failed', 'result' => $payload]);
-            return response()->json([
-                'success' => true, 'processing' => true, 'job_id' => $job->id,
-                'status_url' => route('resorts.visa.xpactsync.status', $job->id),
-            ], 202);
-        };
-
-        // Extract straight from the PDFs via OpenRouter vision (no external OCR
-        // service). Synchronous — a couple of vision calls fit under the web
-        // timeout, so no queue worker is needed on this host.
-        // F7: the same PDF is read once per resort and doc type (AiProcessingCache).
-        $visionModel = \App\Services\Ai\AiModels::for('visa.extract');
-        $usage = ['feature' => 'visa.extract', 'provider' => 'openrouter']; // a hit is logged by the cache, a call by the extractor
-        $xpat = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.xpat_sync', (string) file_get_contents($Xpatfile->getRealPath()),
-            fn () => $extractor->extract($Xpatfile, 'xpat_sync', $resortId), $visionModel, $usage);
-        if (($xpat['status'] ?? '') !== 'done') {
-            return $failJob($xpat['message'] ?? 'Could not read the Xpat document.');
-        }
-
-        $quota = ['extracted_fields' => null];
-        if ($quotaFile) {
-            $quota = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.payment_schedule', (string) file_get_contents($quotaFile->getRealPath()),
-                fn () => $extractor->extract($quotaFile, 'payment_schedule', $resortId), $visionModel, $usage);
-            if (($quota['status'] ?? '') !== 'done') {
-                return $failJob($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
-            }
-        }
-
-        // Both extracted — run the (fast) DB saves and store the result on the
-        // job, which the page's status poll then reads.
-        $payload = $this->finalizeXpactSync($resortId, $xpat, $quota, $Xpatfile, $quotaFile);
+        $payload = $this->syncFiles($this->resort->resort_id, $Xpatfile, $quotaFile);
         $job = VisaSyncJob::create([
-            'resort_id' => $resortId,
+            'resort_id' => $this->resort->resort_id,
             'status'    => !empty($payload['success']) ? 'done' : 'failed',
             'result'    => $payload,
         ]);
@@ -130,6 +94,74 @@ class FetchDataAiController extends Controller
             'job_id'     => $job->id,
             'status_url' => route('resorts.visa.xpactsync.status', $job->id),
         ], 202);
+    }
+
+    /**
+     * One employee's Xpat sync: read both PDFs (OpenRouter vision, cached per resort + file hash) and save the
+     * renewal records. Shared by the single upload above and the queued bulk sync (App\Jobs\SyncXpatDocuments).
+     * Returns the {success,msg} / {success:false,errors} payload the page shows.
+     */
+    public function syncFiles(int $resortId, $Xpatfile, $quotaFile): array
+    {
+        $fail = fn (string $message) => ['success' => false, 'errors' => ['message' => $message]];
+        $extractor = new \App\Services\Visa\OpenRouterDocExtractor();
+
+        // Extract straight from the PDFs via OpenRouter vision (no external OCR
+        // service). Synchronous — a couple of vision calls fit under the web
+        // timeout, so no queue worker is needed on this host.
+        // F7: the same PDF is read once per resort and doc type (AiProcessingCache).
+        $visionModel = \App\Services\Ai\AiModels::for('visa.extract');
+        $usage = ['feature' => 'visa.extract', 'provider' => 'openrouter']; // a hit is logged by the cache, a call by the extractor
+        $xpat = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.xpat_sync', (string) file_get_contents($Xpatfile->getRealPath()),
+            fn () => $extractor->extract($Xpatfile, 'xpat_sync', $resortId), $visionModel, $usage);
+        if (($xpat['status'] ?? '') !== 'done') {
+            return $fail($xpat['message'] ?? 'Could not read the Xpat document.');
+        }
+
+        $quota = ['extracted_fields' => null];
+        if ($quotaFile) {
+            $quota = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.payment_schedule', (string) file_get_contents($quotaFile->getRealPath()),
+                fn () => $extractor->extract($quotaFile, 'payment_schedule', $resortId), $visionModel, $usage);
+            if (($quota['status'] ?? '') !== 'done') {
+                return $fail($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
+            }
+        }
+
+        // Both extracted — run the (fast) DB saves.
+        return $this->finalizeXpactSync($resortId, $xpat, $quota, $Xpatfile, $quotaFile);
+    }
+
+    /**
+     * Bulk Xpat sync: many employees in one action. Each row is one employee's Xpat PDF + Quota Slot Fees PDF
+     * (xpat_files[i] pairs with quota_files[i]). The PDFs are parked via StorageHelper and one queued
+     * App\Jobs\SyncXpatDocuments per pair runs the same syncFiles() as the single upload. The page polls each
+     * returned job on the existing status route.
+     */
+    public function bulkStore(Request $request)
+    {
+        $request->validate([
+            'xpat_files'    => 'required|array|min:1|max:25',
+            'xpat_files.*'  => 'required|file|mimes:pdf|max:10240',
+            'quota_files'   => 'required|array|size:' . count((array) $request->file('xpat_files', [])),
+            'quota_files.*' => 'required|file|mimes:pdf|max:10240',
+        ], [
+            'quota_files.size' => 'Every Xpat document needs its Quota Slot Fees document (one pair per employee).',
+        ]);
+
+        $resortId = (int) $this->resort->resort_id;
+        $quotaFiles = array_values($request->file('quota_files'));
+        $jobs = [];
+        foreach (array_values($request->file('xpat_files')) as $i => $xpatFile) {
+            $quotaFile = $quotaFiles[$i];
+            $base = "visa-bulk-sync/{$resortId}/" . \Illuminate\Support\Str::uuid();
+            \App\Helpers\StorageHelper::put("{$base}-xpat.pdf", file_get_contents($xpatFile->getRealPath()));
+            \App\Helpers\StorageHelper::put("{$base}-quota.pdf", file_get_contents($quotaFile->getRealPath()));
+            $job = VisaSyncJob::create(['resort_id' => $resortId, 'status' => 'queued', 'result' => ['file' => $xpatFile->getClientOriginalName()]]);
+            \App\Jobs\SyncXpatDocuments::dispatch($job->id, "{$base}-xpat.pdf", $xpatFile->getClientOriginalName(), "{$base}-quota.pdf", $quotaFile->getClientOriginalName());
+            $jobs[] = ['job_id' => $job->id, 'file' => $xpatFile->getClientOriginalName(), 'status_url' => route('resorts.visa.xpactsync.status', $job->id)];
+        }
+
+        return response()->json(['success' => true, 'processing' => true, 'jobs' => $jobs], 202);
     }
 
     /**
@@ -145,6 +177,9 @@ class FetchDataAiController extends Controller
         }
         if (in_array($job->status, ['done', 'failed'], true)) {
             return response()->json(['success' => true, 'status' => $job->status, 'data' => $job->result]);
+        }
+        if (in_array($job->status, ['queued', 'running'], true)) { // a bulk-sync row waiting for / inside its queued job
+            return response()->json(['success' => true, 'status' => 'processing', 'data' => null]);
         }
 
         $base  = $this->aiBaseUrl();
@@ -440,7 +475,7 @@ class FetchDataAiController extends Controller
         $quotaBase       = floor($qotaslotDeposit / $quotaCount);
         $quotaLast       = $qotaslotDeposit - ($quotaBase * ($quotaCount - 1));
 
-        TotalExpensessSinceJoing::create([
+        $sinceJoining = TotalExpensessSinceJoing::create([
             'resort_id'                         => $resortId,
             'employees_id'                      => $employee->id,
             'Deposit_Amt'                       => $VisaNationality->amt ?? 0.00,
@@ -452,6 +487,13 @@ class FetchDataAiController extends Controller
             'Date'                              => Carbon::now()->format('Y-m-d'),
             'Year'                              => Carbon::now()->format('Y'),
         ]);
+
+        // W3: with the deposit ledger on, set the nationality deposit rate aside for this hire (no-op while it's off).
+        try {
+            \App\Services\Visa\DepositWallets::reserveForHire($resortId, (int) $employee->id, (float) ($VisaNationality->amt ?? 0), 'total_expensess_since_joings', (int) $sinceJoining->id);
+        } catch (\Throwable $e) {
+            \Log::warning('visa deposit reserve failed: ' . $e->getMessage());
+        }
 
         VisaEmployeeExpiryData::where('resort_id', $resortId)
             ->where('employee_id', $employee->id)->where('DocumentName', 'Other')->delete();

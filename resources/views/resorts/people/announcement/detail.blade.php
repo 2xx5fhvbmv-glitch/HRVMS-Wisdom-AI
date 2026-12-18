@@ -74,6 +74,20 @@
                         <h6 class="mb-2">DATE:</h6>
                         <p>{{date('d M Y', strtotime($announcement->published_date))}}</p>
 
+                        @if($announcement->status === 'Published' && auth('resort-admin')->user()?->GetEmployee)
+                            <button type="button" class="btn btn-themeSkyblue btn-sm mt-2" id="ackAnnouncementBtn"
+                                data-title="{{ $announcement->category->name ?? 'Announcement' }}" data-text="{{ $announcement->message }}">Acknowledge</button>
+                        @endif
+                        <h6 class="mb-2 mt-3">READ BY ({{ $readers->count() }}):</h6>
+                        @forelse($readers as $r)
+                            <span class="d-inline-flex align-items-center me-3 mb-2" title="Read {{ \Carbon\Carbon::parse($r->read_at)->format('d M Y H:i') }}">
+                                <x-wai-avatar :photo="Common::getResortUserPicture($r->Admin_Parent_id)" :name="trim($r->first_name . ' ' . $r->last_name)" :gender="$r->gender" :id="$r->Emp_id" :size="28" />
+                                <span class="ms-1">{{ trim($r->first_name . ' ' . $r->last_name) }}</span>
+                            </span>
+                        @empty
+                            <p class="text-muted">Nobody has opened it yet.</p>
+                        @endforelse
+
                     </div>
                 </div>
             </div>
@@ -86,6 +100,10 @@
 
 @section('import-scripts')
 <script>
-      
+    $('#ackAnnouncementBtn').on('click', function () {
+        ESign.open({ title: $(this).data('title'), previewText: String($(this).data('text')),
+            subjectType: 'announcement', subjectId: {{ (int) $announcement->id }},
+            onAccepted: function () { $('#ackAnnouncementBtn').prop('disabled', true).text('Acknowledged'); } });
+    });
 </script>
 @endsection

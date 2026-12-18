@@ -37,6 +37,9 @@ class PayrollIntegrityTest extends TestCase
         $this->artisan('demo:reset', ['--force' => true])->assertSuccessful();
         Demo::refresh();
         $this->resortId = Demo::resortId();
+        // Wave A pre-run hard checks are covered by WaveAPayrollFormulaTest; these tests are about the G1 figures.
+        \App\Models\PolicyValue::create(['resort_id' => $this->resortId, 'policy_key' => 'payroll.pre_run_hard_checks', 'scope_type' => 'tenant', 'value' => false]);
+        \App\Services\Policy\PolicyResolver::flush();
         $this->run = DB::table('payroll')->where('resort_id', $this->resortId)->where('payroll_category', 'Permanent')->where('status', 'pending_approval')->first();
         $this->line = DB::table('payroll_reviews')->where('payroll_id', $this->run->id)->where('net_salary', '>', 0)->orderBy('id')->first();
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class);

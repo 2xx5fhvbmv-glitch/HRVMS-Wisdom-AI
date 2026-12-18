@@ -55,7 +55,10 @@ class XpactEmployeeController extends Controller
             $status = $request->get('status');
             $departmentFilter = $request->get('departmentFilter');
             $date = $request->get('date');
+            // Wave C plain-English filter: the client sends back the filter the AI parsed; re-validated against the whitelist on every request.
+            $aiFilter = $request->filled('ai_filter') ? \App\Services\Visa\VisaAi::validateFilter((int) $this->resort->resort_id, $request->get('ai_filter')) : [];
            $Employee = Employee::with(['resortAdmin', 'position', 'department'])
+                                ->tap(fn ($q) => \App\Services\Visa\VisaAi::applyQuery($q, $aiFilter))
                                 ->where('residency_type', 'expat')
                                 ->whereHas('resortAdmin',function ($query) {
                                     $query->where('status','Active');
@@ -144,6 +147,7 @@ class XpactEmployeeController extends Controller
                                 {
                                     $i->InsuranceRenewalDate = null;
                                 }
+                                $i->due_raw = ['work_permit' => $wpExp ?: null, 'medical' => $medDue ?: null, 'quota_slot' => $slotDue ?: null, 'insurance' => $insDue ?? null];
                                 $statisctic_emp_headerWorkPermit   =  $VisaEmployeeExpiryData1[2] ?? null;
                                 if (!empty($statisctic_emp_headerWorkPermit['Ai_extracted_data']['extracted_fields'])) 
                                 {
@@ -159,7 +163,9 @@ class XpactEmployeeController extends Controller
                                     $i->WorkPermitPassRemingDays = null;
                                 }
                                 return $i;
-                            });
+                            })
+                            ->filter(fn ($i) => \App\Services\Visa\VisaAi::matchesDue($aiFilter, $i->due_raw ?? []))
+                            ->values();
                 $edit_class = '';
                 if(Common::checkRouteWisePermission('resort.visa.xpactEmployee',config('settings.resort_permissions.edit')) == false){
                     $edit_class = 'd-none';

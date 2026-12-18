@@ -765,8 +765,15 @@ class DutyRosterController extends Controller
                 $skippedNames = implode(', ', $skippedEmployees);
                 $successMessage .= ". Skipped " . count($skippedEmployees) . " employee(s) who already have a shift: {$skippedNames}";
             }
+            // Wave B: warn about pending and approved leave inside the rostered period.
+            $warnFrom = $DefaultShiftTime == "All" && $startingDate ? $startingDate->format('Y-m-d') : date('Y-m-d', strtotime($MakeShift));
+            $warnTo = $DefaultShiftTime == "All" && $endingDate ? $endingDate->format('Y-m-d') : $warnFrom;
+            $leaveWarnings = Common::rosterLeaveWarnings((int) $resort_id, $employeesToProcess, $warnFrom, $warnTo);
+            if ($leaveWarnings) {
+                $successMessage .= ". Leave in this period — " . implode('; ', $leaveWarnings);
+            }
 
-            return response()->json(['success' => true, "message" => $successMessage], 200);
+            return response()->json(['success' => true, "message" => $successMessage, 'warnings' => $leaveWarnings], 200);
         }
         catch (\Exception $e) {
             DB::rollBack();
@@ -949,7 +956,9 @@ class DutyRosterController extends Controller
                 // until this resolves it (an existing entry's edit button
                 // doesn't carry data-roster_id at all), and the geo-fence
                 // zone follow-up save needs a real one either way.
-                return response()->json(['success' => true, 'message' => "Duty roster updated successfully", 'roster_id' => $DutyRosterEntry->roster_id]);
+                // Wave B: warn when the edited day falls in pending or approved leave.
+                $leaveWarnings = $notifyEmpId ? Common::rosterLeaveWarnings((int) $this->resort->resort_id, [$notifyEmpId], $shift_Date->format('Y-m-d'), $shift_Date->format('Y-m-d')) : [];
+                return response()->json(['success' => true, 'message' => "Duty roster updated successfully" . ($leaveWarnings ? '. Leave on this day — ' . implode('; ', $leaveWarnings) : ''), 'roster_id' => $DutyRosterEntry->roster_id, 'warnings' => $leaveWarnings]);
         }
         catch (\Exception $e) {
             DB::rollBack();

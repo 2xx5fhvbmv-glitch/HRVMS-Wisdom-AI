@@ -23,6 +23,11 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(RazorpayService::class, function ($app) {
             return new RazorpayService();
         });
+
+        // On-prem adapter: mobile push driver (PUSH_DRIVER=fcm default | null | log). bind, not singleton, so a config change applies.
+        $this->app->bind(\App\Services\Push\PushSender::class, fn () => in_array(config('services.push.driver', 'fcm'), ['null', 'log'], true)
+            ? new \App\Services\Push\NullPushSender()
+            : new \App\Services\Push\FcmPushSender());
     }
 
     /**

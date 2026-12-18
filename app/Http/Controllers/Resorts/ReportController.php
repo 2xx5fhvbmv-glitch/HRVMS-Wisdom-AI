@@ -527,7 +527,7 @@ class ReportController extends Controller
 
         // Every export carries the WAI Insights too. Use the cached analysis if
         // present, otherwise generate it now (gracefully '' if the AI is down).
-        $insights = $this->aiAnalysisText($report, $columns, $data);
+        $insights = $this->aiAnalysisText($report, $columns, $data, true);
 
         switch ($format)
         {
@@ -554,23 +554,12 @@ class ReportController extends Controller
     }
 
     /**
-     * Resolve the WAI Insights analysis text for a report: return the cached
-     * analysis when present, otherwise call the AI service once and cache it.
-     * Returns '' if no insight could be produced (e.g. AI service unreachable),
-     * so callers can degrade gracefully.
+     * Resolve the WAI Insights ("explain this report") text: the stored
+     * analysis when present, otherwise the AI call is queued (Wave C,
+     * App\Services\Ai\ReportExplain) and a computed summary is returned.
      */
-    private function aiAnalysisText($report, array $columns, array $rows): string
+    private function aiAnalysisText($report, array $columns, array $rows, bool $forExport = false): string
     {
-        $extractAnalysis = function ($value) {
-            if (is_array($value))  { return (string) ($value['analysis'] ?? ''); }
-            if (is_object($value)) { return (string) ($value->analysis ?? ''); }
-            if (is_string($value)) {
-                $decoded = json_decode($value, true);
-                return is_array($decoded) ? (string) ($decoded['analysis'] ?? '') : '';
-            }
-            return '';
-        };
-
         // R-02: the AI analysis used to be cached once on the report row
         // (AiInsights) and served to every viewer verbatim — the rows it
         // was generated from are department-scoped per viewer (see
@@ -605,44 +594,9 @@ class ReportController extends Controller
 
         $jsonData = json_encode($requestData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $cacheKey = "report_ai_insight:{$report->id}:{$scopeKey}:" . hash('sha256', $jsonData);
-        $analysisText = (string) \Cache::get($cacheKey, '');
-        if ($analysisText !== '') {
-            return $analysisText;
-        }
-
-        $aiStarted = microtime(true);
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            // R-04: env() at call time returns null once config:cache runs
-            // in prod (same class as S2-07); config('services.ai_report.url')
-            // is cached at boot instead. Also had no timeout at all — a
-            // slow/dead AI service could hang the request indefinitely.
-            CURLOPT_URL => config('services.ai_report.url'),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_TIMEOUT => 90,
-            CURLOPT_POSTFIELDS => $jsonData,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Accept: application/json',
-                'Content-Length: ' . strlen($jsonData),
-                // The Wisdom AI service has no auth of its own beyond this
-                // shared-secret header (see config/services.php 'wisdom_ai').
-                'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
-            ],
-        ]);
-        $response = curl_exec($curl);
-        $err = curl_error($curl);
-        curl_close($curl);
-        $analysisText = $err ? '' : $extractAnalysis($response);
-        Common::recordAiServiceUsage((int) $this->resort->resort_id, 'report_analysis', $aiStarted, $analysisText !== '');
-        if ($err) {
-            return '';
-        }
-        if ($analysisText !== '') {
-            \Cache::put($cacheKey, $analysisText, now()->addDay());
-        }
-        return $analysisText;
+        // Wave C: never wait on the AI service here — stored analysis, else queue it and explain from the numbers.
+        $analysisText = \App\Services\Ai\ReportExplain::get((int) $this->resort->resort_id, $jsonData, $cacheKey);
+        return $analysisText ?? \App\Services\Ai\ReportExplain::fallback((string) $report->name, $columns, $rows, !$forExport);
     }
 
     /**

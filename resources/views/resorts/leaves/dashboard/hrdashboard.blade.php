@@ -272,6 +272,13 @@
                 </div>
             </div>
 
+            {{-- Wave C: seasonal leave patterns (24 months, deterministic peaks; AI bullets once the queued job stored them). --}}
+            <div class="col-xl-4 col-md-6">
+                <div class="card h-100" id="card-leaveSeasonal">
+                    <div class="card-title"><h3>Seasonal leave patterns</h3></div>
+                    <ul class="small ps-3 mb-0" id="leaveSeasonalList" aria-live="polite"><li class="text-muted">Loading…</li></ul>
+                </div>
+            </div>
             <div class="col-xl-4 col-md-6 @if(App\Helpers\Common::checkRouteWisePermission('resort.upcomingholiday.list',config('settings.resort_permissions.view')) == false) d-none @endif">
                 <div class="card card-upcomingLeve">
                     <div class="card-title">
@@ -627,7 +634,7 @@
             data: 'employee_id' },
             {   
                 data: 'full_name', render: function(data, type, row) {
-                return '<div class="tableUser-block"><div class="img-circle"><img src="'+row.profile_picture+'" alt="user"></div><span class="userApplicants-btn">'+ row.first_name + ' ' + row.last_name + '</span></div>';
+                return '<div class="tableUser-block"><div class="img-circle"><img src="'+row.profile_picture+'" alt="user"></div><span class="userApplicants-btn">'+ row.first_name + ' ' + row.last_name + '</span>' + (row.priority && row.priority.label !== 'low' ? ' <span class="badge ' + (row.priority.label === 'high' ? 'badge-themeDanger' : 'badge-themeWarning') + '" title="' + row.priority.reason + '">' + (row.priority.label === 'high' ? 'Urgent' : 'Soon') + '</span>' : '') + '</div>';
             }},
             {   
                 data: 'department', render: function(data, type, row) {
@@ -888,5 +895,14 @@
     // Initial chart load
     GetLeaveHistory();
 
+</script>
+<script>
+$(function () {
+    $.get("{{ route('leave.ai.seasonal') }}").done(function (r) {
+        var $ul = $('#leaveSeasonalList').empty();
+        (r.bullets || []).forEach(function (b) { $ul.append($('<li></li>').text(b)); });
+        if (r.ai) { $ul.append('<li class="list-unstyled text-muted mt-1"><span class="badge badge-themeLight">AI</span> summary of the numbers</li>'); }
+    }).fail(function () { $('#leaveSeasonalList').html('<li class="text-muted">Not available.</li>'); });
+});
 </script>
 @endsection

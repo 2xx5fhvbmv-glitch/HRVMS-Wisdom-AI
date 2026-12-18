@@ -262,6 +262,26 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
           </div>
         </div>
       </div>
+
+      {{-- Wave D: industry starter packs (dry run first; never overwrites customised values unless forced) --}}
+      <div class="row">
+        <div class="col-md-12">
+          <div class="card card-secondary">
+            <div class="card-header"><h3 class="card-title">Industry starter pack</h3></div>
+            <div class="card-body">
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+                <select id="spPack" class="form-control form-control-sm" style="max-width:320px" aria-label="Starter pack">
+                  @foreach(\App\Services\Policy\StarterPacks::PACKS as $k => $p)<option value="{{ $k }}">{{ $p['label'] }}</option>@endforeach
+                </select>
+                <label class="mb-0"><input type="checkbox" id="spForce"> Also overwrite what this resort already customised</label>
+                <button type="button" class="btn btn-sm btn-outline-info" id="spPreview">Preview changes</button>
+                <button type="button" class="btn btn-sm btn-warning" id="spApply" disabled>Apply</button>
+              </div>
+              <table class="table table-sm"><thead><tr><th>Area</th><th>Item</th><th>Action</th><th>Detail</th></tr></thead><tbody id="spPlan"></tbody></table>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 </div>
@@ -379,6 +399,23 @@ $(function () {
     $body.on('click', '.step-del', function () { $(this).closest('tr').remove(); renumber(); });
     $body.on('click', '.step-up', function () { var $tr = $(this).closest('tr'); $tr.prev().before($tr); renumber(); });
     $body.on('click', '.step-down', function () { var $tr = $(this).closest('tr'); $tr.next().after($tr); renumber(); });
+
+    function spSend(url, cb) {
+        $.ajax({ type: 'POST', url: url, contentType: 'application/json', dataType: 'json', headers: {'X-CSRF-TOKEN': '{{ csrf_token() }}'},
+            data: JSON.stringify({pack: $('#spPack').val(), force: $('#spForce').is(':checked')}), success: cb,
+            error: function (x) { var r = x.responseJSON || {}; if (r.reauth_required && r.redirect_url) { window.location = r.redirect_url; return; }
+                toastr.error(r.msg || r.message || 'Something went wrong', 'Error', {positionClass: 'toast-bottom-right'}); } });
+    }
+    function spShow(plan) {
+        var tb = $('#spPlan').empty();
+        plan.forEach(function (c) { tb.append($('<tr>').append($('<td>').text(c.area), $('<td>').text(c.item), $('<td>').text(c.action), $('<td>').append($('<small>').text(JSON.stringify(c.detail))))); });
+    }
+    $('#spPack, #spForce').on('change', function () { $('#spApply').prop('disabled', true); });
+    $('#spPreview').on('click', function () { spSend('{{ route('admin.resorts.starter_pack.preview', $resort_id) }}', function (r) { spShow(r.plan); $('#spApply').prop('disabled', false); }); });
+    $('#spApply').on('click', function () {
+        if (!confirm('Apply this starter pack to the resort?')) return;
+        spSend('{{ route('admin.resorts.starter_pack.apply', $resort_id) }}', function (r) { spShow(r.plan); toastr.success(r.msg, 'Success', {positionClass: 'toast-bottom-right'}); $('#spApply').prop('disabled', true); });
+    });
 
     $('#frmApprovalFlow').on('submit', function (e) {
         e.preventDefault();

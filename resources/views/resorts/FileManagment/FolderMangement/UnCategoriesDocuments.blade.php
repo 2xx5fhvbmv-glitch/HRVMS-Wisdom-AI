@@ -25,6 +25,7 @@
             <!-- <div class="col-auto  ms-auto"><a class="btn btn-theme">Upload Document</a></div> -->
          </div>
       </div>
+      @include('resorts.FileManagment.partials.ai-sort')
       <div class="card">
          <div class="row g-md-4 g-3">
             <div class="col-xl-4 col-lg-5">
@@ -657,7 +658,8 @@
                         'application/msword', 'application/vnd.ms-excel'   // Word & Excel
                     ];
                     let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
-                    $(".downloadLink").attr('href', fileUrl);
+                    // Downloads go through the server (access check + download log), not the preview link.
+                    $(".downloadLink").attr('href', @json(route('FileManage.download', '__u__')).replace('__u__', encodeURIComponent(unique_id))).removeAttr('download');
                     $(".downloadLink").attr('data-unique_id', unique_id);
                     if (imageTypes.includes(mimeType)) 
                     {

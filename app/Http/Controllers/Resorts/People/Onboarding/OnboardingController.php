@@ -542,7 +542,8 @@ class OnboardingController extends Controller
         // view reads $termsAndCondition->cultural_insights; without this the
         // variable was undefined and the saved text "disappeared" on reload.
         $termsAndCondition = CulturalInsights::where('resort_id', $resort_id)->first();
-        return view('resorts.people.onboarding.config',compact('page_title','resort_id','notificationTimings','termsAndCondition'));
+        $dosDonts = \App\Services\OnboardingService::dosDonts((int) $resort_id);
+        return view('resorts.people.onboarding.config',compact('page_title','resort_id','notificationTimings','termsAndCondition','dosDonts'));
     }
 
     public function create()
@@ -817,6 +818,23 @@ class OnboardingController extends Controller
         ]);
     }
 
+    /** W4: the resort's structured do's & don'ts (one per line in each box), replaced as a whole. HR only. */
+    public function storeDosDonts(Request $request)
+    {
+        if (!(\App\Helpers\Common::canManageEmployeeRecords())) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        $request->validate(['do_lines' => 'nullable|string|max:20000', 'dont_lines' => 'nullable|string|max:20000']);
+        $items = [];
+        foreach (['do' => 'do_lines', 'dont' => 'dont_lines'] as $kind => $field) {
+            foreach (preg_split('/\r\n|\r|\n/', (string) $request->input($field)) as $line) {
+                $items[] = ['kind' => $kind, 'text' => $line];
+            }
+        }
+        \App\Services\OnboardingService::saveDosDonts((int) $this->resort->resort_id, $items);
+        return response()->json(['success' => true, 'message' => "Do's & don'ts saved."]);
+    }
+
     public function storeOrUpdateCI(Request $request)
     {
         // Audit run-3 §5: onboarding (and turning an applicant into an employee) is HR's.
@@ -876,6 +894,9 @@ class OnboardingController extends Controller
                 'profile_image' => Common::getResortUserPicture($employee->Admin_Parent_id ?? null),
                 'admin_parent_id' => $employee->resortAdmin->id ?? null,
                 'joining_date' => $employee->joining_date, // Make sure this is included
+                // W4: onboarding track from residency; a local hire skips entry pass / flight ticket / do's & don'ts.
+                'track' => \App\Services\OnboardingService::track($employee),
+                'skipped_steps' => \App\Services\OnboardingService::skippedSteps($employee),
             ];
             
             return response()->json($employeeData);
@@ -1397,9 +1418,10 @@ class OnboardingController extends Controller
                 'pickup_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
                 'accompany_medical_employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
 
-                // Files (always required)
-                'entry_pass_file' => 'required|file|mimes:pdf',
-                'flight_ticket_file' => 'required|file|mimes:pdf',
+                // Files — entry pass and flight ticket are the expat track only (W4: local hires skip them).
+                'entry_pass_file' => (\App\Services\OnboardingService::track($employee) === 'local' ? 'nullable' : 'required') . '|file|mimes:pdf',
+                'flight_ticket_file' => (\App\Services\OnboardingService::track($employee) === 'local' ? 'nullable' : 'required') . '|file|mimes:pdf',
+                'pickup_chat_link' => 'nullable|url:http,https|max:500',
                 'domestic_flight_ticket' => 'nullable|file|mimes:pdf|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.domestic_flight'),
 
                 // Meetings
@@ -1469,6 +1491,7 @@ class OnboardingController extends Controller
                 // Employee assignments
                 'pickup_employee_id' => $validatedData['pickup_employee_id'],
                 'accompany_medical_employee_id' => $validatedData['accompany_medical_employee_id'],
+                'pickup_chat_link' => $validatedData['pickup_chat_link'] ?? null,
             ]);
 
             // dd($request->file('entry_pass_file'));
@@ -1823,8 +1846,10 @@ class OnboardingController extends Controller
             // dd($itinerary);
 
             $page_title = 'View Itinerary Details';
+            // W4: track, readiness before credentials, team, roommates, do's & don'ts, pickup chat.
+            $pack = $itinerary->employee ? \App\Services\OnboardingService::pack($itinerary->employee) : null;
 
-            return view('resorts.people.onboarding.itinerary-details', compact('itinerary', 'page_title'));
+            return view('resorts.people.onboarding.itinerary-details', compact('itinerary', 'page_title', 'pack'));
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Unable to find itinerary.');
         }
@@ -2042,6 +2067,7 @@ class OnboardingController extends Controller
                 // Files (conditionally required)
                 'entry_pass_file' => 'sometimes|file|mimes:pdf',
                 'flight_ticket_file' => 'sometimes|file|mimes:pdf',
+                'pickup_chat_link' => 'nullable|url:http,https|max:500',
                 'domestic_flight_ticket' => 'nullable|file|mimes:pdf|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.domestic_flight'),
 
                 // Meetings
@@ -2092,6 +2118,9 @@ class OnboardingController extends Controller
                 'entry_pass_file' => $entryPassFile,
                 'flight_ticket_file' => $flightTicketFile,
             ];
+            if ($request->has('pickup_chat_link')) {
+                $updateData['pickup_chat_link'] = $request->pickup_chat_link ?: null;
+            }
 
             // Add transportation-specific fields
             $transportationType = $request->resort_transportaion_id;

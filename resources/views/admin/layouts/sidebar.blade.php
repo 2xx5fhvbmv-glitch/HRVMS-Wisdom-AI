@@ -63,6 +63,12 @@
 							<p>AI Usage</p>
 						</a>
 					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.billing.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), ['admin.billing.index','admin.billing.show'])) active @endif">
+							<i class="fas fa-file-invoice-dollar nav-icon"></i>
+							<p>Billing</p>
+						</a>
+					</li>
 					@if(\App\Support\Demo\Demo::enabled() && (Auth::guard('admin')->user()->type ?? null) === 'super')
 						<li class="nav-item">
 							<a href="{{route('admin.demo_env.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.demo_env.index') active @endif">

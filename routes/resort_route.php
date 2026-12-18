@@ -209,6 +209,17 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post( '/update/user/profile', ['App\Http\Controllers\Resorts\ResortLoginController','UpdateResortProfile'] )->name('resort.Updateuser.profile');
     Route::post( '/profile/signature/preview', ['App\Http\Controllers\Resorts\ResortLoginController','signaturePreview'] )->name('resort.profile.signature.preview');
     Route::post( '/profile/signature/confirm', ['App\Http\Controllers\Resorts\ResortLoginController','signatureConfirm'] )->name('resort.profile.signature.confirm');
+    // F8: the shared e-signature "Accept" modal (resorts/partials/esign-modal) records into the acknowledgement ledger.
+    Route::post('/acknowledgements', 'AcknowledgementController@store')->name('resort.acknowledgements.store');
+    // Wave D: Settings › Policies & Rules (policy values + lineage, simulator, advanced rules, labels).
+    Route::get('/settings/policy-tools', 'Settings\PolicyToolsController@index')->name('resort.policy-tools.index');
+    Route::post('/settings/policy-tools/values', 'Settings\PolicyToolsController@saveValue')->name('resort.policy-tools.values.save');
+    Route::delete('/settings/policy-tools/values/{id}', 'Settings\PolicyToolsController@deleteValue')->whereNumber('id')->name('resort.policy-tools.values.delete');
+    Route::get('/settings/policy-tools/lineage', 'Settings\PolicyToolsController@lineage')->name('resort.policy-tools.lineage');
+    Route::post('/settings/policy-tools/simulate', 'Settings\PolicyToolsController@simulate')->name('resort.policy-tools.simulate');
+    Route::post('/settings/policy-tools/rules/{id?}', 'Settings\PolicyToolsController@saveRule')->whereNumber('id')->name('resort.policy-tools.rules.save');
+    Route::delete('/settings/policy-tools/rules/{id}', 'Settings\PolicyToolsController@deleteRule')->whereNumber('id')->name('resort.policy-tools.rules.delete');
+    Route::post('/settings/policy-tools/labels', 'Settings\PolicyToolsController@saveLabel')->name('resort.policy-tools.labels.save');
     Route::post( '/change/password', ['App\Http\Controllers\Resorts\ResortLoginController','changePassword'] )->name('resort.profile.changePassword');
     /***Manning page  */
     Route::get('/manning', 'ManningController@index')->name('resort.manning.index');
@@ -728,6 +739,10 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::get('/get/combine-info', 'Leave\LeaveController@getCombineInfo')->name('leaves.combineInfo.get');
 
     Route::post('/leaves/handle-leave-action', 'Leave\LeaveController@handleLeaveAction')->name('leave.handleAction');
+    // Wave C applied AI: e-ticket reading (suggest, HR confirms), risk card, seasonal patterns
+    Route::post('/leaves/ai/read-ticket', 'AppliedAiController@readTicket')->name('leave.ai.readTicket')->middleware('throttle:10,1');
+    Route::post('/leaves/ai/apply-ticket', 'AppliedAiController@applyTicket')->name('leave.ai.applyTicket');
+    Route::get('/leaves/ai/seasonal', 'AppliedAiController@seasonal')->name('leave.ai.seasonal');
     Route::get('/leaves/annual-tickets', 'Leave\AnnualTicketController@index')->name('leave.annualTickets');
     Route::post('/leaves/annual-tickets', 'Leave\AnnualTicketController@store')->name('leave.annualTickets.store');
     Route::post('/leaves/recommend-alternative-dates','Leave\LeaveController@recommendAlternativeDate')->name('leave.recommendAlternativeDate');
@@ -932,6 +947,8 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post('payroll/fetch-advanced-recovery', 'Payroll\PayrollController@fetchAdvanceRecovery')->name('fetch.advance.recovery');
     Route::post('/payroll/total-amount-from-review', 'Payroll\PayrollController@fetchTotalPayrollAmount')->name('fetch.totalPayroll.data');
     Route::post('/payroll/send-for-approval', 'Payroll\PayrollController@sendForApproval')->name('payroll.send.approval');
+    Route::get('/payroll/anomalies/{payroll_id}', 'Payroll\PayrollController@anomalies')->name('payroll.anomalies');
+    Route::get('/payroll/statutory-export/{payroll_id}/{format}', 'Payroll\PayrollController@statutoryExport')->whereIn('format', ['bml', 'mira_ewt', 'mrps'])->name('payroll.statutory.export');
     Route::post('/payroll/approve', 'Payroll\PayrollController@approvePayroll')->name('payroll.approve');
     Route::post('/payroll/approval-status', 'Payroll\PayrollController@getApprovalStatus')->name('payroll.approval.status');
 
@@ -1256,6 +1273,30 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
     Route::post('tasks/{id}/comment', 'TaskController@comment')->name('resort.tasks.comment');
     Route::post('tasks/{id}/status', 'TaskController@updateStatus')->name('resort.tasks.status');
 
+    /*** Wave B (Phase 2 module gaps) ***/
+    // Unified calendar (stored events from calendar:sync) + RSVP to org events.
+    Route::get('calendar', 'Calendar\CalendarController@index')->name('resort.calendar.index');
+    Route::get('calendar/events', 'Calendar\CalendarController@events')->name('resort.calendar.events');
+    Route::post('calendar/events/{eventId}/rsvp', 'Calendar\CalendarController@rsvp')->whereNumber('eventId')->name('resort.calendar.rsvp');
+    // Scheduled report distribution + archive of past runs.
+    Route::get('report/schedules', 'Reports\ReportScheduleController@index')->name('resort.report.schedules.index');
+    Route::post('report/schedules', 'Reports\ReportScheduleController@store')->name('resort.report.schedules.store');
+    Route::post('report/schedules/{id}/toggle', 'Reports\ReportScheduleController@toggle')->whereNumber('id')->name('resort.report.schedules.toggle');
+    Route::post('report/schedules/{id}/run', 'Reports\ReportScheduleController@runNow')->whereNumber('id')->name('resort.report.schedules.run');
+    Route::delete('report/schedules/{id}', 'Reports\ReportScheduleController@destroy')->whereNumber('id')->name('resort.report.schedules.destroy');
+    Route::get('report/archive/{runId}/download', 'Reports\ReportScheduleController@download')->whereNumber('runId')->name('resort.report.schedules.download');
+    // Employee → HR tickets with SLA timers.
+    Route::get('hr-tickets', 'Support\HrTicketController@index')->name('resort.hr_tickets.index');
+    Route::post('hr-tickets', 'Support\HrTicketController@store')->name('resort.hr_tickets.store');
+    Route::post('hr-tickets/{id}/reply', 'Support\HrTicketController@reply')->whereNumber('id')->name('resort.hr_tickets.reply');
+    Route::post('hr-tickets/{id}/resolve', 'Support\HrTicketController@resolve')->whereNumber('id')->name('resort.hr_tickets.resolve');
+    Route::post('hr-tickets/{id}/triage', 'Support\HrTicketController@triage')->whereNumber('id')->name('resort.hr_tickets.triage');
+    // Leave: typed transfer / ticket booking requests.
+    Route::get('leave/travel-requests', 'Leave\LeaveTravelRequestController@index')->name('leave.travel_requests.index');
+    Route::post('leave/travel-requests', 'Leave\LeaveTravelRequestController@store')->name('leave.travel_requests.store');
+    Route::post('leave/travel-requests/{id}/decide', 'Leave\LeaveTravelRequestController@decide')->whereNumber('id')->name('leave.travel_requests.decide');
+    Route::get('leave/travel-requests/employee/{employeeId}', 'Leave\LeaveTravelRequestController@forEmployee')->whereNumber('employeeId')->name('leave.travel_requests.employee');
+
 
     // Grievance Appeals — Phase 2 of the appeals workflow.
     Route::get('grievance-and-disciplinary/appeals',                   'GrievanceAndDisciplinery\GrievanceAppealController@index')->name('GrievanceAndDisciplinery.Appeals.Index');
@@ -1435,6 +1476,11 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::post('file-manage/rename-file', 'FileManagment\FileManageController@RenameFile')->name('FileManage.RenameFile');
       Route::post('file-manage/delete-file', 'FileManagment\FileManageController@DeleteFile')->name('FileManage.DeleteFile');
       Route::post('file-manage/share-file',  'FileManagment\FileManageController@ShareFile')->name('FileManage.ShareFile');
+      // Wave C: sort a bulk upload (queued classification per file, user confirms before filing)
+      Route::post('file-manage/ai-sort/upload', 'AppliedAiController@sortUpload')->name('FileManage.aiSort.upload')->middleware('throttle:10,1');
+      Route::get('file-manage/ai-sort/status', 'AppliedAiController@sortStatus')->name('FileManage.aiSort.status');
+      Route::post('file-manage/ai-sort/file', 'AppliedAiController@sortFile')->name('FileManage.aiSort.file');
+      Route::post('file-manage/ai-sort/discard', 'AppliedAiController@sortDiscard')->name('FileManage.aiSort.discard');
 
       // File / Folder share feature (phase 1: internal only)
       Route::post(  'file-manage/shares',                'FileManagment\FileShareController@store')->name('FileShare.store');
@@ -1457,6 +1503,8 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::get('file-manage/audit-logs/list', 'FileManagment\FileManageController@AuditLogsList')->name('FileManage.AuditLogsList');
 
       Route::post('file-manage/audit-log/store', 'FileManagment\FileManageController@AuditlogStore')->name('FileManage.AuditlogStore');
+      // Wave B: server-served, access-checked and logged download.
+      Route::get('file-manage/download/{uniqueId}', 'FileManagment\FileDownloadController@download')->name('FileManage.download');
 
 
 
@@ -1553,6 +1601,15 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::get('visa/xpact-sync', 'Visa\FetchDataAiController@index')->name('resort.visa.XpactSync');
       Route::post('visa/store', 'Visa\FetchDataAiController@store')->name('resorts.visa.xpactsync.store')->middleware(['visa.write', 'throttle:10,1']);
       Route::get('visa/xpact-sync/status/{id}', 'Visa\FetchDataAiController@syncStatus')->name('resorts.visa.xpactsync.status');
+      Route::post('visa/xpact-sync/bulk', 'Visa\FetchDataAiController@bulkStore')->name('resorts.visa.xpactsync.bulk')->middleware(['visa.write', 'throttle:5,1']);
+      // W3 review (read-only, behind visa.wallet_ledger_enabled) + one-place visa fee configuration
+      Route::get('visa/wallet-ledger', 'Visa\WalletLedgerController@ledger')->name('resort.visa.WalletLedger');
+      Route::get('visa/fee-config', 'Visa\WalletLedgerController@feeConfig')->name('resort.visa.FeeConfig');
+      Route::post('visa/fee-config', 'Visa\WalletLedgerController@feeConfigStore')->name('resort.visa.FeeConfig.store')->middleware('visa.write');
+      // Wave C applied AI (AppliedAiController): plain-English Xpat filter, receipt reading -> HR-confirmed Mark as Paid
+      Route::post('visa/ai/xpat-filter', 'AppliedAiController@xpatFilter')->name('resort.visa.ai.xpatFilter')->middleware('throttle:20,1');
+      Route::post('visa/ai/read-receipt', 'AppliedAiController@readReceipt')->name('resort.visa.ai.readReceipt')->middleware(['visa.write', 'throttle:10,1']);
+      Route::post('visa/ai/receipt-confirm', 'AppliedAiController@receiptConfirm')->name('resort.visa.ai.receiptConfirm')->middleware('visa.write');
 
       //  Visa Expiry page
 
@@ -1885,6 +1942,9 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       // Disabled 2026-10-14: employee records are never deleted, and bulk delete is removed (founder, batch-2 notes Part 7 §1). Single delete stays pending the founder's wipe-scope decision.
       // Route::post('/people/employees/bulk-delete', 'People\Employee\EmployeeController@bulkDelete')->name('employee.bulk.delete');
       Route::post('/people/employees/send-credentials', 'People\Employee\EmployeeController@sendCredentials')->name('people.employee.send-credentials');
+      Route::get('/people/employees/{employeeId}/emergency-contacts', 'People\Employee\EmergencyContactController@index')->whereNumber('employeeId')->name('people.employee.emergency-contacts');
+      Route::post('/people/employees/{employeeId}/emergency-contacts', 'People\Employee\EmergencyContactController@store')->whereNumber('employeeId')->name('people.employee.emergency-contacts.store');
+      Route::delete('/people/employees/{employeeId}/emergency-contacts/{id}', 'People\Employee\EmergencyContactController@destroy')->whereNumber('employeeId')->whereNumber('id')->name('people.employee.emergency-contacts.destroy');
       Route::post('/people/employees/send-all-credentials', 'People\Employee\EmployeeController@sendAllCredentials')->name('people.employee.send-all-credentials');
       Route::post('/people/employees/{id}/send-employment-verification-letter', 'People\Employee\EmployeeController@sendEmploymentVerificationLetter')->name('people.employees.sendEmploymentVerificationLetter');
 
@@ -1986,6 +2046,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       Route::delete('/people/onboarding/events/destroy/{id}','People\Onboarding\OnboardingController@destroyEvent')->name('onboarding.events.destroy');
 
       Route::post('people/onboarding/cultuarl-insights/store', 'People\Onboarding\OnboardingController@storeOrUpdateCI')->name('onboarding.cultural_insights.storeOrUpdate');
+      Route::post('people/onboarding/dos-donts/store', 'People\Onboarding\OnboardingController@storeDosDonts')->name('onboarding.dos_donts.store');
 
       //Itinerary Creation
       Route::get('people/onboarding/itinerary/get-upcoming-employees', 'People\Onboarding\OnboardingController@getupcomingEmployees')->name('people.onboarding.upcoming_employees');
@@ -2052,6 +2113,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       Route::post('people/exit-clearance/employee-response-store', 'People\ExitClearance\ExitClearanceController@employeeFormResponseStore')->name('people.exit-clearance.employee-response-store');
 
       Route::post('people/exit-clearance/employee-certificate/{id}', 'People\ExitClearance\ExitClearanceController@employementCertificate')->name('people.exit-clearance.employement-certificate');
+      Route::post('people/exit-clearance/draft-letter/{id}', 'People\ExitClearance\ExitClearanceController@draftLetter')->name('people.exit-clearance.draft-letter');
       Route::get('people/exit-clearance/send-reminder/{id}', 'People\ExitClearance\ExitClearanceController@sendReminder')->name('people.exit-clearance.sendReminder');
 
       Route::get('people/exit-clearance/get-status', 'People\ExitClearance\ExitClearanceController@getStatus')->name('people.exit-clearance.get-status');
@@ -2275,6 +2337,9 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
     Route::post('/people/compliance/anomaly-scan','People\Compliances\ComplianceController@runAnomalyScan')->name('people.compliance.anomalyScan');
     Route::post('/people/compliance/dismiss/{id}','People\Compliances\ComplianceController@DismissCompliance')->name('people.compliances.dismiss');
     Route::post('/people/compliance/restore/{id}','People\Compliances\ComplianceController@RestoreCompliance')->name('people.compliances.restore');
+    Route::post('/people/compliance/snooze/{id}','People\Compliances\ComplianceController@SnoozeCompliance')->name('people.compliances.snooze');
+    Route::post('/people/compliance/resolve/{id}','People\Compliances\ComplianceController@ResolveCompliance')->name('people.compliances.resolve');
+    Route::get('/people/compliance/events/{id}','People\Compliances\ComplianceController@events')->name('people.compliance.events');
     Route::get('/people/compliance/counts','People\Compliances\ComplianceController@counts')->name('people.compliance.counts');
     Route::get('/people/compliance/reminders/{id}','People\Compliances\ComplianceController@reminders')->name('people.compliance.reminders');
     Route::get('/people/compliance/download','People\Compliances\ComplianceController@download')->name('people.compliance.download');

@@ -72,7 +72,20 @@ class DashboardController extends Controller
 
         $visaInsights = $this->getCachedVisaInsights($this->resort->resort_id);
 
-        return view('resorts.Visa.dashboard.hrdashboard',compact('page_title','Position','VisaWallets','VisaXpactAmounts','reconiliation','DetermineSeverity','XpatEmployeeCount','resortName','visaInsights'));
+        // 30/60/90-day visa cash-flow forecast (deterministic), scoped to the viewer's departments.
+        try {
+            $deptIds = Common::getScopedDepartmentIds();
+            $cashFlow = \Cache::remember('visa:cashflow:' . $this->resort->resort_id . ':' . md5(json_encode($deptIds)), 600, // a few queries per expat; 10 min is fresh enough
+                fn () => \App\Services\Visa\CashFlowForecast::forResort((int) $this->resort->resort_id, $deptIds));
+        } catch (\Throwable $e) {
+            \Log::warning('visa cash-flow forecast failed: ' . $e->getMessage());
+            $cashFlow = null;
+        }
+        $canSeeFees = Common::canWriteVisa();
+        // Wave C: plain-English summary of the forecast (stored AI text, else computed; the AI runs in a queued job).
+        $cashFlowNarrative = $cashFlow ? \App\Services\Visa\VisaAi::forecastNarrative((int) $this->resort->resort_id, $cashFlow) : null;
+
+        return view('resorts.Visa.dashboard.hrdashboard',compact('page_title','Position','VisaWallets','VisaXpactAmounts','reconiliation','DetermineSeverity','XpatEmployeeCount','resortName','visaInsights','cashFlow','canSeeFees','cashFlowNarrative'));
     }
 
     /**

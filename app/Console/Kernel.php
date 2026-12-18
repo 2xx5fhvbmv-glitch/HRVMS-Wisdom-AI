@@ -26,6 +26,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('links:survey-reminder-notification')->dailyAt('09:00');
         $schedule->command('incident:send-meeting-reminders')->dailyAt('09:00');
         $schedule->command('wisdom:sync-policies')->hourly()->withoutOverlapping();
+        $schedule->command('files:purge-ai-sort')->dailyAt('03:20')->withoutOverlapping(); // Wave C: unfiled bulk-sort uploads (may be passports) live 24h at most
         $schedule->command('announcements:publish-scheduled')->hourly(); // was daily (midnight): one scheduled for today waited a day
         $schedule->command('monthly-check-in:update-status')->hourly();
         $schedule->command('links:onboarding-new-emp-hire-notification')->dailyAt('09:00');
@@ -34,6 +35,7 @@ class Kernel extends ConsoleKernel
         // Daily (was monthly) so a renewed visa's breach closes itself the next morning; the command skips duplicates.
         $schedule->command('Monthly:CheckEveryVisaModule')->dailyAt('07:00');
         $schedule->command('Daily:CheckVisaExpiryReminders')->dailyAt('09:00');
+        $schedule->command('visa:stage-reminders')->dailyAt('09:05')->withoutOverlapping(); // no-op for resorts without visa.reminder_stages
         // Guardrail #2 from docs/notification-guardrails.md — surfaces push
         // failures (bad FCM creds, JWT/OAuth errors, silently-dropped
         // wrong-id-domain recipients) that otherwise just sit in the log.
@@ -42,6 +44,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('accommodation:escalation-reminder')->dailyAt('09:30');
         $schedule->command('accommodation:notify-maintenance-hold-expiry')->dailyAt('09:35');
         $schedule->command('learning:probation-reminders')->dailyAt('09:40');
+        $schedule->command('people:probation-reminders')->dailyAt('09:42')->withoutOverlapping(); // probation review task N days (policy) before the end
+        $schedule->command('rules:daily-events')->dailyAt('06:30')->withoutOverlapping(); // Advanced Rules: document expiring / attendance anomaly (no-op without rules)
         // Command is named CheckHourly — was wired to everyMinute(), spawning
         // 60 extra cron PHP processes (each a new DB connection) per hour to
         // redundantly re-run the same 48h compliance check. Matches the
@@ -72,6 +76,13 @@ class Kernel extends ConsoleKernel
         $schedule->command('tasks:remind')->dailyAt('08:30');
         // A1 leave approval SLA: remind the approver once, then tell the HR head once (never auto-approves).
         $schedule->command('leave:sla-escalate')->hourly()->withoutOverlapping();
+        // Wave B: nightly compliance run, stored calendar events, report distribution, HR ticket SLA, billing.
+        $schedule->command('compliance:run-nightly')->dailyAt('02:00')->withoutOverlapping();
+        $schedule->command('calendar:sync')->hourly()->withoutOverlapping();
+        $schedule->command('reports:distribute')->everyFifteenMinutes()->withoutOverlapping();
+        $schedule->command('hr-tickets:sla')->hourly()->withoutOverlapping();
+        $schedule->command('billing:generate-invoices')->monthlyOn(1, '05:00')->withoutOverlapping();
+        $schedule->command('billing:remind-unpaid')->dailyAt('10:00')->withoutOverlapping();
 
 
 

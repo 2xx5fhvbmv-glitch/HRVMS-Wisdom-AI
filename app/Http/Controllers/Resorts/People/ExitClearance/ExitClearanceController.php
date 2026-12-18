@@ -1211,6 +1211,12 @@ class ExitClearanceController extends Controller
                 'signed_at' => $signatureFields['timestamp'] ?? null,
             ]);
 
+            // Wave A: open a draft final settlement for HR (once; never blocks the completion).
+            (new \App\Services\FinalSettlementService())->createDraftOnClearance($employeeResignation);
+
+            // Follow-up HR tasks: accommodation decision (never auto-released) + visa deposit refund (W3 hook).
+            \App\Services\PeopleService::onExitClearanceCompleted($employeeResignation);
+
             // Now that exit clearance is signed off, transition the
             // employee from 'Offboarding' to 'Terminated'. ProbationController
             // (and any future resignation-approve flow) should set the
@@ -1297,7 +1303,10 @@ class ExitClearanceController extends Controller
             ->where('type', 'experience')
             ->first();
 
-        if (!$probationLetterTemplate) {
+        // Wave C: an HR-edited letter (from "Draft letter with WAI") needs no saved template.
+        $request->validate(['letter_content' => 'nullable|string|max:100000']);
+        $editedLetter = trim((string) $request->input('letter_content', ''));
+        if (!$probationLetterTemplate && $editedLetter === '') {
             return response()->json([
                 'success' => false,
                 'message' => 'Experience letter template not found for this resort. Please Create a template in experience type.',
@@ -1309,73 +1318,14 @@ class ExitClearanceController extends Controller
             ->first();
        
         
-        $type = $probationLetterTemplate->type;
+        $type = $probationLetterTemplate->type ?? 'experience';
 
-        // Compute "Duration of Service" — years & months between joining
-        // and last working day. Falls back to '—' when either date is
-        // missing on the employee record. Used to substitute the literal
-        // "[As per employment records]" string the seeded template still
-        // carries (no placeholder token, just raw text).
-        $duration = '—';
-        if ($employee->joining_date && $employeeResignation->last_working_day) {
-            try {
-                $jd = Carbon::parse($employee->joining_date);
-                $lwd = Carbon::parse($employeeResignation->last_working_day);
-                if ($lwd->greaterThanOrEqualTo($jd)) {
-                    $diff = $jd->diff($lwd);
-                    $parts = [];
-                    if ($diff->y > 0) $parts[] = $diff->y . ' year' . ($diff->y === 1 ? '' : 's');
-                    if ($diff->m > 0) $parts[] = $diff->m . ' month' . ($diff->m === 1 ? '' : 's');
-                    if (empty($parts))    $parts[] = max(1, $diff->d) . ' day' . ($diff->d === 1 ? '' : 's');
-                    $duration = implode(' ', $parts);
-                }
-            } catch (\Throwable $e) { /* leave default */ }
-        }
-
-        $issueDate    = now()->format('d M Y');
-        $joiningDate  = $employee->joining_date
-            ? Carbon::parse($employee->joining_date)->format('d M Y')
-            : '—';
-        $separation   = $employeeResignation->last_working_day
-            ? Carbon::parse($employeeResignation->last_working_day)->format('d M Y')
-            : '—';
-
-        // NOTE on `{{date}}` ambiguity: the seeded template uses `{{date}}`
-        // for BOTH "Date of Joining" and "Issued Date", which means the
-        // joining row ends up showing today's date in older builds. We
-        // resolve it by treating `{{date}}` as the joining date (the more
-        // common HR convention) and adding `{{issue_date}}` for the
-        // signed-off date. Templates that prefer the legacy "today"
-        // meaning should switch to `{{issue_date}}`.
-        $placeholders = [
-            '{{date}}'                => $joiningDate,
-            '{{issue_date}}'          => $issueDate,
-            '{{resort_name}}'         => (string) $resort->resort_name,
-            '{{employee_name}}'       => (string) optional($employee->resortAdmin)->full_name,
-            '{{employee_code}}'       => (string) $employee->Emp_id,
-            '{{Emp_id}}'              => (string) $employee->Emp_id,
-            '{{position_title}}'      => (string) optional($employee->position)->position_title,
-            '{{Department_title}}'    => (string) optional($employee->department)->name,
-            '{{department_name}}'     => (string) optional($employee->department)->name,
-            '{{employment_type}}'     => (string) ($employee->employment_type ?? ''),
-            '{{joining_date}}'        => $joiningDate,
-            '{{last_working_day}}'    => $separation,
-            '{{date_of_separation}}'  => $separation,
-            '{{duration_of_service}}' => $duration,
-        ];
-
-        // Replace the literal "[As per employment records]" placeholder
-        // text that the seeded template still ships with — no Blade
-        // token, just a stand-in note. Anything HR types between square
-        // brackets won't be touched, only the exact phrase.
-        $letterContent = str_replace(
-            '[As per employment records]',
-            $duration,
-            $probationLetterTemplate->content
-        );
-        $letterContent = strtr($letterContent, $placeholders);
+        $letterContent = $editedLetter !== ''
+            ? $editedLetter
+            : $this->mergeExperienceLetter((string) $probationLetterTemplate->content, $employeeResignation, $employee, $resort);
         // Audit run-5: the template and the employee fields go into DomPDF raw — strip scripts/remote tricks.
         $letterContent = \Mews\Purifier\Facades\Purifier::clean($letterContent, 'richtext');
+
 
         // Render the PDF through the shared letterhead wrapper so the
         // resort's configured Letterhead & E-signature is applied at the
@@ -1442,6 +1392,105 @@ class ExitClearanceController extends Controller
             'success' => true,
             'message' => 'Employment certificate sent to ' . $employee->resortAdmin->email . ' successfully.',
         ]);
+    }
+
+    /**
+     * Wave C: "Draft letter with WAI" — the experience template (or ExitLetterDraft::DEFAULT_TEMPLATE) merged with the
+     * employee's facts, then AI-polished (POST only, cached by input hash). HR edits it and sends it through
+     * employementCertificate (letter_content), the existing letterhead PDF + email flow.
+     */
+    public function draftLetter(Request $request, $id)
+    {
+        if (!Common::canManageEmployeeRecords()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        $resort_id = (int) $this->resort->resort_id;
+        if (!Common::moduleEnabled($resort_id, 'people')) {
+            return response()->json(['success' => false, 'message' => 'The People module is not enabled for this resort.'], 403);
+        }
+        $employeeResignation = EmployeeResignation::where('id', base64_decode($id))->where('resort_id', $resort_id)->firstOrFail();
+        $employee = Employee::where('id', $employeeResignation->employee_id)->where('resort_id', $resort_id)->firstOrFail();
+        $resort = Resort::findOrFail($resort_id);
+        $template = (string) ProbationLetterTemplate::where('resort_id', $resort_id)->where('type', 'experience')->value('content');
+        $merged = \Mews\Purifier\Facades\Purifier::clean(
+            $this->mergeExperienceLetter($template !== '' ? $template : \App\Services\Ai\ExitLetterDraft::DEFAULT_TEMPLATE, $employeeResignation, $employee, $resort),
+            'richtext'
+        );
+        $fmt = fn ($d) => $d ? Carbon::parse($d)->format('d M Y') : '';
+        $draft = \App\Services\Ai\ExitLetterDraft::polish($resort_id, $merged, [
+            optional($employee->resortAdmin)->full_name, $employee->Emp_id,
+            $fmt($employee->joining_date), $fmt($employeeResignation->last_working_day),
+        ]);
+        return response()->json(['success' => true, 'html' => \Mews\Purifier\Facades\Purifier::clean($draft['html'], 'richtext'), 'ai' => $draft['ai']]);
+    }
+
+    /** Experience / relieving letter merge fields (moved from employementCertificate; also used by draftLetter). */
+    private function mergeExperienceLetter(string $templateContent, $employeeResignation, $employee, $resort): string
+    {
+        // Compute "Duration of Service" — years & months between joining
+        // and last working day. Falls back to '—' when either date is
+        // missing on the employee record. Used to substitute the literal
+        // "[As per employment records]" string the seeded template still
+        // carries (no placeholder token, just raw text).
+        $duration = '—';
+        if ($employee->joining_date && $employeeResignation->last_working_day) {
+            try {
+                $jd = Carbon::parse($employee->joining_date);
+                $lwd = Carbon::parse($employeeResignation->last_working_day);
+                if ($lwd->greaterThanOrEqualTo($jd)) {
+                    $diff = $jd->diff($lwd);
+                    $parts = [];
+                    if ($diff->y > 0) $parts[] = $diff->y . ' year' . ($diff->y === 1 ? '' : 's');
+                    if ($diff->m > 0) $parts[] = $diff->m . ' month' . ($diff->m === 1 ? '' : 's');
+                    if (empty($parts))    $parts[] = max(1, $diff->d) . ' day' . ($diff->d === 1 ? '' : 's');
+                    $duration = implode(' ', $parts);
+                }
+            } catch (\Throwable $e) { /* leave default */ }
+        }
+
+        $issueDate    = now()->format('d M Y');
+        $joiningDate  = $employee->joining_date
+            ? Carbon::parse($employee->joining_date)->format('d M Y')
+            : '—';
+        $separation   = $employeeResignation->last_working_day
+            ? Carbon::parse($employeeResignation->last_working_day)->format('d M Y')
+            : '—';
+
+        // NOTE on `{{date}}` ambiguity: the seeded template uses `{{date}}`
+        // for BOTH "Date of Joining" and "Issued Date", which means the
+        // joining row ends up showing today's date in older builds. We
+        // resolve it by treating `{{date}}` as the joining date (the more
+        // common HR convention) and adding `{{issue_date}}` for the
+        // signed-off date. Templates that prefer the legacy "today"
+        // meaning should switch to `{{issue_date}}`.
+        $placeholders = [
+            '{{date}}'                => $joiningDate,
+            '{{issue_date}}'          => $issueDate,
+            '{{resort_name}}'         => (string) $resort->resort_name,
+            '{{employee_name}}'       => (string) optional($employee->resortAdmin)->full_name,
+            '{{employee_code}}'       => (string) $employee->Emp_id,
+            '{{Emp_id}}'              => (string) $employee->Emp_id,
+            '{{position_title}}'      => (string) optional($employee->position)->position_title,
+            '{{Department_title}}'    => (string) optional($employee->department)->name,
+            '{{department_name}}'     => (string) optional($employee->department)->name,
+            '{{employment_type}}'     => (string) ($employee->employment_type ?? ''),
+            '{{joining_date}}'        => $joiningDate,
+            '{{last_working_day}}'    => $separation,
+            '{{date_of_separation}}'  => $separation,
+            '{{duration_of_service}}' => $duration,
+        ];
+
+        // Replace the literal "[As per employment records]" placeholder
+        // text that the seeded template still ships with — no Blade
+        // token, just a stand-in note. Anything HR types between square
+        // brackets won't be touched, only the exact phrase.
+        $letterContent = str_replace(
+            '[As per employment records]',
+            $duration,
+            $templateContent
+        );
+        $letterContent = strtr($letterContent, $placeholders);
+        return $letterContent;
     }
 
     public function sendReminder(Request $request, $id)

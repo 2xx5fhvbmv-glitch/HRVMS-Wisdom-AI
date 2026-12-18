@@ -176,6 +176,14 @@ class DisciplinaryController extends Controller
             }
             $DisciplinaryModel->save();
 
+            // F8 ledger: the employee acknowledged this case (hash of the case as they saw it + their statement).
+            \App\Services\AcknowledgementService::record([
+                'resort_id' => $this->resort_id, 'employee_id' => $employee_id, 'resort_admin_id' => $this->user->id,
+                'subject_type' => 'disciplinary-acknowledgement', 'subject_id' => $DisciplinaryModel->id,
+                'document' => json_encode($DisciplinaryModel->only(['id', 'Disciplinary_id', 'Category_id', 'Offence_id', 'Action_id', 'Severity_id', 'Expiry_date', 'Incident_description', 'Acknowledgment_description'])),
+                'signature_name' => trim(($this->user->first_name ?? '') . ' ' . ($this->user->last_name ?? '')),
+            ]);
+
             // Notify HR and the case's assigned committee members. A
             // notification failure must never turn a successfully saved
             // acknowledgment into a false "failed" response to the employee.

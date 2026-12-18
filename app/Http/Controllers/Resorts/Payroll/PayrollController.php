@@ -640,9 +640,10 @@ class PayrollController extends Controller
         foreach ($employee->allowance as $allowance) {
             $allowanceMvr += $allowance->amount_unit === 'USD' ? (float) $allowance->amount * $rate : (float) $allowance->amount;
         }
-        $pension = Common::isLocal($employee) ? round($earned * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
+        $pension = Common::isLocal($employee) ? round(Common::pensionFormula($employee, $earned, (float) $employee->basic_salary)
+            ?? $earned * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
         $taxableMvr = max($toMvr($earned) + $allowanceMvr + $serviceChargeUsd * $rate + $toMvr($otPay) + $toMvr($extra) - $toMvr($pension), 0);
-        $ewtMvr = (float) Common::calculateEWT($taxableMvr);
+        $ewtMvr = (float) Common::calculateEWT($taxableMvr, (int) $employee->resort_id);
 
         return [$pension, round($currency === 'Dollar' ? $ewtMvr / $rate : $ewtMvr, 2), $taxableMvr, $ewtMvr];
     }
@@ -1468,6 +1469,13 @@ class PayrollController extends Controller
         if (!$computed['ok']) {
             return response()->json(['success' => false, 'message' => $computed['message']], 422);
         }
+        // Wave A hard checks (policy payroll.pre_run_hard_checks): nothing goes to the approvers while any is open.
+        $blockers = \App\Services\Payroll\PayrollChecks::hardChecks($payroll, $computed['rows']);
+        if ($blockers) {
+            return response()->json(['success' => false, 'blockers' => $blockers,
+                'message' => 'Fix these before sending for approval:<br>' . implode('<br>', array_map('e', array_slice($blockers, 0, 15)))
+                    . (count($blockers) > 15 ? '<br>… and ' . (count($blockers) - 15) . ' more.' : '')], 422);
+        }
         DB::transaction(fn () => $this->persistComputed($payroll, $computed['rows'], ['attendance', 'service_charge', 'deductions', 'review'], $computed['unit']));
 
         // Define the 3-step approval chain
@@ -1500,6 +1508,27 @@ class PayrollController extends Controller
         $this->notifyApprover($payrollId, $resortId, 1);
 
         return response()->json(['success' => true, 'message' => 'Payroll sent for approval.']);
+    }
+
+    /** Wave A: employees whose net pay is far from their own recent baseline (deterministic; shown on the Review step). */
+    public function anomalies($payroll_id)
+    {
+        $payroll = Payroll::where('id', $payroll_id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        return response()->json(['success' => true, 'rows' => \App\Services\Payroll\PayrollChecks::anomalies($payroll),
+            'threshold' => PolicyResolver::get('payroll.anomaly_threshold_pct', null, null, (int) $payroll->resort_id),
+            // Wave C: computed commentary now, AI-phrased once the queued job has stored it (no AI call in this GET)
+            'commentary' => \App\Services\Payroll\PayrollCommentary::forRun($payroll)]);
+    }
+
+    /** Wave A: BML bank upload / MIRA EWT / MRPS file of an approved or locked run (?type=xlsx for Excel). */
+    public function statutoryExport(Request $request, $payroll_id, $format)
+    {
+        $payroll = Payroll::where('id', $payroll_id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        try {
+            return \App\Services\Payroll\StatutoryExports::download($payroll, (string) $format, (string) $request->query('type', 'csv'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
     }
 
     /**
@@ -2787,9 +2816,14 @@ class PayrollController extends Controller
             // OT formula: (monthly salary / total days in period / 8 hours) = per hour salary
             // Normal OT = per hour × 1.25, Friday OT = per hour × 1.50, Holiday OT = per hour × 1.50 (defaults; per-resort policy)
             $perHourSalary = $basic / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
-            $regularOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_normal', $employee) * $regularOT, 2);
-            $fridayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_friday', $employee) * $fridayOT, 2);
-            $holidayOTPay = round($perHourSalary * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee) * $holidayOT, 2);
+            // A resort's payroll.ot_pay_formula (F2) replaces hourly × multiplier × hours; none set = the same figures as before.
+            $otVars = ['basic' => $basic, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
+            $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+            $mFriday = PolicyResolver::get('payroll.ot_multiplier_friday', $employee);
+            $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
+            $regularOTPay = round(Common::otPayFormula($employee, $perHourSalary, $regularOT, $mNormal, $otVars) ?? $perHourSalary * $mNormal * $regularOT, 2);
+            $fridayOTPay = round(Common::otPayFormula($employee, $perHourSalary, $fridayOT, $mFriday, $otVars) ?? $perHourSalary * $mFriday * $fridayOT, 2);
+            $holidayOTPay = round(Common::otPayFormula($employee, $perHourSalary, $holidayOT, $mHoliday, $otVars) ?? $perHourSalary * $mHoliday * $holidayOT, 2);
             $totalOTPay = round($regularOTPay + $fridayOTPay + $holidayOTPay, 2);
 
             $allowanceDetails = EmployeeAllowance::with('allowanceName')
@@ -3310,7 +3344,7 @@ class PayrollController extends Controller
                 else
                 {
                         $expectedEWT = 0;
-                        $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+                        $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
                         foreach ($brackets as $bracket) {
                             $min = $bracket->min_salary;
@@ -3365,7 +3399,7 @@ class PayrollController extends Controller
             // Build EWT breakdown for tooltip
             $ewtBreakdown = [];
             if ($ewtMVR > 0) {
-                $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+                $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
                 foreach ($brackets as $bracket) {
                     $min = $bracket->min_salary;
                     $max = is_null($bracket->max_salary) ? PHP_INT_MAX : $bracket->max_salary;

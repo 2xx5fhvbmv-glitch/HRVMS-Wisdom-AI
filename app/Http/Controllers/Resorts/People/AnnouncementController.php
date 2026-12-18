@@ -353,7 +353,16 @@ class AnnouncementController extends Controller
 
         // Was unscoped — same IDOR pattern as archive()/restore()/edit()/update().
         $announcement = Announcement::with(['category','employee.resortAdmin','employee.position','employee.department'])->where('id',base64_decode($id))->where('resort_id', $this->resort->resort_id)->first();
-        return view('resorts.people.announcement.detail', compact('announcement','page_title'));
+        // Read receipts: opening a published announcement counts as reading it; the page lists who has.
+        $readers = collect();
+        if ($announcement) {
+            $viewer = $this->resort->GetEmployee;
+            if ($viewer && $announcement->status === 'Published') {
+                \App\Services\PeopleService::markAnnouncementRead((int) $this->resort->resort_id, (int) $announcement->id, (int) $viewer->id);
+            }
+            $readers = \App\Services\PeopleService::announcementReaders((int) $this->resort->resort_id, (int) $announcement->id);
+        }
+        return view('resorts.people.announcement.detail', compact('announcement','page_title','readers'));
     }
 
 

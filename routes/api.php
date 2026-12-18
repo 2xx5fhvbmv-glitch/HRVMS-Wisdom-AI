@@ -549,6 +549,21 @@ use Illuminate\Support\Facades\Route;
 
 		Route::post('calendar/event-calender', [App\Http\Controllers\API\CalendarController::class, 'eventsCalender']);
 		Route::get('calendar/event/{id}', [App\Http\Controllers\API\CalendarController::class, 'eventDetails']);
+		Route::post('calendar/event/{id}/rsvp', [App\Http\Controllers\API\CalendarController::class, 'rsvp']);
+
+		// Wave B: employee → HR tickets (SLA timers) and typed leave transfer / ticket requests.
+		Route::middleware('api.module:people')->group(function () {
+			Route::get('hr-tickets', [App\Http\Controllers\API\HrTicketController::class, 'index']);
+			Route::post('hr-tickets', [App\Http\Controllers\API\HrTicketController::class, 'store']);
+			Route::get('hr-tickets/{id}', [App\Http\Controllers\API\HrTicketController::class, 'show'])->whereNumber('id');
+			Route::post('hr-tickets/{id}/reply', [App\Http\Controllers\API\HrTicketController::class, 'reply'])->whereNumber('id');
+			Route::post('hr-tickets/{id}/resolve', [App\Http\Controllers\API\HrTicketController::class, 'resolve'])->whereNumber('id');
+		});
+		Route::middleware('api.module:leave')->group(function () {
+			Route::get('leave/travel-requests', [App\Http\Controllers\API\LeaveTravelRequestController::class, 'index']);
+			Route::post('leave/travel-requests', [App\Http\Controllers\API\LeaveTravelRequestController::class, 'store']);
+			Route::get('leave/travel-requests/{id}/ticket', [App\Http\Controllers\API\LeaveTravelRequestController::class, 'ticket'])->whereNumber('id');
+		});
 
 		// 3rd party shop (Employee)
 		Route::get('shop/employee-dashboard', [App\Http\Controllers\API\ShopController::class, 'employeeDashboard'])->middleware('api.module:payroll');
@@ -731,6 +746,20 @@ use Illuminate\Support\Facades\Route;
 		Route::get('on-boarding/itinerary-timeline', [App\Http\Controllers\API\OnBoardingController::class, 'itineraryTimeline'])->middleware('api.module:people');
 		Route::post('on-boarding/task-action', [App\Http\Controllers\API\OnBoardingController::class, 'taskAction'])->middleware('api.module:people');
 		Route::get('on-boarding/meetings', [App\Http\Controllers\API\OnBoardingController::class, 'meetings'])->middleware('api.module:people');
+
+		// People AI wave A: onboarding track (W4), e-signature Accept ledger (F8), several emergency contacts.
+		Route::get('on-boarding/track', [App\Http\Controllers\API\OnBoardingController::class, 'onboardingTrack'])->middleware('api.module:people');
+		// Wave D: onboarding concierge (cheap policy-only assistant), policy simulator (HR head), display labels.
+		Route::post('on-boarding/concierge', [App\Http\Controllers\API\OnBoardingController::class, 'concierge'])->middleware(['api.module:people', 'throttle:20,1']);
+		Route::post('on-boarding/concierge/send-to-hr', [App\Http\Controllers\API\OnBoardingController::class, 'conciergeSendToHr'])->middleware(['api.module:people', 'throttle:5,1']);
+		Route::post('policies/simulate', [App\Http\Controllers\API\PolicyToolsController::class, 'simulate'])->middleware('throttle:30,1');
+		Route::get('labels', [App\Http\Controllers\API\PolicyToolsController::class, 'labels']);
+		Route::get('acknowledgements', [App\Http\Controllers\API\AcknowledgementController::class, 'index']);
+		Route::post('acknowledgements', [App\Http\Controllers\API\AcknowledgementController::class, 'store']);
+		Route::get('profile/emergency-contacts', [App\Http\Controllers\API\EmergencyContactController::class, 'index'])->middleware('api.module:people');
+		Route::post('profile/emergency-contacts', [App\Http\Controllers\API\EmergencyContactController::class, 'store'])->middleware('api.module:people');
+		Route::post('profile/emergency-contacts/{id}', [App\Http\Controllers\API\EmergencyContactController::class, 'update'])->whereNumber('id')->middleware('api.module:people');
+		Route::delete('profile/emergency-contacts/{id}', [App\Http\Controllers\API\EmergencyContactController::class, 'destroy'])->whereNumber('id')->middleware('api.module:people');
 		Route::post('on-boarding/meetings/add-link', [App\Http\Controllers\API\OnBoardingController::class, 'addMeetingLink'])->middleware('api.module:people');
 
 		//Announcement

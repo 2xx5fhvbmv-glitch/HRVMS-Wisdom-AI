@@ -50,6 +50,17 @@ return [
         // Manning (org structure) screen — under Settings, like Resort Permissions.
         'resort.manning.index'           => ['resort.sitesettings', 'view'],
         'manning.dropdown.data'          => ['resort.sitesettings', 'view'],
+        // Wave C applied AI (AppliedAiController also checks the module + its own role gate)
+        'resort.visa.ai.xpatFilter'      => ['resort.visa.xpactEmployee', 'view'],
+        'resort.visa.ai.readReceipt'     => ['resort.visa.xpactEmployee', 'edit'],
+        'resort.visa.ai.receiptConfirm'  => ['resort.visa.xpactEmployee', 'edit'],
+        'FileManage.aiSort.upload'       => ['Categories.Documents', 'create'],
+        'FileManage.aiSort.status'       => ['Categories.Documents', 'view'],
+        'FileManage.aiSort.file'         => ['Categories.Documents', 'create'],
+        'FileManage.aiSort.discard'      => ['Categories.Documents', 'create'],
+        'leave.ai.readTicket'            => ['leave.request', 'edit'],
+        'leave.ai.applyTicket'           => ['leave.request', 'edit'],
+        'leave.ai.seasonal'              => ['leave.dashboard', 'view'],
         'manning.rank-grade-mapping'     => ['resort.sitesettings', 'view'],
         'manning.departments.data'   => ['resort.sitesettings', 'view'],
         'manning.departments.store'  => ['resort.sitesettings', 'create'],
@@ -106,6 +117,30 @@ return [
         'resort.tasks.complete'      => ['*', 'any_authenticated'],
         'resort.tasks.comment'       => ['*', 'any_authenticated'],
         'resort.tasks.status'        => ['*', 'any_authenticated'],
+        // Wave B self-service pages: data scoped in the controllers (own rows / HR sees all / dept scope).
+        'resort.calendar.index'      => ['*', 'any_authenticated'],
+        'resort.calendar.events'     => ['*', 'any_authenticated'],
+        'resort.calendar.rsvp'       => ['*', 'any_authenticated'],   // EventRsvp: invitees only
+        'resort.hr_tickets.index'    => ['*', 'any_authenticated'],
+        'resort.hr_tickets.store'    => ['*', 'any_authenticated'],
+        'resort.hr_tickets.reply'    => ['*', 'any_authenticated'],   // HrTickets::visibleTo
+        'resort.hr_tickets.resolve'  => ['*', 'any_authenticated'],
+        'resort.hr_tickets.triage'   => ['*', 'any_authenticated'],   // Common::isHR() in the controller
+        'leave.travel_requests.index'    => ['*', 'any_authenticated'],
+        'leave.travel_requests.store'    => ['*', 'any_authenticated'],
+        'leave.travel_requests.employee' => ['*', 'any_authenticated'],   // HR or the employee themself
+        'leave.travel_requests.decide'   => ['*', 'any_authenticated'],   // Common::isHR() in the controller
+        // Scheduled reports: ReportScheduleController gates on resort.report.index View and own schedules.
+        'resort.report.schedules.index'    => ['resort.report.index', 'view'],
+        'resort.report.schedules.store'    => ['resort.report.index', 'view'],
+        'resort.report.schedules.toggle'   => ['resort.report.index', 'view'],
+        'resort.report.schedules.run'      => ['resort.report.index', 'view'],
+        'resort.report.schedules.destroy'  => ['resort.report.index', 'view'],
+        'resort.report.schedules.download' => ['resort.report.index', 'view'],
+        // Server-served file download: FileAccess decides per file, same page as viewing a file.
+        'FileManage.download'        => ['Employees.Documents', 'view'],
+        // F8 e-signature Accept: own employee only, documents resolved resort-scoped server-side (AcknowledgementService).
+        'resort.acknowledgements.store' => ['*', 'any_authenticated'],
         'resort.get.ResortDivision'  => ['*', 'any_authenticated'],
         'resort.get.position'        => ['*', 'any_authenticated'],
         'resort.airports.search'     => ['*', 'any_authenticated'],

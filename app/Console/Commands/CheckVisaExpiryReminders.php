@@ -30,6 +30,8 @@ class CheckVisaExpiryReminders extends Command
         foreach ($reminders as $config) {
             $resortId = $config->resort_id;
             $hrRecipientIds = Common::getResortHrEmployeeIds($resortId);
+            // Multi-stage reminders on (visa.reminder_stages): visa:stage-reminders covers the document expiries; fee due dates stay here.
+            $staged = (bool) VisaStageReminders::stages((int) $resortId);
 
             $checks = [
                 ['module' => 'Visa',                'flag' => 'Visa_reminder',            'days' => $config->Visa,            'label' => 'Visa'],
@@ -41,6 +43,9 @@ class CheckVisaExpiryReminders extends Command
             ];
 
             foreach ($checks as $c) {
+                if ($staged && in_array($c['module'], ['Visa', 'Insurance', 'Medical', 'Passport'], true)) {
+                    continue;
+                }
                 if (($config->{$c['flag']} ?? null) !== 'Active') {
                     continue;
                 }

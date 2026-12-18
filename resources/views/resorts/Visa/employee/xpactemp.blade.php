@@ -102,6 +102,17 @@
 
                 </div>
             </div>
+            {{-- Wave C: plain-English filter. The AI only maps the request onto whitelisted filters; the chips show what was applied. --}}
+            <div class="px-3 pt-3" id="xpatAiFilter">
+                <form class="row g-2 align-items-center" id="xpatAiFilterForm">
+                    <div class="col-lg-6 col-md-8">
+                        <input type="text" class="form-control" id="xpatAiFilterQ" maxlength="300" aria-label="Describe who you want to see"
+                               placeholder='Describe who to show, e.g. "work permits expiring in 60 days, Indian nationals"'>
+                    </div>
+                    <div class="col-auto"><button type="submit" class="btn btn-themeBlue btn-sm">Apply</button></div>
+                    <div class="col-12 d-flex flex-wrap gap-2 align-items-center" id="xpatAiFilterChips" aria-live="polite"></div>
+                </form>
+            </div>
             <!-- data-Table  -->
             <table id="Table-XpactEmp" class="table data-Table  Table-XpactEmp w-100">
                 <thead>
@@ -129,6 +140,9 @@
 
         </div>
 
+        @if (\App\Helpers\Common::canWriteVisa())
+            @include('resorts.Visa.partials.receipt-reader')
+        @endif
 
     </div>
 </div>
@@ -167,6 +181,25 @@ $(document).ready(function()
     });
     
 });
+window.xpatAiFilter = null;
+function renderXpatAiChips(chips) {
+    var $box = $('#xpatAiFilterChips').empty();
+    if (!chips || !chips.length) { return; }
+    chips.forEach(function (c) { $box.append($('<span class="badge badge-themeLight"></span>').text(c)); });
+    $box.append($('<button type="button" class="btn btn-link btn-sm p-0" id="xpatAiFilterClear">Clear</button>'));
+}
+$(document).on('submit', '#xpatAiFilterForm', function (e) {
+    e.preventDefault();
+    var q = $.trim($('#xpatAiFilterQ').val());
+    if (!q) { return; }
+    $('#xpatAiFilterChips').text('Working…');
+    $.ajax({ url: "{{ route('resort.visa.ai.xpatFilter') }}", type: 'POST', data: { q: q, _token: "{{ csrf_token() }}" } })
+        .done(function (r) { window.xpatAiFilter = r.filter; renderXpatAiChips(r.chips); FetchIndexDate(); })
+        .fail(function (x) { $('#xpatAiFilterChips').text((x.responseJSON && x.responseJSON.message) || 'Could not apply that filter.'); });
+});
+$(document).on('click', '#xpatAiFilterClear', function () {
+    window.xpatAiFilter = null; $('#xpatAiFilterQ').val(''); renderXpatAiChips([]); FetchIndexDate();
+});
 function FetchIndexDate()
 {
         if($.fn.DataTable.isDataTable('#Table-XpactEmp'))
@@ -192,6 +225,7 @@ function FetchIndexDate()
                     d.departmentFilter = $("#departmentFilter").val();
 
                     d.date = $("#datepickerXpact").val();
+                    if (window.xpatAiFilter) { d.ai_filter = JSON.stringify(window.xpatAiFilter); }
                 }
             },
             columns: [

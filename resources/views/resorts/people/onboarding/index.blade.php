@@ -97,7 +97,7 @@
                                     <input type="time" class="form-control" id="arrival_time" name="arrival_time"
                                         placeholder="Arrival Time" required data-parsley-required-message="Please select arrival time">
                                 </div>
-                                <div class="col-lg-4 col-sm-6">
+                                <div class="col-lg-4 col-sm-6 js-expat-only">
                                     <label for="" class="form-label">ENTRY PASS <span class="red-mark">*</span></label>
                                     <div class="uploadFile-block">
                                         <div class="uploadFile-btn">
@@ -108,7 +108,7 @@
                                         <div class="uploadFile-text"></div>
                                     </div>
                                 </div>
-                                <div class="col-lg-4 col-sm-6">
+                                <div class="col-lg-4 col-sm-6 js-expat-only">
                                     <label for="" class="form-label">FLIGHT TICKET <span class="red-mark">*</span></label>
                                     <div class="uploadFile-block">
                                         <div class="uploadFile-btn">
@@ -146,6 +146,12 @@
                                         </div>
                                     </div>
                                     <div id="pickup-error"></div>
+                                </div>
+                                <div class="col-lg-4 col-sm-6">
+                                    <label for="pickup_chat_link" class="form-label">PICKUP CHAT LINK</label>
+                                    <input type="url" class="form-control" id="pickup_chat_link" name="pickup_chat_link" maxlength="500"
+                                        placeholder="Optional, e.g. a WhatsApp group link" data-parsley-type="url">
+                                    <small class="text-muted">Left empty, the new hire chats with the pickup person in the app.</small>
                                 </div>
                                 <div class="col-lg-4 col-sm-6">
                                     <label for="accompany_medical_employee_id" class="form-label">ACCOMPANY FOR THE MEDICAL TEST <span class="red-mark">*</span></label>
@@ -891,6 +897,11 @@
                 localStorage.setItem("employee_image", employeeData.profile_image);
                 localStorage.setItem("AdminParentId", employeeData.admin_parent_id);
 
+                // W4: a local hire has no entry pass or flight ticket — hide them and drop the required rule.
+                var isLocal = employeeData.track === 'local';
+                $('.js-expat-only').toggleClass('d-none', isLocal);
+                $('#entry_pass_file, #flight_ticket_file').prop('required', !isLocal);
+
                 // Store joining date and update datepicker validation
                 if (employeeData.joining_date) {
                     localStorage.setItem("employee_joining_date", employeeData.joining_date);
@@ -1179,7 +1190,7 @@
                     'resort_transportaion_id', 'pickup_employee_id', 'accompany_medical_employee_id',
                     'hotel_id', 'hotel_name', 'hotel_contact_no', 'booking_reference', 'hotel_address',
                     'medical_center_name', 'medical_center_contact_no', 'medical_type', 'approx_time','medical_date',
-                    'medical_time'
+                    'medical_time', 'pickup_chat_link'
                 ];
                 
                 basicFields.forEach(field => {

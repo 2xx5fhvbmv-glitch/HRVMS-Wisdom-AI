@@ -99,6 +99,23 @@
             </div>
         </div>
 
+        {{-- Bulk Xpat sync: one row per employee (Xpat PDF + Quota Slot Fees PDF), each row runs as its own queued sync. --}}
+        <div class="card mt-3" id="XpatBulkSyncCard">
+            <div class="card-title"><h3>Bulk sync <small class="text-muted">(many employees at once, PDF only, up to 25)</small></h3></div>
+            <form enctype="multipart/form-data" id="XpatBulkSyncForm">
+                @csrf
+                <div id="XpatBulkRows">
+                    <div class="row g-2 mb-2 xpat-bulk-row">
+                        <div class="col-md-6"><label class="form-label">Xpat document</label><input type="file" name="xpat_files[]" class="form-control" accept=".pdf" required></div>
+                        <div class="col-md-6"><label class="form-label">Quota Slot Fees document</label><input type="file" name="quota_files[]" class="form-control" accept=".pdf" required></div>
+                    </div>
+                </div>
+                <button type="button" class="btn eb-btn-neutral btn-sm" id="XpatBulkAddRow">Add employee</button>
+                <button type="submit" class="btn eb-btn-primary btn-sm float-end" id="XpatBulkSubmit">Sync all</button>
+            </form>
+            <ul class="list-unstyled mt-3 mb-0" id="XpatBulkResults"></ul>
+        </div>
+
     </div>
 </div>
     <div class="modal fade" id="quotaslot-modal" tabindex="-1" aria-labelledby="quotaslot-modal" aria-hidden="true">
@@ -148,6 +165,42 @@
 
 @section('import-scripts')
 <script>
+
+    // Bulk Xpat sync: post every row, then poll each queued job on the single-sync status route.
+    $('#XpatBulkAddRow').on('click', function () {
+        if ($('.xpat-bulk-row').length >= 25) { toastr.error('Up to 25 employees per bulk sync.'); return; }
+        var row = $('.xpat-bulk-row').first().clone();
+        row.find('input').val('');
+        $('#XpatBulkRows').append(row);
+    });
+    $('#XpatBulkSyncForm').on('submit', function (e) {
+        e.preventDefault();
+        var $btn = $('#XpatBulkSubmit').prop('disabled', true).text('Queuing…');
+        $.ajax({ url: "{{ route('resorts.visa.xpactsync.bulk') }}", type: 'POST', data: new FormData(this), processData: false, contentType: false })
+            .done(function (res) {
+                $('#XpatBulkResults').empty();
+                (res.jobs || []).forEach(function (job) {
+                    var $li = $('<li class="mb-1"></li>').text(job.file + ': queued');
+                    $('#XpatBulkResults').append($li);
+                    var poll = function () {
+                        $.get(job.status_url).done(function (r) {
+                            if (r.status === 'done' || r.status === 'failed') {
+                                var d = r.data || {};
+                                $li.text(job.file + ': ' + (d.success ? 'synced' + (d.employee ? ' (' + d.employee + ')' : '') : 'failed — ' + ((d.errors && d.errors.message) || 'error')))
+                                   .addClass(d.success ? 'text-success' : 'text-danger');
+                            } else { setTimeout(poll, 10000); }
+                        }).fail(function () { setTimeout(poll, 20000); });
+                    };
+                    setTimeout(poll, 5000);
+                });
+                toastr.success('Bulk sync queued for ' + (res.jobs || []).length + ' employee(s).');
+            })
+            .fail(function (xhr) {
+                var errs = (xhr.responseJSON && (xhr.responseJSON.errors || xhr.responseJSON.message)) || 'Could not start the bulk sync.';
+                toastr.error(typeof errs === 'string' ? errs : Object.values(errs).flat().join('<br>'));
+            })
+            .always(function () { $btn.prop('disabled', false).text('Sync all'); });
+    });
 
     window.Parsley.addValidator('fileextension', {
         requirementType: 'string',

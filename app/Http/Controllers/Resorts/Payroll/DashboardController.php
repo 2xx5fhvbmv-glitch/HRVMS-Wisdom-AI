@@ -181,11 +181,20 @@ class DashboardController extends Controller
         // AI Insights (cached, 2-day refresh) — resort-wide.
         $payrollInsights = $this->getCachedPayrollInsights($resort_id);
 
+        // Wave C: commentary on the current run (computed now; AI wording from the queued job once stored).
+        $payrollCommentary = null;
+        try {
+            $commentaryRun = \App\Services\Payroll\PayrollCommentary::dashboardRun((int) $resort_id);
+            $payrollCommentary = $commentaryRun ? \App\Services\Payroll\PayrollCommentary::forRun($commentaryRun) : null;
+        } catch (\Throwable $e) {
+            \Log::warning('Payroll commentary failed: ' . $e->getMessage());
+        }
+
         return view('resorts.payroll.dashboard.dashboard', compact(
             'page_title', 'total_employees', 'total_paid_employees',
             'lastPayroll', 'upcomingPayroll', 'upcomingEstimated', 'isEstimated',
             'payrollData', 'upcomingCutoffDate', 'draftPayrolls', 'approvalPayrolls', 'lockedPayrolls',
-            'payrollInsights'
+            'payrollInsights', 'payrollCommentary'
         ));
     }
 
@@ -435,9 +444,14 @@ class DashboardController extends Controller
                     $regularOT += $hours;
                 }
             }
-            $otPay = round($perHour * PolicyResolver::get('payroll.ot_multiplier_normal', $employee) * $regularOT
-                + $perHour * PolicyResolver::get('payroll.ot_multiplier_friday', $employee) * $fridayOT
-                + $perHour * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee) * $holidayOT, 2);
+            // Same OT rule as the run: payroll.ot_pay_formula (F2) when set, else hourly × multiplier × hours.
+            $otVars = ['basic' => $basicUSD, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
+            $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+            $mFriday = PolicyResolver::get('payroll.ot_multiplier_friday', $employee);
+            $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
+            $otPay = round((Common::otPayFormula($employee, $perHour, $regularOT, $mNormal, $otVars) ?? $perHour * $mNormal * $regularOT)
+                + (Common::otPayFormula($employee, $perHour, $fridayOT, $mFriday, $otVars) ?? $perHour * $mFriday * $fridayOT)
+                + (Common::otPayFormula($employee, $perHour, $holidayOT, $mHoliday, $otVars) ?? $perHour * $mHoliday * $holidayOT), 2);
 
             // Allowances prorated by elapsed payable days (Daily Allowance = Monthly / Total Days).
             $totalAllowance = 0.0;
@@ -454,13 +468,14 @@ class DashboardController extends Controller
 
             // Pension — Maldivian employees only, 7% of earned (prorated) salary.
             $isMaldivian = Common::isLocal($employee);
-            $pension = $isMaldivian ? round($earnedSalary * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
+            $pension = $isMaldivian ? round(Common::pensionFormula($employee, $earnedSalary, (float) $basicUSD)
+                ?? $earnedSalary * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
 
             // EWT — bracket table (ewt_tax_brackets) is MVR-denominated.
             $totalEarningsMVR = $totalEarnings * $rate;
             $pensionMVR = $pension * $rate;
             $taxableIncomeMVR = max($totalEarningsMVR - $pensionMVR, 0);
-            $ewt = round(Common::calculateEWT($taxableIncomeMVR) / $rate, 2);
+            $ewt = round(Common::calculateEWT($taxableIncomeMVR, (int) $employee->resort_id) / $rate, 2);
 
             $thirdParty = 0.0;
             foreach ($outstandingByEmp->get($empId, collect()) as $p) {
@@ -658,7 +673,7 @@ class DashboardController extends Controller
                     $rec->Status === 'DayOff' => 'payroll.ot_multiplier_holiday',
                     default => 'payroll.ot_multiplier_normal',
                 }, $employee);
-                $rows->push($base + ['status' => 'OT', 'note' => round($hours, 2) . ' hrs approved overtime', 'amount' => round($perHour * $multiplier * $hours, 2), 'type' => 'earn']);
+                $rows->push($base + ['status' => 'OT', 'note' => round($hours, 2) . ' hrs approved overtime', 'amount' => round(Common::otPayFormula($employee, $perHour, $hours, $multiplier, ['basic' => $basicUSD, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)]) ?? $perHour * $multiplier * $hours, 2), 'type' => 'earn']);
             }
         }
 

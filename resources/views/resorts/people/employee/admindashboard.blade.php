@@ -24,6 +24,7 @@
                 </div>
             </div>
 
+            @include('resorts.people.employee.partials.workforce-health')
             <div class="row g-3 g-xxl-4 card-heigth">
                 <div class="col-lg-3 col-sm-6">
                     <div class="card dashboard-boxcard timeAttend-boxcard">

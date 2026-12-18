@@ -255,6 +255,12 @@ class Common
             return ['ok' => false, 'message' => 'Mobile app credentials are not issued for Casual/Intern employees.'];
         }
 
+        // W4: a new hire on an onboarding itinerary gets credentials only once bed / pickup / documents are ready
+        // (missing items become HR tasks). Resets and employees without an itinerary are not affected.
+        if ($hold = \App\Services\OnboardingService::credentialGate($employee)) {
+            return ['ok' => false, 'message' => $hold];
+        }
+
         $plainPassword = self::generateUniquePassword(8);
         $resortAdmin->password = \Hash::make($plainPassword);
         $resortAdmin->must_change_password = true; // it was emailed in clear
@@ -368,7 +374,8 @@ class Common
     }
 
     /** W1-C: self-scoped pages (each controller narrows to the user's own / own team's data) that every position may view. F6: + My Tasks. */
-    public const SELF_SERVICE_PAGE_ROUTES = ['Performance.Review.mySelf', 'Performance.Review.myTeam', 'resort.tasks.index'];
+    public const SELF_SERVICE_PAGE_ROUTES = ['Performance.Review.mySelf', 'Performance.Review.myTeam', 'resort.tasks.index',
+        'resort.calendar.index', 'resort.hr_tickets.index', 'leave.travel_requests.index']; // wave B self-service pages
 
     /**
      * W1-C: the View tick on the self-service pages for one position — what 2026_12_11_100000 gave every position that
@@ -7857,6 +7864,9 @@ class Common
         if (empty($joiningDate) || empty($allocatedDays)) {
             return $allocatedDays;
         }
+        if ($leaveCategoryId && ($accrued = self::leaveAccrualFormula($allocatedDays, $joiningDate, $leaveCategoryId)) !== null) {
+            return $accrued; // the resort's leave.accrual_formulas entry for this category (wave A); none = rules below
+        }
         if ($leaveCategoryId && self::isAnnualLeaveCategory($leaveCategoryId)) {
             $cycle = self::annualLeaveCycle($joiningDate);
             if (!$cycle) {
@@ -8706,9 +8716,9 @@ class Common
         return $palette[crc32($name) % count($palette)];
     }
 
-     public static function calculateEWT($taxableIncomeMVR)
+     public static function calculateEWT($taxableIncomeMVR, ?int $resortId = null)
     {
-        $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+        $brackets = self::ewtBrackets($resortId); // resort's payroll.ewt_brackets policy, else the shared table
         $ewt = 0;
 
         foreach ($brackets as $bracket) {
@@ -10396,7 +10406,8 @@ class Common
             }
             $menu[] = ['ModuleId' => $m->ModuleId, 'ModuleName' => $m->ModuleName, 'submenu' => $submenu];
         }
-        return $menu;
+        // Decision 7: the resort's own page / module names, if it renamed any.
+        return \App\Services\LabelOverrides::applyToMenu((int) $resort_id, $menu);
     }
 
     public static function GetResortMenuPage($ModuleId)
@@ -12501,7 +12512,14 @@ class Common
         return $invalid && stripos((string) ($error['message'] ?? ''), 'registration token') !== false;
     }
 
-     public static function sendPushNotificationForMobile($deviceTokens, $title, $body, $module, $status, $sound,$custom_sound_channel,$mass, array $extra = [])
+    /** Every mobile push goes through here; the driver (PUSH_DRIVER: fcm default, null/log on-prem) does the delivery. */
+    public static function sendPushNotificationForMobile($deviceTokens, $title, $body, $module, $status, $sound, $custom_sound_channel, $mass, array $extra = [])
+    {
+        return app(\App\Services\Push\PushSender::class)->send($deviceTokens, $title, $body, $module, $status, $sound, $custom_sound_channel, $mass, $extra);
+    }
+
+    /** FCM v1 delivery (App\Services\Push\FcmPushSender). Call sendPushNotificationForMobile() instead. */
+     public static function fcmSendPushNotification($deviceTokens, $title, $body, $module, $status, $sound,$custom_sound_channel,$mass, array $extra = [])
     {
         // Convert to array if it's a collection
         $tokens = is_array($deviceTokens) ? $deviceTokens : $deviceTokens->toArray();
@@ -13042,7 +13060,8 @@ class Common
             'MEDICAL INSURANCE - INTERNATIONAL' => ['amount' => 0, 'unit' => 'MVR'],
         ];
 
-        return array_merge($defaults, $ResortBudgetCost);
+        // Visa > Fee configuration (visa.fee_overrides policy): a fee set there wins over the budget cost row.
+        return array_merge($defaults, $ResortBudgetCost, self::visaFeeOverrides($resort_id));
     }
 
     public static function PaymentRequest($resort_id)
@@ -14033,23 +14052,27 @@ class Common
         $timestamp = now();
 
         if (!$admin || empty($admin->signature_img)) {
-            return ['name' => $admin ? trim($admin->first_name . ' ' . $admin->last_name) : null, 'signature_img' => null, 'timestamp' => $timestamp];
+            $sig = ['name' => $admin ? trim($admin->first_name . ' ' . $admin->last_name) : null, 'signature_img' => null, 'timestamp' => $timestamp];
+        } else {
+            $name = trim($admin->first_name . ' ' . $admin->last_name);
+            $resortFolder = optional($admin->resort)->resort_id ?: $admin->resort_id;
+            $ext = pathinfo($admin->signature_img, PATHINFO_EXTENSION) ?: 'png';
+            $snapshotPath = $resortFolder . '/public/approvals/' . $approvalContext . '/' . $recordId . '/signature.' . $ext;
+
+            try {
+                $contents = StorageHelper::get($admin->signature_img);
+                StorageHelper::put($snapshotPath, $contents);
+                $sig = ['name' => $name, 'signature_img' => $snapshotPath, 'timestamp' => $timestamp];
+            } catch (\Throwable $e) {
+                \Log::warning('snapshotSignature: failed to copy signature for approver ' . $resortAdminId . ' (' . $approvalContext . '/' . $recordId . '): ' . $e->getMessage());
+                $sig = ['name' => $name, 'signature_img' => null, 'timestamp' => $timestamp];
+            }
         }
 
-        $name = trim($admin->first_name . ' ' . $admin->last_name);
-        $resortFolder = optional($admin->resort)->resort_id ?: $admin->resort_id;
-        $ext = pathinfo($admin->signature_img, PATHINFO_EXTENSION) ?: 'png';
-        $snapshotPath = $resortFolder . '/public/approvals/' . $approvalContext . '/' . $recordId . '/signature.' . $ext;
+        // F8: every frozen signature also lands in the acknowledgement ledger (IP, user agent, channel). Never throws.
+        \App\Services\AcknowledgementService::fromSnapshot($resortAdminId, $approvalContext, $recordId, $sig);
 
-        try {
-            $contents = StorageHelper::get($admin->signature_img);
-            StorageHelper::put($snapshotPath, $contents);
-        } catch (\Throwable $e) {
-            \Log::warning('snapshotSignature: failed to copy signature for approver ' . $resortAdminId . ' (' . $approvalContext . '/' . $recordId . '): ' . $e->getMessage());
-            return ['name' => $name, 'signature_img' => null, 'timestamp' => $timestamp];
-        }
-
-        return ['name' => $name, 'signature_img' => $snapshotPath, 'timestamp' => $timestamp];
+        return $sig;
     }
 
     /**
@@ -15427,6 +15450,157 @@ class Common
         return $result;
     }
 
+
+    // ---- People AI wave A: payroll rates / formulas (F2) ----
+
+    /**
+     * One OT bucket's pay from the payroll.ot_pay_formula policy, or null when the resort has no formula (the caller
+     * then keeps its own hourly × multiplier × hours, so figures stay identical to before).
+     */
+    public static function otPayFormula($employee, float $perHour, float $hours, float $multiplier, array $extra = []): ?float
+    {
+        if ($hours <= 0) {
+            return null;
+        }
+        return \App\Services\Policy\FormulaEngine::policy('payroll.ot_pay_formula',
+            ['hourly_rate' => $perHour, 'hours' => $hours, 'multiplier' => $multiplier] + $extra, $employee);
+    }
+
+    /** Employee pension from payroll.pension_employee_formula, or null when none is set (caller keeps earned × rate ÷ 100). */
+    public static function pensionFormula($employee, float $earned, float $basic = 0.0): ?float
+    {
+        return \App\Services\Policy\FormulaEngine::policy('payroll.pension_employee_formula', [
+            'earned' => $earned, 'basic' => $basic,
+            'rate' => (float) \App\Services\Policy\PolicyResolver::get('payroll.pension_employee_rate', $employee),
+        ], $employee);
+    }
+
+    /**
+     * EWT brackets for a resort (rows with min_salary / max_salary / tax_rate, MVR per month): the resort's
+     * payroll.ewt_brackets policy when set, otherwise the shared ewt_tax_brackets table (today's behaviour).
+     */
+    public static function ewtBrackets(?int $resortId = null): \Illuminate\Support\Collection
+    {
+        $custom = $resortId ? \App\Services\Policy\PolicyResolver::get('payroll.ewt_brackets', null, null, $resortId) : null;
+        if (is_array($custom) && $custom) {
+            return collect($custom)->map(fn ($b) => (object) [
+                'min_salary' => (float) ($b['min'] ?? $b['min_salary'] ?? 0),
+                'max_salary' => isset($b['max']) || isset($b['max_salary']) ? (float) ($b['max'] ?? $b['max_salary']) : null,
+                'tax_rate' => (float) ($b['rate'] ?? $b['tax_rate'] ?? 0),
+            ])->sortBy('min_salary')->values();
+        }
+        return DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+    }
+
+    /**
+     * Accrued leave days from the resort's leave.accrual_formulas policy for this category, or null when the
+     * category has no formula (prorateLeaveByJoiningDate then applies its built-in rule). Tenant-scoped.
+     * ponytail: resort-level only (callers pass no employee); per-rank/department formulas need the employee passed in.
+     */
+    public static function leaveAccrualFormula($allocatedDays, $joiningDate, $leaveCategoryId): ?float
+    {
+        static $resortOf = [];
+        $resortOf[$leaveCategoryId] ??= (int) DB::table('leave_categories')->where('id', $leaveCategoryId)->value('resort_id');
+        if (!$resortOf[$leaveCategoryId]) {
+            return null;
+        }
+        $joining = Carbon::parse($joiningDate)->startOfDay();
+        $today = Carbon::today();
+        if ($joining->gt($today)) {
+            return null;
+        }
+        $yearFrom = $joining->gt($today->copy()->startOfYear()) ? $joining : $today->copy()->startOfYear();
+        $days = \App\Services\Policy\FormulaEngine::policy('leave.accrual_formulas', [
+            'allocated_days' => (float) $allocatedDays,
+            'months_worked' => (int) $joining->diffInMonths($today, true),
+            'months_this_year' => (int) $yearFrom->diffInMonths($today, true),
+            'days_worked' => (int) $joining->diffInDays($today, true),
+            'service_years' => (int) $joining->diffInYears($today, true),
+        ], null, null, $resortOf[$leaveCategoryId], (string) $leaveCategoryId);
+        return $days === null ? null : round(max($days, 0), 1);
+    }
+
+
+    /**
+     * Visa fees set on Visa > Fee configuration (policy visa.fee_overrides), in the VisaRenewalCost() shape:
+     * ['VISA FEE' => ['amount' => 750.0, 'unit' => 'MVR'], ...]. Only the five known fee names; empty = none set.
+     */
+    public static function visaFeeOverrides($resortId): array
+    {
+        try {
+            $raw = \App\Services\Policy\PolicyResolver::get('visa.fee_overrides', null, null, (int) $resortId);
+        } catch (\Throwable $e) {
+            return []; // policy not seeded yet
+        }
+        $known = ['VISA FEE', 'QUOTA SLOT DEPOSIT', 'WORK PERMIT FEE', 'WORK VISA MEDICAL TEST FEE', 'MEDICAL INSURANCE - INTERNATIONAL'];
+        $out = [];
+        foreach ((array) $raw as $name => $fee) {
+            if (in_array($name, $known, true) && is_array($fee) && is_numeric($fee['amount'] ?? null)) {
+                $out[$name] = ['amount' => (float) $fee['amount'], 'unit' => in_array($fee['unit'] ?? 'MVR', ['$', 'USD'], true) ? '$' : 'MVR'];
+            }
+        }
+        return $out;
+    }
+
+    /* ---------------- Wave B (Developer 4): roster ↔ leave warnings, manager-marked overtime ---------------- */
+
+    /**
+     * Leave (Pending or Approved) of these employees (employees.id) overlapping a roster period, as warnings for the
+     * person building the roster: approved days get no shift, pending days are rostered and need a look.
+     */
+    public static function rosterLeaveWarnings(int $resortId, array $empIds, string $from, string $to): array
+    {
+        if (!$empIds) {
+            return [];
+        }
+        return DB::table('employees_leaves as l')
+            ->join('employees as e', 'e.id', '=', 'l.emp_id')
+            ->join('resort_admins as a', 'a.id', '=', 'e.Admin_Parent_id')
+            ->leftJoin('leave_categories as c', 'c.id', '=', 'l.leave_category_id')
+            ->where('l.resort_id', $resortId)->whereIn('l.emp_id', $empIds)->whereIn('l.status', ['Pending', 'Approved'])
+            ->where('l.from_date', '<=', $to)->where('l.to_date', '>=', $from)
+            ->orderBy('l.from_date')
+            ->get(['l.status', 'l.from_date', 'l.to_date', 'c.leave_type', 'a.first_name', 'a.last_name'])
+            ->map(fn ($l) => trim($l->first_name . ' ' . $l->last_name) . ': ' . strtolower($l->status) . ' ' . ($l->leave_type ?: 'leave')
+                . ' ' . \Carbon\Carbon::parse($l->from_date)->format('d M') . '–' . \Carbon\Carbon::parse($l->to_date)->format('d M Y')
+                . ($l->status === 'Approved' ? ' (no shift on those days)' : ' (still rostered — check before approving)'))
+            ->all();
+    }
+
+    /**
+     * Overtime a manager marks on an attendance row goes through the approval step instead of being approved on the
+     * spot: it becomes one pending after-shift employee_overtimes entry (notes = MANAGER_OT_NOTE, replacing an earlier still-pending one)
+     * linked to the attendance row, which then carries no paid OT until someone approves it on the overtime screens /
+     * approval inbox (syncAttendanceOvertime keeps both tables in step). $hours = decimal hours; null/0 = none.
+     */
+    public const MANAGER_OT_NOTE = 'Marked by a manager on the attendance sheet';
+
+    public static function submitManagerOvertime($parentAttendance, $hours, $approverAdminId): void
+    {
+        \App\Models\EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)
+            ->where('notes', self::MANAGER_OT_NOTE)->where('status', 'pending')->delete();
+        // The manager marks the day's TOTAL overtime: record only the time beyond OT already logged for this punch
+        // (a late checkout, or an earlier manager entry that was already approved; rejected entries don't count, the
+        // pending manager entry was just deleted), so approving pays the marked total, never the sum.
+        // Nothing beyond it = no manager entry.
+        $existing = (int) \App\Models\EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('status', '!=', 'rejected')
+            ->get(['total_time'])->sum(function ($e) {
+                [$h, $m] = array_pad(explode(':', (string) $e->total_time), 2, 0);
+                return (int) $h * 60 + (int) $m;
+            });
+        $minutes = (int) round(((float) $hours) * 60) - $existing;
+        if ($minutes > 0) {
+            $shiftEnd = \App\Models\ShiftSettings::where('id', $parentAttendance->Shift_id)->value('EndTime') ?: ($parentAttendance->CheckingOutTime ?: '00:00');
+            $start = \Carbon\Carbon::createFromFormat('H:i', substr($shiftEnd, 0, 5))->addMinutes($existing);
+            self::createOvertimeEntries($parentAttendance->resort_id, $parentAttendance->Emp_id, $parentAttendance->Shift_id, $parentAttendance->roster_id,
+                $parentAttendance->id, \Carbon\Carbon::parse($parentAttendance->date)->toDateString(), [[
+                    'start_time' => $start->format('H:i'), 'end_time' => $start->copy()->addMinutes($minutes)->format('H:i'),
+                    'total_time' => sprintf('%02d:%02d', intdiv($minutes, 60), $minutes % 60), 'overtime_type' => 'after_shift',
+                    'notes' => self::MANAGER_OT_NOTE,
+                ]]);
+        }
+        self::syncAttendanceOvertime($parentAttendance->id, $approverAdminId);
+    }
 }
 
 ?>

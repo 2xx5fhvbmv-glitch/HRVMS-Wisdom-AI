@@ -13,6 +13,15 @@ class FilemangementSystem extends Model
     use HasFactory;
 
     protected $table = 'filemangement_systems';
+
+    /** Subfolders every employee's categorized root folder gets on create (Employee::created), same names as Common::CreateFirstTimeEmployeeFolders. */
+    public const STANDARD_EMPLOYEE_SUBFOLDERS = [
+        'Contract_Signed', 'Benefit_Grid_Received', 'Job_Description_Received', 'Work_Permit', 'Flight_Ticket_Received',
+        'Profile', 'Signature', 'LeaveAttachments', 'MaintanceRequest', 'IncidentAttatchements', 'GrivanceAttachments',
+        'DisciplinaryAttachments', 'HousekeepingImages', 'employeeSelfie', 'ResignationAttachments', 'RequestAttachments',
+        'clinicMedicalCertificateAttachments', 'clinicTreatmentAttachment', 'clinicAttachments', 'EmployeesDocument',
+        'EmployeesChatAttachments',
+    ];
     
     protected $fillable = [
         'resort_id',

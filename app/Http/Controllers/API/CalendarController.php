@@ -1501,6 +1501,23 @@ class CalendarController extends Controller
 
     }
 
+    /** Wave B: the signed-in employee's RSVP (accepted | declined | maybe) to an org event they were invited to. */
+    public function rsvp(Request $request, $id)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $validator = Validator::make($request->all(), ['status' => 'required|in:' . implode(',', \App\Services\Calendar\EventRsvp::STATUSES)]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        }
+        $employeeId = (int) ($this->user->GetEmployee->id ?? 0);
+        if (!\App\Services\Calendar\EventRsvp::respond((int) $this->resort_id, (int) $id, $employeeId, $request->input('status'))) {
+            return response()->json(['success' => false, 'message' => 'You are not invited to this event.'], 404);
+        }
+        return response()->json(['success' => true, 'message' => 'Response saved.']);
+    }
+
     /**
      * GET calendar/event/{id}
      * Full event details (description, category, participants) — the

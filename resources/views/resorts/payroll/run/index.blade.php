@@ -430,6 +430,10 @@
                                     </div>
                                 </div>
                             </div>
+                            {{-- Wave A: net pay far from the employee's own recent baseline (filled by loadPayrollAnomalies) --}}
+                            <div class="alert alert-warning d-none mb-3" id="payrollAnomalies"></div>
+                            {{-- Wave C: plain-English run commentary (computed; AI rewording once the queued job stored it) --}}
+                            <div class="alert alert-info d-none mb-3" id="payrollCommentary"></div>
                             <ul class="nav nav-tabs mb-3" id="reviewTabs" role="tablist">
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link active" data-review-tab="attendance" type="button">Time & Attendance</button>
@@ -581,6 +585,14 @@
                             {{-- After locked / Rejection message --}}
                             <div class="alert alert-success d-none text-center mb-3" id="payrollLockedMessage">
                                 <i class="fa-solid fa-circle-check me-1"></i> This payroll has been approved and locked. Thank you.
+                            </div>
+
+                            {{-- Wave A: bank / statutory files, once approved or locked --}}
+                            <div class="d-none text-center mb-3" id="statutoryExports">
+                                <span class="me-2">Download:</span>
+                                <a href="#" class="btn payroll-btn-neutral btn-sm" data-statutory-export="bml">BML bank upload</a>
+                                <a href="#" class="btn payroll-btn-neutral btn-sm" data-statutory-export="mira_ewt">MIRA EWT</a>
+                                <a href="#" class="btn payroll-btn-neutral btn-sm" data-statutory-export="mrps">MRPS pension</a>
                             </div>
 
                             <div class="d-flex justify-content-end gap-2 flex-wrap">
@@ -2372,6 +2384,7 @@
 
                 // Show/hide buttons based on status and user role
                 $('#sendForApproval, #approvePayroll, #rejectPayroll, #showLockModal, #payrollLockedMessage, #saveAsDraft').addClass('d-none');
+                $('#statutoryExports').toggleClass('d-none', !(status === 'approved' || status === 'locked'));
                 $('.previous').show(); // Default: show back button
 
                 if (status === 'draft') {
@@ -2422,6 +2435,43 @@
             }
         });
     }
+
+    // Wave A: statutory export links carry the current run id.
+    $(document).on('click', '[data-statutory-export]', function (e) {
+        e.preventDefault();
+        var payrollId = localStorage.getItem("payroll_id");
+        if (!payrollId) return;
+        window.location = '{{ route("payroll.statutory.export", ["payroll_id" => "__ID__", "format" => "bml"]) }}'
+            .replace('__ID__', encodeURIComponent(payrollId)).replace(/bml$/, $(this).data('statutory-export'));
+    });
+
+    // Wave A: net-pay anomalies vs each employee's previous approved runs (deterministic, server-side).
+    function loadPayrollAnomalies() {
+        var payrollId = localStorage.getItem("payroll_id");
+        var $box = $('#payrollAnomalies');
+        if (!payrollId) return;
+        $.get('{{ route("payroll.anomalies", ["payroll_id" => "__ID__"]) }}'.replace('__ID__', encodeURIComponent(payrollId)), function (res) {
+            var $c = $('#payrollCommentary');
+            if (res.commentary && res.commentary.text) {
+                $c.empty().append($('<strong></strong>').text(res.commentary.ai ? 'WAI summary: ' : 'Summary: ')).append(document.createTextNode(res.commentary.text)).removeClass('d-none');
+            } else { $c.addClass('d-none').empty(); }
+            if (!res.success || !res.rows || !res.rows.length) { $box.addClass('d-none').empty(); return; }
+            var $list = $('<ul class="mb-0 mt-1"></ul>');
+            res.rows.forEach(function (r) {
+                $('<li></li>').text(r.emp_id + ' ' + r.name + ': net ' + fmtNum(r.net) + ' vs average ' + fmtNum(r.baseline)
+                    + ' over the last ' + r.runs + ' run(s) (' + (r.deviation_pct > 0 ? '+' : '') + r.deviation_pct + '%)').appendTo($list);
+            });
+            $box.empty().append($('<strong></strong>').text('Net pay differs by more than ' + res.threshold + '% from the usual for:')).append($list).removeClass('d-none');
+        });
+    }
+    var anomalyObserver = new MutationObserver(function () {
+        if ($('fieldset[data-step="6"]').css('visibility') === 'visible') {
+            loadPayrollAnomalies();
+        }
+    });
+    $('fieldset[data-step="6"]').each(function () {
+        anomalyObserver.observe(this, { attributes: true, attributeFilter: ['style'] });
+    });
 
     // Load approval status when step 7 is visible
     var observer = new MutationObserver(function() {

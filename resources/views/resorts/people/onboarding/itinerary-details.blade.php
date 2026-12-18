@@ -22,6 +22,9 @@
             </div>
 
             <div class="reviewOnboardIti-block mt-md-4 mt-2">
+                @if($pack)
+                    @include('resorts.people.onboarding._track_panel', ['pack' => $pack, 'employeeId' => $itinerary->employee_id])
+                @endif
                 <div class="bg-themeGrayLight mb-md-4 mb-3">
                     <div class="card-title">
                         <h3>Selected Employees</h3>

@@ -67,6 +67,18 @@
                 <div class="cc-kpi"><span class="cc-kl">Modules involved</span><div class="cc-kn tnum">{{ $complianceSummary['modules'] }}</div></div>
             </div>
 
+            {{-- Wave C 2b: deterministic risk (score = severity × age × repeats × legal exposure); bullets are AI-phrased once a queued answer is stored. --}}
+            @if(!empty($riskCard) && $riskCard['top']->isNotEmpty())
+            <div class="card mb-3" id="cc-risk-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between flex-wrap gap-2"><b>Top risks this week</b>@if($riskCard['summary']['ai'])<span class="badge bg-light text-dark">AI summary</span>@endif</div>
+                    <p class="mb-1">{{ $riskCard['summary']['text'] }}</p>
+                    @if($riskCard['summary']['bullets'])<ul class="mb-2">@foreach(array_slice($riskCard['summary']['bullets'], 0, 3) as $b)<li>{{ $b }}</li>@endforeach</ul>@endif
+                    <small class="text-muted">By department: @foreach($riskCard['departments'] as $d => $v){{ $d }} {{ $v }}@if(!$loop->last) · @endif @endforeach</small>
+                </div>
+            </div>
+            @endif
+
             <div>
                 <div class="card cc-table-card">
                     <div class="card-header cc-controls">
@@ -102,6 +114,7 @@
                                 <th>Issue</th>
                                 <th class="c-mod">Module</th>
                                 <th class="c-age">Reported</th>
+                                <th class="c-risk" title="Severity × age × repeats × legal exposure">Risk</th>
                                 <th>Status</th>
                                 <th class="d-none"></th>
                             </tr>
@@ -124,6 +137,8 @@
         <div class="cc-pf">
             @if($ccCanDismiss)
             <select id="cc-dis" aria-label="Dismiss"><option value="">Dismiss…</option><option>Not a real breach</option><option>Approved exception</option><option>Already fixed outside the system</option></select>
+            <select id="cc-snz" aria-label="Snooze"><option value="">Snooze…</option><option value="7">7 days</option><option value="14">14 days</option><option value="30">30 days</option></select>
+            <button type="button" class="cc-btn cc-btn--outline" id="cc-res">Resolve</button>
             @endif
             <span class="cc-sp"></span>
             <span class="cc-nav"><button type="button" data-nv="-1" aria-label="Previous issue"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg></button><button type="button" data-nv="1" aria-label="Next issue"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button></span>
@@ -393,6 +408,10 @@
     var CC_PROFILE = @json(route('people.employees.details', '__id__'));
     var CC_DISMISS = @json(route('people.compliances.dismiss', '__id__'));
     var CC_RESTORE = @json(route('people.compliances.restore', '__id__'));
+    var CC_SNOOZE = @json(route('people.compliances.snooze', '__id__'));
+    var CC_RESOLVE = @json(route('people.compliances.resolve', '__id__'));
+    var CC_EVENTS = @json(route('people.compliance.events', '__id__'));
+    var CC_DEEP = parseInt(new URLSearchParams(location.search).get('issue') || '', 10) || null;
     var CC_COUNTS = @json(route('people.compliance.counts'));
     var CC_RM = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
     var CC_SEV = { critical: ['Critical', 'var(--cc-crit)'], high: ['High', 'var(--cc-high)'], medium: ['Medium', 'var(--cc-med)'], low: ['Low', 'var(--cc-low)'] };
@@ -516,7 +535,7 @@
             id: r.id, name: name, role: unesc(String(p.position_title || '')).trim(), code: code, emp: e.id || '', gender: a.gender || '',
             photo: ph ? unesc(ph) : '', rule: plain(firstMatch(r.compliance_breached_name, /<div class="cc-rule-name">([\s\S]*?)<\/div>/)),
             sk: CC_SEV[sk] ? sk : '', desc: plain(firstMatch(r.description, /<div class="cc-desc-text">([\s\S]*?)<\/div>/)),
-            raw: unesc(r.rule_text).trim(), pay: r.pay || null,
+            raw: unesc(r.rule_text).trim(), pay: r.pay || null, risk: +r.risk || 0,
             fix: unesc(r.remediation_ai).trim(), mod: mod, date:dm ? dm[1] + '-' + dm[2] + '-' + dm[3] : '', time: tm, days: days,
             DT_RowAttr: r.DT_RowAttr, DT_RowClass: r.DT_RowClass // set by the server: AI-fresh flag + row id
         };
@@ -554,7 +573,7 @@
     function ComplianceIndex() {
         viewForm = $('#table-exitclearance-form').DataTable({
             searching: true, dom: 'rt<"d-flex align-items-center justify-content-between flex-wrap p-3"ip>',
-            bLengthChange: false, bInfo: true, bAutoWidth: false, iDisplayLength: 10, processing: true, order: [], columnDefs: [{ orderable: false, targets: '_all' }], // no header sorting; By rule orders through the API
+            bLengthChange: false, bInfo: true, bAutoWidth: false, iDisplayLength: 10, processing: true, order: [], columnDefs: [{ orderable: false, targets: [0, 1, 2, 3, 5, 6] }], // only Risk sorts from its header; By rule orders through the API
             ajax: {
                 url: '{{ route("people.compliance.list") }}', type: 'GET',
                 data: { start: 0, length: -1 }, // every open breach once; paging, search and filters then run in the browser
@@ -565,6 +584,7 @@
                 { data: 'rule', render: function (v, t, d) { return t !== 'display' ? v : '<div class="cc-iss"><b title="' + escHtml(d.rule) + '">' + escHtml(d.rule) + '</b>' + (d.desc ? '<p title="' + escHtml(d.desc) + '">' + escHtml(d.desc) + '</p>' : '') + '</div>'; } },
                 { data: 'mod', className: 'c-mod', render: function (v, t) { return t !== 'display' ? v : '<span class="cc-mod" title="' + escHtml(v) + '">' + escHtml(v) + '</span>'; } },
                 { data: 'date', className: 'c-age', render: function (v, t, d) { return t !== 'display' ? v : (v ? '<div class="cc-age"><span class="tnum">' + escHtml(v) + '</span>' + (d.time ? '<small class="tnum">' + escHtml(d.time) + '</small>' : '') + '</div>' : '<span class="cc-age">N/A</span>'); } },
+                { data: 'risk', className: 'c-risk', orderable: true, render: function (v, t) { return t !== 'display' ? (+v || 0) : '<span class="tnum">' + (+v || 0).toFixed(1) + '</span>'; } },
                 { data: null, defaultContent: '<span class="cc-stt">Breached</span>' },
                 { data: 'rule', visible: false }
             ],
@@ -587,6 +607,8 @@
     function ccDraw() {
         var api = this.api(), page = api.rows({ page: 'current' }), nodes = page.nodes().toArray(), data = page.data().toArray();
         $(api.table().body()).find('tr.gh').remove();
+        // Deep link (?issue=<id>, used by notifications): open that issue once, after the first draw.
+        if (CC_DEEP && ccRow(CC_DEEP)) { var dl = CC_DEEP; CC_DEEP = null; setTimeout(function () { ccOpen(dl); }, 0); }
         if (CC.grp === 'rule') {
             var all = api.rows({ search: 'applied' }).data().toArray(), n = {}, last = null;
             all.forEach(function (d) { n[d.rule] = (n[d.rule] || 0) + 1; });
@@ -594,7 +616,7 @@
                 if (d.rule === last) { return; }
                 last = d.rule;
                 var col = (CC_SEV[d.sk] || CC_NR)[1];
-                $(nodes[i]).before('<tr class="gh"><td colspan="5"><div class="cc-gh"><i style="background:' + col + '"></i><b>' + escHtml(d.rule) + '</b><span>' + n[d.rule] + ' employee' + (n[d.rule] > 1 ? 's' : '') + ' · ' + escHtml(d.mod) + '</span></div></td></tr>');
+                $(nodes[i]).before('<tr class="gh"><td colspan="6"><div class="cc-gh"><i style="background:' + col + '"></i><b>' + escHtml(d.rule) + '</b><span>' + n[d.rule] + ' employee' + (n[d.rule] > 1 ? 's' : '') + ' · ' + escHtml(d.mod) + '</span></div></td></tr>');
             });
         }
         if (CC.cur != null) { nodes.forEach(function (tr) { tr.classList.toggle('on', +tr.dataset.id === CC.cur); }); }
@@ -645,7 +667,7 @@
         if (g === CC.grp) { return; }
         CC.grp = g;
         $('#cc-grp button').removeClass('on'); $(this).addClass('on');
-        viewForm.order(g === 'rule' ? [5, 'asc'] : []).draw(); // 'list' keeps the server's order
+        viewForm.order(g === 'rule' ? [6, 'asc'] : []).draw(); // 'list' keeps the server's order
     });
 
     // ─── Category: ticked modules / rules, with counts ──────────────────
@@ -768,12 +790,50 @@
                 + '<li class="now">Still breached' + (d.days != null && d.days >= 0 ? ' — ' + d.days + (d.days === 1 ? ' day' : ' days') : '') + '<small>Today</small></li></ol></div>';
         }
         h += '<div class="cc-tl" id="cc-rem"><h4>Reminders sent</h4><p class="none">Loading…</p></div>';
+        h += '<div class="cc-tl" id="cc-ev"><h4>Actions</h4><p class="none">Loading…</p></div>';
         pb.innerHTML = h;
         ccReminders(d.id);
+        ccEvents(d.id);
         if (sw) { pb.classList.remove('sw'); void pb.offsetWidth; pb.classList.add('sw'); }
         pb.scrollTop = 0;
         var dis = $1('#cc-dis'); if (dis) { dis.value = ''; }
+        var snz = $1('#cc-snz'); if (snz) { snz.value = ''; }
     }
+    // Audit trail of manual actions (snooze / resolve / dismiss / restore): who, when, why.
+    function ccEvents(id) {
+        fetch(CC_EVENTS.replace('__id__', encodeURIComponent(id)), { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .catch(function () { return null; })
+            .then(function (j) {
+                var box = $1('#cc-ev');
+                if (!box || CC.cur !== id) { return; }
+                var rows = (j && j.data) || [];
+                box.innerHTML = '<h4>Actions</h4>' + (rows.length
+                    ? '<ol>' + rows.map(function (x) { return '<li>' + escHtml(x.action.charAt(0).toUpperCase() + x.action.slice(1)) + (x.until ? ' until ' + escHtml(x.until) : '') + ' · by ' + escHtml(x.by) + (x.reason ? ' — ' + escHtml(x.reason) : '') + '<small>' + escHtml(x.at) + '</small></li>'; }).join('') + '</ol>'
+                    : '<p class="none">No manual actions yet.</p>');
+            });
+    }
+    // Snooze / resolve the open issue (reason required, audited), then refresh like a dismiss.
+    function ccAct(url, data, title) {
+        var id = CC.cur, d = ccRow(id);
+        if (!d) { return; }
+        $.ajax({
+            url: url.replace('__id__', btoa(String(id))), type: 'POST', data: $.extend({ _token: '{{ csrf_token() }}' }, data),
+            success: function (r) { viewForm.ajax.reload(function () { ccClose(); }, false); ccKpis(); wisdomToast('ok', title, d.name + ': ' + r.message); },
+            error: function (x) { wisdomAlert({ type: 'error', title: 'Error!', text: (x.responseJSON && x.responseJSON.message) || 'Something went wrong. Please try again.' }); }
+        });
+    }
+    $('#cc-snz').on('change', function () {
+        var days = this.value, sel = this;
+        if (!days) { return; }
+        var reason = window.prompt('Why snooze this issue for ' + days + ' days?');
+        sel.value = '';
+        if (reason && reason.trim()) { ccAct(CC_SNOOZE, { days: days, reason: reason.trim() }, 'Snoozed'); }
+    });
+    $('#cc-res').on('click', function () {
+        var reason = window.prompt('How was this issue fixed?');
+        if (reason && reason.trim()) { ccAct(CC_RESOLVE, { reason: reason.trim() }, 'Resolved'); }
+    });
     // Past reminders (HR notifications the compliance check sent about this issue), read-only.
     function ccReminders(id) {
         fetch(CC_REMIND.replace('__id__', encodeURIComponent(id)), { headers: { 'X-Requested-With': 'XMLHttpRequest', Accept: 'application/json' }, credentials: 'same-origin' })
@@ -804,7 +864,7 @@
         }
     });
 
-    // ─── Dismiss: same confirm and same route as before. The route takes no reason, so the choice is not stored. ───
+    // ─── Dismiss: same confirm and same route as before; the chosen reason is stored and audited. ───
     $('#cc-dis').on('change', function () {
         var sel = this, id = CC.cur, d = ccRow(id);
         if (!sel.value || !d) { return; }
@@ -814,7 +874,7 @@
             if (!result.isConfirmed) { sel.value = ''; return; }
             $.ajax({
                 url: CC_DISMISS.replace('__id__', btoa(String(id))), type: 'POST',
-                data: { _token: '{{ csrf_token() }}' },
+                data: { _token: '{{ csrf_token() }}', reason: sel.value },
                 success: function () {
                     var o = ccOrder(), k = o.indexOf(id), nx = o[k + 1] !== undefined ? o[k + 1] : o[k - 1];
                     $('#table-exitclearance-form tbody tr[data-id="' + id + '"]').addClass('leave');

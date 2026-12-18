@@ -3517,10 +3517,8 @@ class TimeAndAttendanceController extends Controller
                         'CheckInCheckOut_Type'              =>  'Manual',
                     ]);
                     if (isset($otHoursByEmp[$empId])) {
-                        $parentAttendance->OverTime         =   Common::decimalHoursToTimeString($otHoursByEmp[$empId]);
-                        $parentAttendance->OTStatus          =   'Approved';
-                        $parentAttendance->OTApproved_By     =   $actorEmpId;
-                        $parentAttendance->save();
+                        // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                        Common::submitManagerOvertime($parentAttendance, $otHoursByEmp[$empId], $user->id);
                     }
                     ChildAttendace::create([
                         'Parent_attd_id'                    =>  $parentAttendance->id,
@@ -3568,12 +3566,13 @@ class TimeAndAttendanceController extends Controller
                     $parentAttendance->OverTime              =   null;
                     $parentAttendance->OTStatus              =   null;
                     $parentAttendance->OTApproved_By         =   null;
-                } elseif (isset($otHoursByEmp[$empId])) {
-                    $parentAttendance->OverTime              =   Common::decimalHoursToTimeString($otHoursByEmp[$empId]);
-                    $parentAttendance->OTStatus              =   'Approved';
-                    $parentAttendance->OTApproved_By         =   $actorEmpId;
+                    EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('notes', Common::MANAGER_OT_NOTE)->where('status', 'pending')->delete();
                 }
                 $parentAttendance->save();
+                if ($status === 'Present' && isset($otHoursByEmp[$empId])) {
+                    // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                    Common::submitManagerOvertime($parentAttendance, $otHoursByEmp[$empId], $user->id);
+                }
 
                 ChildAttendace::updateOrCreate(
                     ['Parent_attd_id'                       =>  $parentAttendance->id],

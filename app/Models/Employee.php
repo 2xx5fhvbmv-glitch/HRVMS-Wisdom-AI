@@ -146,6 +146,18 @@ class Employee extends Model
             }
         });
 
+        // Advanced Rules: "employee created" rules (tasks / notifications) for user actions only; never blocks the insert.
+        self::created(function ($model) {
+            if (\App\Services\Policy\RuleEngine::userAction()) {   // not for imports / queue / console
+                \App\Services\Policy\RuleEngine::fire('employee_created', $model, [], 'employee:' . $model->id);
+            }
+        });
+
+        // Several emergency contacts: the flat emg_cont_* columns stay the primary contact (row 0) — keep it in step.
+        self::saved(function ($model) {
+            \App\Services\PeopleService::syncPrimaryContact($model);
+        });
+
         // Every active employee needs a categorized folder in the file-
         // management system. Historically it was created lazily on the
         // first leave-attachment upload — which meant employees who never
@@ -156,26 +168,40 @@ class Employee extends Model
             if (empty($model->Emp_id) || empty($model->resort_id)) {
                 return;
             }
-            $exists = DB::table('filemangement_systems')
+            $rootId = DB::table('filemangement_systems')
                 ->where('resort_id', $model->resort_id)
                 ->where('Folder_Name', $model->Emp_id)
                 ->where('Folder_Type', 'categorized')
                 ->where('UnderON', 0)
-                ->exists();
-            if ($exists) {
-                return;
+                ->value('id');
+            if (!$rootId) {
+                $rootId = DB::table('filemangement_systems')->insertGetId([
+                    'resort_id'        => $model->resort_id,
+                    'Folder_unique_id' => Str::random(10),
+                    'UnderON'          => 0,
+                    'Folder_Name'      => $model->Emp_id,
+                    'Folder_Type'      => 'categorized',
+                    'created_by'       => null,
+                    'modified_by'      => null,
+                    'created_at'       => now(),
+                    'updated_at'       => now(),
+                ]);
             }
-            DB::table('filemangement_systems')->insert([
-                'resort_id'        => $model->resort_id,
-                'Folder_unique_id' => Str::random(10),
-                'UnderON'          => 0,
-                'Folder_Name'      => $model->Emp_id,
-                'Folder_Type'      => 'categorized',
-                'created_by'       => null,
-                'modified_by'      => null,
-                'created_at'       => now(),
-                'updated_at'       => now(),
-            ]);
+            // Wave B: the full standard subfolder tree, as system folders (the same rows
+            // Common::AWSEmployeeFileUpload would otherwise create on first upload). Missing ones only.
+            $have = DB::table('filemangement_systems')->where('resort_id', $model->resort_id)->where('UnderON', $rootId)
+                ->pluck('Folder_Name')->all();
+            $rows = [];
+            foreach (array_diff(FilemangementSystem::STANDARD_EMPLOYEE_SUBFOLDERS, $have) as $name) {
+                $rows[] = [
+                    'resort_id' => $model->resort_id, 'Folder_unique_id' => substr(md5(uniqid($name, true)), 0, 10),
+                    'UnderON' => $rootId, 'Folder_Name' => $name, 'Folder_Type' => 'categorized', 'is_system_generated' => 1,
+                    'created_at' => now(), 'updated_at' => now(),
+                ];
+            }
+            if ($rows) {
+                DB::table('filemangement_systems')->insert($rows);
+            }
         });
 
         // Audit N2: someone who can no longer log in stops getting chat pushes and leaves every chat group. Done when

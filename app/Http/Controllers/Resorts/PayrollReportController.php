@@ -822,7 +822,7 @@ class PayrollReportController extends Controller
     public function ewtReport(array $filters): array
     {
         $pid = $this->resolvePayrollId($filters);
-        $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+        $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
         $rows = $this->basePayslip($pid, $filters)
             ->join('payroll_deductions as pd', function ($j) {
@@ -1348,10 +1348,15 @@ class PayrollReportController extends Controller
         return ['columns' => ['Month', 'Normal OT Hours', 'Friday OT Hours', 'Holiday OT Hours', 'Total OT Cost'], 'rows' => $rows];
     }
 
-    /** #21 Pension Contribution Report (employer share mirrors the 7% employee share). */
+    /** #21 Pension Contribution Report. Employer share = employee share scaled by payroll.pension_employer_rate ÷ payroll.pension_employee_rate (both 7 by default, so equal). */
     public function pensionContribution(array $filters): array
     {
         $pid = $this->resolvePayrollId($filters);
+        $empRate = (float) PolicyResolver::get('payroll.pension_employee_rate', null, null, $this->resort->resort_id);
+        $erRate = (float) PolicyResolver::get('payroll.pension_employer_rate', null, null, $this->resort->resort_id);
+        $employer = fn ($pension) => $empRate > 0 ? round($pension * $erRate / $empRate, 2) : 0.0;
+        $eeLabel = 'Employee Contribution (' . rtrim(rtrim(number_format($empRate, 2), '0'), '.') . '%)';
+        $erLabel = 'Employer Contribution (' . rtrim(rtrim(number_format($erRate, 2), '0'), '.') . '%)';
         $rows = $this->basePayslip($pid, $filters)
             ->join('payroll_deductions as pd', function ($j) {
                 $j->on('pd.payroll_id', '=', 'pr.payroll_id')->on('pd.employee_id', '=', 'pr.employee_id');
@@ -1364,20 +1369,23 @@ class PayrollReportController extends Controller
                 'Employee Name'             => $r->employee_name,
                 'Employee Position'         => $r->position_title ?? 'N/A',
                 'Pensionable Salary'        => $this->n($r->earnings_basic),
-                'Employee Contribution (7%)'=> $this->n($r->pension),
-                'Employer Contribution (7%)'=> $this->n($r->pension),
-                'Total Contribution'        => $this->n($r->pension * 2),
+                $eeLabel                    => $this->n($r->pension),
+                $erLabel                    => $this->n($employer((float) $r->pension)),
+                'Total Contribution'        => $this->n($r->pension + $employer((float) $r->pension)),
             ])->all();
 
-        return ['columns' => ['Employee ID', 'Employee Name', 'Employee Position', 'Pensionable Salary', 'Employee Contribution (7%)', 'Employer Contribution (7%)', 'Total Contribution'], 'rows' => $rows];
+        return ['columns' => ['Employee ID', 'Employee Name', 'Employee Position', 'Pensionable Salary', $eeLabel, $erLabel, 'Total Contribution'], 'rows' => $rows];
     }
 
-    /** #22 Annual Pension Summary (per employee, employer mirrors employee). */
+    /** #22 Annual Pension Summary (per employee; employer share scaled by the employer ÷ employee pension rate policies). */
     public function annualPension(array $filters): array
     {
         $year   = $filters['year'] ?: Carbon::now()->year;
         // P-01: full access — see the note in index() above.
         $scoped = null;
+        $empRate = (float) PolicyResolver::get('payroll.pension_employee_rate', null, null, $this->resort->resort_id);
+        $erRate = (float) PolicyResolver::get('payroll.pension_employer_rate', null, null, $this->resort->resort_id);
+        $employer = fn ($pension) => $empRate > 0 ? round($pension * $erRate / $empRate, 2) : 0.0;
         $rows = DB::table('payroll_deductions as pd')
             ->join('payroll as pay', 'pay.id', '=', 'pd.payroll_id')
             ->join('employees as e', 'e.id', '=', 'pd.employee_id')
@@ -1397,8 +1405,8 @@ class PayrollReportController extends Controller
                 'Employee Name'              => $r->employee_name,
                 'Employee Position'          => $r->position_title ?? 'N/A',
                 'Total Employee Contribution'=> $this->n($r->emp),
-                'Total Employer Contribution'=> $this->n($r->emp),
-                'Total Annual Contribution'  => $this->n($r->emp * 2),
+                'Total Employer Contribution'=> $this->n($employer((float) $r->emp)),
+                'Total Annual Contribution'  => $this->n($r->emp + $employer((float) $r->emp)),
             ])->all();
 
         return ['columns' => ['Month', 'Employee ID', 'Employee Name', 'Employee Position', 'Total Employee Contribution', 'Total Employer Contribution', 'Total Annual Contribution'], 'rows' => $rows];

@@ -102,6 +102,8 @@ class ResignationController extends Controller
                     'resignation_meeting_schedule'      =>  $ResignationMeetingSchedule ?? null,
                     'resignation_reasons'               =>  $employeeResignationReasons ?? null,
                     'notice_periods'                    =>  $employeeNoticePeriod ?? null,
+                    // Server-computed last working day if the employee resigned today (null = no rule, employee picks).
+                    'computed_last_working_day'         =>  \App\Services\PeopleService::noticeLastWorkingDay($this->user->GetEmployee, now())?->toDateString(),
                     'employment_certificate'            =>  $employmentCertificate,
                 ],
             ], 200);
@@ -231,11 +233,16 @@ class ResignationController extends Controller
                 ], 422);
             }
 
+            // Notice-period rules (people.notice_period_rules) set the last working day on the server; with no
+            // matching rule, or when the employee asks for immediate release (HR decides), their own date is kept.
+            $computedLwd                                =   $request->input('immediate_release') === 'Yes' ? null
+                                                            : \App\Services\PeopleService::noticeLastWorkingDay($this->user->GetEmployee, now());
+
             $resignation                                =   EmployeeResignation::create([
                 'resort_id'                             =>  $this->resort_id,
                 'employee_id'                           =>  $this->user->GetEmployee->id,
                 'reason'                                =>  $request->input('reason_type'),
-                'last_working_day'                      =>  $request->input('last_working_day')?? null,
+                'last_working_day'                      =>  $computedLwd?->toDateString() ?? $request->input('last_working_day') ?? null,
                 'resignation_date'                      =>  now(),
                 'immediate_release'                     =>  $request->input('immediate_release')?? 'No',
                 'resignation_letter'                    =>  $filePath ? json_encode($filePath) : null,

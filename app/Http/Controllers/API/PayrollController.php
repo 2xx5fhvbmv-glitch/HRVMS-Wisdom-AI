@@ -219,6 +219,10 @@ class PayrollController extends Controller
                 $totalAmount                            =   ($payroll->earnings_basic ?? 0)+ ($payroll->service_charge_amount ?? 0) + ($payroll->earnings_allowance ?? 0 ) - ($payroll->total_deductions ?? 0);
 
                 $payrollNetSalary                           =   ($payroll->earnings_allowance ?? 0) + ($payroll->earnings_basic ?? 0) - ($payroll->total_deductions ?? 0);
+                // Employer share = employee share × employer ÷ employee rate policy (7 and 7 by default, so equal as before).
+                $pensionRate                            =   (float) \App\Services\Policy\PolicyResolver::get('payroll.pension_employee_rate', $this->user->GetEmployee);
+                $employerRate                           =   (float) \App\Services\Policy\PolicyResolver::get('payroll.pension_employer_rate', $this->user->GetEmployee);
+                $employerPension                        =   $pensionRate > 0 ? round(($payroll->pension ?? 0) * $employerRate / $pensionRate, 2) : 0.0;
                 $data = [
                     'payrollCost'                       => $payrollCost,
                     'otCost'                            => $otCost,
@@ -243,17 +247,17 @@ class PayrollController extends Controller
                     'salary'                            => round($payroll->earnings_basic ?? 0,2),
                     'earnings'                          => round($earningsTotal, 2),  // Ensuring two decimal places
                     'deductions'                        => round($payroll->total_deductions ?? 0, 2),
-                    'pension_total'                     => round(($payroll->pension ?? 0) * 2, 2),
+                    'pension_total'                     => round(($payroll->pension ?? 0) + $employerPension, 2),
                     'pension'                           => [
                     'employee_pension'                  => round($payroll->pension ?? 0,2),
-                    'employer_pension'                  => round($payroll->pension ?? 0,2),
+                    'employer_pension'                  => round($employerPension,2),
                     // No per-employee/per-resort pension rate is stored
                     // anywhere in the schema (checked — same dead
                     // '$employee->contribution' reference, always falling
                     // back to this same hardcoded value, exists in the web
                     // Pension module too) — a real configurable rate needs a
                     // new settings field, not a query fix.
-                    'pension_percentage'                => '7%',
+                    'pension_percentage'                => rtrim(rtrim(number_format($pensionRate, 2), '0'), '.') . '%',
                     ],
                     'city_ledger'                       => round($payroll->city_ledger ?? 0, 2),
                     // Tuck Shop expenses. pd.staff_shop was already selected

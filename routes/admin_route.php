@@ -119,12 +119,22 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         /** AI Usage — calls / cache hits / tokens / cost per resort per month (read-only) **/
         Route::get('/ai-usage', 'AiUsageController@index')->name('admin.ai_usage.index');
 
+        /** Billing (module 6) — subscriptions, monthly invoices, manual "mark paid"; no payment collection **/
+        Route::get('/billing', 'BillingController@index')->name('admin.billing.index');
+        Route::post('/billing/subscriptions/update/{resortId}', 'BillingController@updateSubscription')->whereNumber('resortId')->name('admin.billing.subscription.update');
+        Route::post('/billing/invoices/store', 'BillingController@store')->name('admin.billing.store');
+        Route::get('/billing/invoices/{id}', 'BillingController@show')->whereNumber('id')->name('admin.billing.show');
+        Route::get('/billing/invoices/{id}/pdf', 'BillingController@pdf')->whereNumber('id')->name('admin.billing.pdf');
+        Route::post('/billing/invoices/update-paid/{id}', 'BillingController@updatePaid')->middleware('admin.reauth')->whereNumber('id')->name('admin.billing.update_paid');
+
         /** Demo ENV (DEMO_MODE only — 404 otherwise) **/
         Route::get('/demo-env', 'DemoEnvController@index')->name('admin.demo_env.index');
         Route::post('/demo-env/reset', 'DemoEnvController@reset')->middleware('admin.reauth')->name('admin.demo_env.reset');
         Route::get('/resort/edit-permissions/{id}', 'ResortsController@editPermissions')->name('admin.resorts.edit_permissions');
         Route::post('/resort/update-permissions/{id}', 'ResortsController@updatePermissions')->middleware('admin.reauth')->name('admin.resorts.update_permissions');
         Route::post('/resort/update-approval-flow/{id}', 'ResortsController@updateApprovalFlow')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.update_approval_flow');
+        Route::post('/resort/starter-pack/preview/{id}', 'StarterPackController@preview')->whereNumber('id')->name('admin.resorts.starter_pack.preview');
+        Route::post('/resort/starter-pack/apply/{id}', 'StarterPackController@apply')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.starter_pack.apply');
 
         // AJAX Route
         Route::get('/get-positions-by-department', 'ResortsController@getPositionsByDepartment');

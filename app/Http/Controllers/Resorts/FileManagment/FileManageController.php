@@ -1271,49 +1271,10 @@ class FileManageController extends Controller
 
         protected function userHasReceivedShareForFile(int $fileId): bool
         {
-            $emp = $this->resort->GetEmployee ?? null;
-            if (!$emp) return false;
-
-            // All share records pointing at this file
-            $shareIds = \DB::table('file_shares')
-                ->where('shareable_type', 'file')
-                ->where('shareable_id', $fileId)
-                ->where('share_mode', 'internal')
-                ->pluck('id', 'scope_type');
-            if ($shareIds->isEmpty()) return false;
-
-            // Org-wide → recipient just needs to be in the same resort
-            // as one of these shares.
-            $orgShareIds = \DB::table('file_shares')
-                ->where('shareable_type', 'file')
-                ->where('shareable_id', $fileId)
-                ->where('share_mode', 'internal')
-                ->where('scope_type', 'organization')
-                ->where('resort_id', $emp->resort_id)
-                ->exists();
-            if ($orgShareIds) return true;
-
-            // Specific-employee shares
-            $directHit = \DB::table('file_shares as fs')
-                ->join('file_share_employees as fse', 'fse.share_id', '=', 'fs.id')
-                ->where('fs.shareable_type', 'file')
-                ->where('fs.shareable_id', $fileId)
-                ->where('fse.employee_id', $emp->id)
-                ->exists();
-            if ($directHit) return true;
-
-            // Department shares — recipient's current Dept_id wins
-            if ($emp->Dept_id) {
-                $deptHit = \DB::table('file_shares as fs')
-                    ->join('file_share_departments as fsd', 'fsd.share_id', '=', 'fs.id')
-                    ->where('fs.shareable_type', 'file')
-                    ->where('fs.shareable_id', $fileId)
-                    ->where('fsd.department_id', $emp->Dept_id)
-                    ->exists();
-                if ($deptHit) return true;
-            }
-
-            return false;
+            // Wave B: shares now inherit — a share of any folder above the file counts, as do the
+            // person's own employee folder and folders they created (App\Services\Files\FileAccess).
+            $file = ChildFileManagement::where('resort_id', $this->resort->resort_id)->find($fileId);
+            return $file ? \App\Services\Files\FileAccess::sharedOrOwned($this->resort, $file) : false;
         }
 
         public function ShowthefolderWiseData(Request $request)

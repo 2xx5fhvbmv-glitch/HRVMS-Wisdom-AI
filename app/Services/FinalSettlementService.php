@@ -131,8 +131,11 @@ class FinalSettlementService
         }
 
         $hourlyRate = $basicMVR / ($totalDays * PolicyResolver::get('payroll.ot_hours_per_day', $employee));
-        $regularOtAmount = round($regularOT * $hourlyRate * PolicyResolver::get('payroll.ot_multiplier_normal', $employee), 2);
-        $holidayOtAmount = round($holidayOT * $hourlyRate * PolicyResolver::get('payroll.ot_multiplier_holiday', $employee), 2);
+        $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+        $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
+        $otVars = ['basic' => $basicMVR, 'days_in_period' => $totalDays, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
+        $regularOtAmount = round(Common::otPayFormula($employee, $hourlyRate, $regularOT, $mNormal, $otVars) ?? $regularOT * $hourlyRate * $mNormal, 2);
+        $holidayOtAmount = round(Common::otPayFormula($employee, $hourlyRate, $holidayOT, $mHoliday, $otVars) ?? $holidayOT * $hourlyRate * $mHoliday, 2);
         $totalOtAmount = $regularOtAmount + $holidayOtAmount;
 
         $allowances = EmployeeAllowance::with('allowanceName')
@@ -196,7 +199,7 @@ class FinalSettlementService
             }
         }
 
-        $pension = round($basicMVR * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2);
+        $pension = round(Common::pensionFormula($employee, $basicMVR, $basicMVR) ?? $basicMVR * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2);
 
         // Allowances prorate by worked days the same way basic salary does.
         // Per HR policy: allowances are monthly entitlements — if the
@@ -353,7 +356,7 @@ class FinalSettlementService
 
         return [
             'pension' => round($pension,2),
-            'ewt' => round(Common::calculateEWT($taxableIncome),2),
+            'ewt' => round(Common::calculateEWT($taxableIncome, (int) $resortId),2),
             'ewt_enrolled' => $ewtEnrolled,
             'tin_present' => $tinPresent,
             'ewt_registration_needed' => $ewtRegistrationNeeded,
@@ -751,5 +754,67 @@ class FinalSettlementService
         // even though they aren't leave_categories — HR may want to add
         // a second Public Holiday or Day Off row for a different period.
         return array_values(array_unique(array_merge($names, ['Public Holiday', 'Day Off'])));
+    }
+
+    /**
+     * People AI wave A: when HR marks an exit clearance complete, open a draft final settlement for the employee (once —
+     * skipped when any settlement row already exists) pre-filled from calculateFinalMonthData (MVR, converted to the
+     * employee's pay currency like PayslipController::store), and tell HR. Never throws: the clearance must complete.
+     */
+    public function createDraftOnClearance(\App\Models\EmployeeResignation $resignation): ?\App\Models\FinalSettlement
+    {
+        try {
+            $rid = (int) $resignation->resort_id;
+            if (!PolicyResolver::get('payroll.final_settlement_auto_draft', null, null, $rid)) {
+                return null;
+            }
+            $employee = Employee::where('id', $resignation->employee_id)->where('resort_id', $rid)->first();
+            if (!$employee || \App\Models\FinalSettlement::where('employee_id', $employee->id)->exists()) {
+                return null;
+            }
+            $calc = [];
+            try {
+                $employee->setRelation('resignation', $resignation); // the relation only finds 'Approved' rows
+                $calc = $this->calculateFinalMonthData($employee, $rid);
+            } catch (\Throwable $e) {
+                \Log::warning('Final settlement draft: figures not pre-filled — ' . $e->getMessage(), ['resignation_id' => $resignation->id]);
+            }
+            $rate = (float) (ResortSiteSettings::where('resort_id', $rid)->value('DollertoMVR') ?: 15.42);
+            $usd = strtoupper((string) ($employee->basic_salary_currency ?? 'MVR')) === 'USD';
+            $pay = fn ($mvr) => round($usd ? (float) $mvr / $rate : (float) $mvr, 2);
+            $earned = $pay($calc['proratedBasic'] ?? 0);
+            $leaveEncashment = $pay($calc['leave_encashment'] ?? 0);
+            $pension = Common::isLocal($employee) ? $pay($calc['pension'] ?? 0) : 0.0;
+            $tax = $pay($calc['ewt'] ?? 0);
+            $loan = $pay($calc['loan_recovery'] ?? 0);
+            $earnings = round($earned + $leaveEncashment, 2);
+            $deductions = round($tax + $pension + $loan + $pay($calc['notice_period_charge_mvr'] ?? 0), 2);
+
+            $settlement = \App\Models\FinalSettlement::create([
+                'employee_id' => $employee->id, 'status' => 'draft',
+                'pension' => $pension, 'tax' => $tax, 'loan_payment' => $loan,
+                'leave_balance' => (float) ($calc['leave_balance'] ?? 0), 'leave_encashment' => $leaveEncashment,
+                'basic_salary' => (float) $employee->basic_salary, 'worked_days' => $calc['worked_days'] ?? null, 'service_charge' => 0,
+                'total_earnings' => $earnings, 'total_deductions' => $deductions, 'net_pay' => round($earnings - $deductions, 2),
+                'payment_mode' => $employee->payment_mode,
+                'last_working_date' => $resignation->last_working_day ? Carbon::parse($resignation->last_working_day)->toDateString() : null,
+                'doc_date' => Carbon::today()->toDateString(),
+                'reference_no' => 'FS-' . now()->format('Ym') . '-' . str_pad((string) $employee->Emp_id, 4, '0', STR_PAD_LEFT),
+            ]);
+
+            try {
+                $hrIds = array_filter(array_merge([$resignation->hr_id], (array) Common::getResortHrEmployeeIds($rid)));
+                $name = optional($employee->resortAdmin)->full_name ?: $employee->Emp_id;
+                Common::notifyEmployees($rid, $hrIds, 'Final settlement draft ready',
+                    "Exit clearance for {$name} is complete. A draft final settlement was created — review and submit it for approval.",
+                    'Payroll', $settlement->id, DB::table('module_pages')->where('internal_route', 'final.settlement.list')->value('id'));
+            } catch (\Throwable $e) {
+                \Log::warning('Final settlement draft notify failed: ' . $e->getMessage());
+            }
+            return $settlement;
+        } catch (\Throwable $e) {
+            \Log::warning('Final settlement draft not created: ' . $e->getMessage(), ['resignation_id' => $resignation->id ?? null]);
+            return null;
+        }
     }
 }

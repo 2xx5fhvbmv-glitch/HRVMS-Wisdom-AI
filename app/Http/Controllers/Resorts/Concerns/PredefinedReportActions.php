@@ -23,7 +23,7 @@ trait PredefinedReportActions
      */
     protected function exportComputedReport(string $name, ?string $description, array $columns, array $rows, string $format, array $pdfView = [])
     {
-        $insights = $this->computeAiInsightsText($name, $description, $columns, $rows);
+        $insights = $this->computeAiInsightsText($name, $description, $columns, $rows, true);
 
         switch ($format) {
             case 'pdf':
@@ -49,17 +49,16 @@ trait PredefinedReportActions
     }
 
     /**
-     * Call the WAI report-analysis service for computed data and return the
-     * markdown analysis. Degrades to '' if the service is unset/unreachable so
-     * callers never break.
+     * "Explain this report": the WAI report-analysis text for computed data
+     * (markdown). Stored analysis when present; otherwise the call is queued
+     * (App\Services\Ai\ReportExplain) and a computed summary is returned.
      */
-    protected function computeAiInsightsText(string $name, ?string $description, array $columns, array $rows): string
+    protected function computeAiInsightsText(string $name, ?string $description, array $columns, array $rows, bool $forExport = false): string
     {
         // R-04: env() at call time returns null once config:cache runs in
         // prod (same class as S2-07); config('services.ai_report.url') is
         // cached at boot instead.
-        $url = config('services.ai_report.url');
-        if (!$url || empty($rows)) {
+        if (empty($rows)) {
             return '';
         }
 
@@ -88,42 +87,12 @@ trait PredefinedReportActions
         // and the viewer's sensitive-column strip, so hashing it gives each
         // distinct (report, filters, scope) its own entry.
         $cacheKey = 'report_ai_insight:predefined:' . (int) optional($this->resort)->resort_id . ':' . hash('sha256', $json);
-        $cached   = (string) \Cache::get($cacheKey, '');
-        if ($cached !== '') {
-            return $cached;
+        // Wave C: never wait on the AI service here — stored analysis, else queue it and explain from the numbers.
+        $analysis = \App\Services\Ai\ReportExplain::get((int) optional($this->resort)->resort_id, $json, $cacheKey);
+        if ($analysis !== null) {
+            return $this->sanitizeInsights($analysis);
         }
-
-        $aiStarted = microtime(true);
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => $json,
-            CURLOPT_TIMEOUT        => 90,
-            CURLOPT_HTTPHEADER     => [
-                'Content-Type: application/json',
-                'Accept: application/json',
-                'Content-Length: ' . strlen($json),
-                // The Wisdom AI service has no auth of its own beyond this
-                // shared-secret header (config/services.php 'wisdom_ai').
-                'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
-            ],
-        ]);
-        $response = curl_exec($curl);
-        $err      = curl_error($curl);
-        curl_close($curl);
-        $decoded  = $err ? null : json_decode($response, true);
-        \App\Helpers\Common::recordAiServiceUsage((int) optional($this->resort)->resort_id ?: null, 'report_analysis', $aiStarted, is_array($decoded) && !empty($decoded['analysis']));
-        if ($err) {
-            return '';
-        }
-
-        $analysis = $this->sanitizeInsights(is_array($decoded) ? (string) ($decoded['analysis'] ?? '') : '');
-        if ($analysis !== '') {
-            \Cache::put($cacheKey, $analysis, now()->addDay());
-        }
-        return $analysis;
+        return \App\Services\Ai\ReportExplain::fallback($name, $columns, $rows, !$forExport);
     }
 
     /**

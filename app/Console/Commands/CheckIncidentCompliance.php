@@ -45,17 +45,19 @@ class CheckIncidentCompliance extends Command
     public function handle()
     {
         
-        $fourtieenEightHoursAgo = Carbon::now()->subHours(48);
         $employees= array();
+        // Deadline per resort from compliance.ministry_notify_hours (default 48).
+        $hoursFor = fn ($resortId) => (int) \App\Services\Policy\PolicyResolver::get('compliance.ministry_notify_hours', null, null, (int) $resortId);
         $incidents = incidents::with(['Investigation','victim.resortAdmin','victim.position','victim.department'])->where('priority', 'high')
                             ->where('severity', 'Severe')
-                            ->where('created_at', '<=', $fourtieenEightHoursAgo)
-                            ->whereHas( 'Investigation', function ($query) use ($fourtieenEightHoursAgo) {
+                            ->whereHas( 'Investigation', function ($query) {
                                  $query->where('Ministry_notified','No');
                             })
-                            ->get()->map(function ($incident) use(&$employees) 
+                            ->get()
+                            ->filter(fn ($incident) => Carbon::parse($incident->getRawOriginal('created_at'))->lte(Carbon::now()->subHours($hoursFor($incident->resort_id))))
+                            ->map(function ($incident) use(&$employees, $hoursFor) 
                             {
-                               
+                                $ministryHours = $hoursFor($incident->resort_id);
                                 $incident->Fullname = $incident->victim->resortAdmin->first_name . ' ' . $incident->victim->resortAdmin->last_name;
                                 $incident->poistion = $incident->victim->position->position_title;
                                 $incident->department = $incident->victim->department->name;
@@ -67,7 +69,7 @@ class CheckIncidentCompliance extends Command
                                                     'employee_id' => $incident->victims,
                                                     'module_name' => 'Incident Compliance',
                                                     'compliance_breached_name' => 'Ministry is not Notified yet',
-                                                    'description' => "High severity incident for {$incident->Fullname} was created more than 48 hours ago and ministry has not been notified yet.",
+                                                    'description' => "High severity incident for {$incident->Fullname} was created more than {$ministryHours} hours ago and ministry has not been notified yet.",
                                                     'reported_on' => Carbon::now(),
                                                     'status' => 'Breached'
                                                 ];

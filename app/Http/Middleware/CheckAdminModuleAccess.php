@@ -16,7 +16,7 @@ class CheckAdminModuleAccess
         'divisions' => 'divisions', 'department' => 'departments', 'sections' => 'sections', 'positions' => 'positions',
         'notifications' => 'notifications', 'modules' => 'modules', 'module-pages' => 'Pages', 'public_holidays' => 'public_holidays',
         'ewt_brackets' => 'ewt_brackets', 'support-categories' => 'support_categories', 'supports' => 'supports',
-        'ai-usage' => 'resorts',
+        'ai-usage' => 'resorts', 'billing' => 'resorts',
     ];
 
     /** The caller's own account (AdminController scopes these to the signed-in admin), and controllers with their own checks. */

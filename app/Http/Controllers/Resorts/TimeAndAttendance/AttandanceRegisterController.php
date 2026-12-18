@@ -397,10 +397,8 @@ class AttandanceRegisterController extends Controller
                     'CheckInCheckOut_Type' => 'Manual',
                 ]);
                 if ($otHours !== null) {
-                    $parentAttendance->OverTime = Common::decimalHoursToTimeString($otHours);
-                    $parentAttendance->OTStatus = 'Approved';
-                    $parentAttendance->OTApproved_By = $this->resort->GetEmployee->id ?? null;
-                    $parentAttendance->save();
+                    // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                    Common::submitManagerOvertime($parentAttendance, $otHours, $this->resort->id);
                 }
                 ChildAttendace::create([
                     'Parent_attd_id' => $parentAttendance->id,
@@ -423,12 +421,13 @@ class AttandanceRegisterController extends Controller
                     $parentAttendance->OverTime = null;
                     $parentAttendance->OTStatus = null;
                     $parentAttendance->OTApproved_By = null;
-                } elseif ($otHours !== null) {
-                    $parentAttendance->OverTime = Common::decimalHoursToTimeString($otHours);
-                    $parentAttendance->OTStatus = 'Approved';
-                    $parentAttendance->OTApproved_By = $this->resort->GetEmployee->id ?? null;
+                    EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('notes', Common::MANAGER_OT_NOTE)->where('status', 'pending')->delete();
                 }
                 $parentAttendance->save();
+                if ($status === 'Present' && $otHours !== null) {
+                    // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                    Common::submitManagerOvertime($parentAttendance, $otHours, $this->resort->id);
+                }
 
                 ChildAttendace::updateOrCreate(
                     ['Parent_attd_id' => $parentAttendance->id],

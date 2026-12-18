@@ -88,6 +88,13 @@ class OfferLetterResponseController extends Controller
         ApplicantWiseStatus::where('id', $offer->applicant_status_id)->where('status', 'Offer Letter Sent')
             ->update(['status' => 'Offer Letter Accepted']);
 
+        // F8 ledger: the candidate accepted this exact offer (hash of what they were shown).
+        \App\Services\AcknowledgementService::record([
+            'resort_id' => $offer->resort_id, 'subject_type' => 'offer-letter', 'subject_id' => $offer->id,
+            'document' => $offer->generated_html ?: ($offer->file_path . '|' . $offer->id),
+            'signature_name' => 'Applicant #' . $offer->applicant_id,
+        ]);
+
         // Send offer letter email with download link
         $this->sendOfferLetterEmail($offer);
 

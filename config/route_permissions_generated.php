@@ -481,6 +481,7 @@ return [
     'offline-interview.saveStep4' => ['offline-interview.index', 'edit'], // controller
     'offline-interview.vacancyDetails' => ['offline-interview.index', 'view'], // controller
     'onboarding.cultural_insights.storeOrUpdate' => ['people.onboarding.index', 'create'], // controller
+    'onboarding.dos_donts.store' => ['people.onboarding.index', 'create'], // controller
     'onboarding.events' => ['people.onboarding.index', 'view'], // controller
     'onboarding.events.destroy' => ['people.onboarding.index', 'delete'], // controller
     'onboarding.events.inlineUpdate' => ['people.onboarding.index', 'edit'], // controller
@@ -494,6 +495,7 @@ return [
     'pass.handleAction' => ['resort.boardingpass.list', 'edit'], // controller
     'payroll.activity-log' => ['payroll.run', 'view'], // controller
     'payroll.admindashboard' => ['payroll.dashboard', 'view'], // controller
+    'payroll.anomalies' => ['payroll.run', 'view'], // controller
     'payroll.approval.status' => ['payroll.run', 'edit'], // controller
     'payroll.approve' => ['payroll.run', 'edit'], // controller
     'payroll.bankcashsheet.download' => ['payroll.run', 'view'], // controller
@@ -540,6 +542,7 @@ return [
     'payroll.saveServiceCharges' => ['payroll.run', 'edit'], // controller
     'payroll.saveSummary' => ['payroll.run', 'edit'], // controller
     'payroll.send.approval' => ['payroll.run', 'edit'], // controller
+    'payroll.statutory.export' => ['payroll.run', 'view'], // controller
     'payroll.view' => ['payroll.run', 'view'], // controller
     'payroll.view.all' => ['payroll.dashboard', 'view'], // controller
     'payslip.employee.list' => ['final.settlement.list', 'view'], // controller
@@ -574,11 +577,14 @@ return [
     'people.compliance.anomalyScan' => ['people.compliance.index', 'view'], // controller
     'people.compliance.counts' => ['people.compliance.index', 'view'], // controller
     'people.compliance.download' => ['people.compliance.index', 'view'], // controller
+    'people.compliance.events' => ['people.compliance.index', 'view'], // controller
     'people.compliance.list' => ['people.compliance.index', 'view'], // controller
     'people.compliance.regenerateAi' => ['people.compliance.index', 'edit'], // controller
     'people.compliance.run' => ['people.compliance.index', 'view'], // controller
     'people.compliances.dismiss' => ['people.compliance.index', 'edit'], // controller
+    'people.compliances.resolve' => ['people.compliance.index', 'edit'], // controller
     'people.compliances.restore' => ['people.compliance.index', 'edit'], // controller
+    'people.compliances.snooze' => ['people.compliance.index', 'edit'], // controller
     'people.config.letterhead' => ['people.config', 'view'], // name-prefix
     'people.config.letterhead.store' => ['people.config', 'create'], // name-prefix
     'people.config.resignation-withdrawal-config' => ['people.config', 'create'], // name-prefix
@@ -588,6 +594,9 @@ return [
     'people.employee-resignation.status-update' => ['people.employee-resignation.index', 'edit'], // controller
     'people.employee-resignation.withdraw-decision' => ['people.employee-resignation.index', 'edit'], // controller
     'people.employee.change-status' => ['people.hr.dashboard', 'edit'], // url-prefix
+    'people.employee.emergency-contacts' => ['people.hr.dashboard', 'view'], // url-prefix
+    'people.employee.emergency-contacts.destroy' => ['people.hr.dashboard', 'delete'], // url-prefix
+    'people.employee.emergency-contacts.store' => ['people.hr.dashboard', 'create'], // url-prefix
     'people.employee.send-all-credentials' => ['people.hr.dashboard', 'edit'], // url-prefix
     'people.employee.send-credentials' => ['people.hr.dashboard', 'edit'], // url-prefix
     'people.employees' => ['people.hr.dashboard', 'view'], // url-prefix
@@ -612,6 +621,7 @@ return [
     'people.exit-clearance.department-form' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.department-response-store' => ['people.exit-clearance', 'create'], // name-prefix
     'people.exit-clearance.destroy' => ['people.exit-clearance', 'delete'], // name-prefix
+    'people.exit-clearance.draft-letter' => ['people.exit-clearance', 'edit'], // name-prefix
     'people.exit-clearance.edit' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.employee-response-store' => ['people.exit-clearance', 'create'], // name-prefix
     'people.exit-clearance.employeeDepartureArrangement' => ['people.exit-clearance', 'edit'], // name-prefix
@@ -918,6 +928,13 @@ return [
     'resort.master.hr_dashboard' => ['*', 'any_authenticated'], // self-service
     'resort.occupancy.getUpdatedData' => ['resort.workforceplan.dashboard', 'view'], // controller
     'resort.pendingDepartment' => ['resort.workforceplan.dashboard', 'view'], // controller
+    'resort.policy-tools.labels.save' => ['resort.policy-tools.index', 'edit'], // controller
+    'resort.policy-tools.lineage' => ['resort.policy-tools.index', 'view'], // controller
+    'resort.policy-tools.rules.delete' => ['resort.policy-tools.index', 'delete'], // controller
+    'resort.policy-tools.rules.save' => ['resort.policy-tools.index', 'edit'], // controller
+    'resort.policy-tools.simulate' => ['resort.policy-tools.index', 'edit'], // controller
+    'resort.policy-tools.values.delete' => ['resort.policy-tools.index', 'delete'], // controller
+    'resort.policy-tools.values.save' => ['resort.policy-tools.index', 'edit'], // controller
     'resort.positionconfig.store' => ['resort.positionconfig.index', 'create'], // controller
     'resort.profile.changePassword' => ['*', 'any_authenticated'], // self-service
     'resort.profile.signature.confirm' => ['*', 'any_authenticated'], // self-service
@@ -987,6 +1004,9 @@ return [
     'resort.report.salary_increment.index' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.salary_increment.insights' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.salary_increment.run' => ['resort.report.index', 'view'], // shared-name-prefix
+    'resort.report.schedules.download' => ['resort.report.index', 'view'], // shared-name-prefix
+    'resort.report.schedules.index' => ['resort.report.index', 'view'], // shared-name-prefix
+    'resort.report.schedules.run' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.sos.export' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.sos.index' => ['resort.report.index', 'view'], // shared-name-prefix
     'resort.report.sos.insights' => ['resort.report.index', 'view'], // shared-name-prefix
@@ -1177,6 +1197,8 @@ return [
     'resort.visa.EmployeeWiseVisaDocumentUpload' => ['resort.visa.xpactEmployee', 'create'], // controller
     'resort.visa.Experience' => ['resort.visa.RenewalView', 'edit'], // controller
     'resort.visa.ExperienceManual' => ['resort.visa.DocumentManage', 'edit'], // controller
+    'resort.visa.FeeConfig' => ['resort.visa.DepositRequest', 'view'], // shared-name-prefix
+    'resort.visa.FeeConfig.store' => ['resort.visa.DepositRequest', 'create'], // shared-name-prefix
     'resort.visa.FetchTotalEmployees' => ['resort.visa.Liabilities', 'view'], // controller
     'resort.visa.LiabilityBreakDown' => ['visa.hr.dashboard', 'view'], // controller
     'resort.visa.LiabilityBreakdown' => ['resort.visa.Liabilities', 'view'], // controller
@@ -1207,6 +1229,7 @@ return [
     'resort.visa.VisaXpactEditAmt' => ['visa.hr.dashboard', 'edit'], // controller
     'resort.visa.WalletDestroy' => ['visa.config', 'delete'], // controller
     'resort.visa.WalletIndex' => ['visa.config', 'view'], // controller
+    'resort.visa.WalletLedger' => ['resort.visa.DepositRequest', 'view'], // shared-name-prefix
     'resort.visa.XpactEmpDetails' => ['resort.visa.xpactEmployee', 'view'], // controller
     'resort.visa.XpactEmpFileDownload' => ['resort.visa.xpactEmployee', 'view'], // controller
     'resort.visa.nationality.Import' => ['visa.config', 'create'], // controller
@@ -1221,6 +1244,7 @@ return [
     'resorts.visa.renewal.UploadQuotaSlot' => ['resort.visa.RenewalView', 'create'], // controller
     'resorts.visa.renewal.UploadSeparetFileUsingAi' => ['resort.visa.RenewalView', 'create'], // controller
     'resorts.visa.renewal.getEmployeeDetails' => ['resort.visa.RenewalView', 'view'], // controller
+    'resorts.visa.xpactsync.bulk' => ['resort.visa.XpactSync', 'create'], // controller
     'resorts.visa.xpactsync.status' => ['resort.visa.XpactSync', 'view'], // controller
     'resorts.visa.xpactsync.store' => ['resort.visa.XpactSync', 'create'], // controller
     'save.cutoff.day' => ['payroll.configration', 'create'], // controller

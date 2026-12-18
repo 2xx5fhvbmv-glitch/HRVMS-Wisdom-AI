@@ -357,6 +357,10 @@ class SupportController extends Controller
             \Log::warning('Support ticket notification failed: ' . $e->getMessage());
         }
 
+        // Wave C 2b: queued triage suggestion; handoff summary when the user shared their Wisdom chat (opt-in).
+        \App\Services\Support\TicketAi::queueTriage('support', (int) $ticket->id);
+        \App\Services\Support\TicketAi::attachHandoff('support', (int) $ticket->id);
+
         return response()->json(['success' => true, 'message' => 'Ticket submitted successfully!', 'data' => $ticket]);
     }
 
