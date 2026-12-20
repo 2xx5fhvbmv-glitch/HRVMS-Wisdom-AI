@@ -8876,6 +8876,30 @@ class Common
     }
 
     /**
+     * visaNextDue() for many employees at once: [employee_id => date|null], two grouped queries instead of two per
+     * employee. Same rule: earliest ('asc') / latest ('desc') unpaid date, else the latest date of any status.
+     */
+    public static function visaNextDueMany(string $modelClass, $resortId, array $empIds, string $dateCol = 'Due_Date', string $order = 'asc'): array
+    {
+        $empIds = array_values(array_unique(array_map('intval', $empIds)));
+        if (!$empIds) {
+            return [];
+        }
+        $base = fn () => $modelClass::query()->where('resort_id', $resortId)->whereIn('employee_id', $empIds)->whereNotNull($dateCol)
+            ->groupBy('employee_id');
+        $pick = $order === 'asc' ? 'MIN' : 'MAX';
+        $unpaid = $base()->whereRaw("LOWER(COALESCE(Status, '')) <> 'paid'")
+            ->selectRaw("employee_id, {$pick}(`{$dateCol}`) as d")->pluck('d', 'employee_id');
+        $latest = $base()->selectRaw("employee_id, MAX(`{$dateCol}`) as d")->pluck('d', 'employee_id');
+
+        $out = [];
+        foreach ($empIds as $id) {
+            $out[$id] = !empty($unpaid[$id]) ? $unpaid[$id] : ($latest[$id] ?? null);
+        }
+        return $out;
+    }
+
+    /**
      * issue_date / expiry_date (Y-m-d or null) for one visa category (Insurance, Medical_Report, Visa, Work_Permit_Card,
      * Passport_Copy, Work_Permit_Entry_Pass). Structured columns first — the same ones the web visa screens read
      * (employee_insurances, work_permit_medical_renewals via visaNextDue; employees.visa_expiry_date /
@@ -11708,8 +11732,9 @@ class Common
             return $cached;
         }
         $result = self::resolveApplicantAWSFile($path);
-        // A missing file is only remembered briefly, in case it is uploaded right after.
-        \Illuminate\Support\Facades\Cache::put($key, $result, $result['success'] ? now()->addMinutes(20) : now()->addMinutes(2));
+        // A missing file is remembered for a day: each check is a Wasabi round trip (0.1-0.6 s), and lists re-asked
+        // it for every missing avatar every 2 minutes. Safe because StorageHelper::put/move/delete forget the key.
+        \Illuminate\Support\Facades\Cache::put($key, $result, $result['success'] ? now()->addMinutes(20) : now()->addDay());
         return $result;
     }
 

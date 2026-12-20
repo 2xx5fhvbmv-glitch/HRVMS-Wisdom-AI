@@ -65,6 +65,7 @@ class Kernel extends HttpKernel
             // employee on the same resort's shared/NAT'd WiFi drew from ONE
             // bucket collectively. Named limiter below keys by the
             // authenticated employee instead (see RouteServiceProvider).
+            \App\Http\Middleware\LogSlowApiRequests::class, // slow-api-*.log: routes over SLOW_API_MS, with query counts
             'throttle:mobile-api',
             \App\Http\Middleware\ApiResultKeys::class,   // every JSON answer carries both `success` and `status` (mobile QA #18)
             \Illuminate\Routing\Middleware\SubstituteBindings::class,

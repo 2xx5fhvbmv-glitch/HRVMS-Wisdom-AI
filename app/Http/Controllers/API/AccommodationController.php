@@ -99,38 +99,28 @@ class AccommodationController extends Controller
             $totalOccupiedFemaleBeds                        =   0;
             $totalFemaleBeds                                =   0;
 
-            $buildings                                      =   BuildingModel::where("resort_id", $this->resort_id)->get()->map(function ($building) use (&$totalOccupiedMaleBeds, &$totalMaleBeds, &$totalOccupiedFemaleBeds, &$totalFemaleBeds, $scopedOccupants) {
-                $OccupiedMaleBeds                           =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
+            // Resort-wide bed totals in three grouped queries (was three queries per building), over the same rooms:
+            // those whose BuildingName is one of this resort's buildings.
+            $resortBuildings                                =   BuildingModel::where('resort_id', $this->resort_id)->select('id');
+            $occupiedByGender                               =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
                                                                     ->where('available_accommodation_models.resort_id', $this->resort_id)
-                                                                    ->where("BuildingName", $building->id)
-                                                                    ->where("t1.emp_id", "!=", 0)
-                                                                    ->where("available_accommodation_models.blockFor", 'Male')
+                                                                    ->whereIn('BuildingName', $resortBuildings)
+                                                                    ->where('t1.emp_id', '!=', 0)
+                                                                    ->whereIn('available_accommodation_models.blockFor', ['Male', 'Female'])
                                                                     ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
-                                                                    ->first([DB::raw('COUNT(t1.id) as OccupiedMaleBeds')]);
-
-                $OccupiedMaleBedsNew                        =   $OccupiedMaleBeds->OccupiedMaleBeds ?? 0;
-                $OccupiedFemaleBeds                         =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
-                                                                    ->where('available_accommodation_models.resort_id', $this->resort_id)
-                                                                    ->where("BuildingName", $building->id)
-                                                                    ->where("t1.emp_id", "!=", 0)
-                                                                    ->where("available_accommodation_models.blockFor", 'Female')
-                                                                    ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
-                                                                    ->first([DB::raw('COUNT(t1.id) as OccupiedFemaleBeds')]);
-
-                $OccupiedFemaleBedsNew                      =   $OccupiedFemaleBeds->OccupiedFemaleBeds ?? 0;
-                $Othercounts                                =   AvailableAccommodationModel::where('BuildingName', $building->id)
-                                                                    ->where('resort_id', $this->resort_id)
+                                                                    ->groupBy('available_accommodation_models.blockFor')
+                                                                    ->toBase()->selectRaw('available_accommodation_models.blockFor as g, COUNT(t1.id) as c')->pluck('c', 'g');
+            $capacity                                       =   AvailableAccommodationModel::where('resort_id', $this->resort_id)
+                                                                    ->whereIn('BuildingName', $resortBuildings)
                                                                     ->select(
                                                                         DB::RAW('SUM(CASE WHEN available_accommodation_models.blockFor = \'Female\' THEN available_accommodation_models.Capacity ELSE 0 END) as FemaleAvailableBeds'),
                                                                         DB::RAW('SUM(CASE WHEN available_accommodation_models.blockFor = \'Male\' THEN available_accommodation_models.Capacity ELSE 0 END) as MaleAvailableBeds')
                                                                     )
                                                                     ->first();
-
-                $totalOccupiedMaleBeds                      +=  $OccupiedMaleBedsNew;
-                $totalMaleBeds                              +=  $Othercounts->MaleAvailableBeds ?? 0;
-                $totalOccupiedFemaleBeds                    +=  $OccupiedFemaleBedsNew;
-                $totalFemaleBeds                            +=  $Othercounts->FemaleAvailableBeds ?? 0;
-            });
+            $totalOccupiedMaleBeds                          =   (int) ($occupiedByGender['Male'] ?? 0);
+            $totalOccupiedFemaleBeds                        =   (int) ($occupiedByGender['Female'] ?? 0);
+            $totalMaleBeds                                  =   0 + ($capacity->MaleAvailableBeds ?? 0);
+            $totalFemaleBeds                                =   0 + ($capacity->FemaleAvailableBeds ?? 0);
 
             // Format output as occupied/total
             $bedStatic                                         = [

@@ -91,15 +91,19 @@ class ComputedDatasets
             }
         };
         $today = now()->toDateString();
+        $ids = $people->keys()->all();
+        $wpDue  = Common::visaNextDueMany(\App\Models\WorkPermit::class, $resortId, $ids, 'Due_Date', 'asc');
+        $insDue = Common::visaNextDueMany(\App\Models\EmployeeInsurance::class, $resortId, $ids, 'insurance_end_date', 'desc');
+        $medDue = Common::visaNextDueMany(\App\Models\WorkPermitMedicalRenewal::class, $resortId, $ids, 'end_date', 'desc');
 
         $rows = [];
         foreach ($people as $id => $p) {
             $f = $blobs[$id] ?? [];
             $docs = [
                 'visa'        => $date($f['Visa Expiry Date'] ?? null),
-                'work_permit' => $date(Common::visaNextDue(\App\Models\WorkPermit::class, $resortId, $id, 'Due_Date', 'asc') ?: ($f['Work Permit Expiry Date (Expiry On)'] ?? null)),
-                'insurance'   => $date(Common::visaNextDue(\App\Models\EmployeeInsurance::class, $resortId, $id, 'insurance_end_date', 'desc') ?: ($f['Insurance Expiry Date'] ?? null)),
-                'medical'     => $date(Common::visaNextDue(\App\Models\WorkPermitMedicalRenewal::class, $resortId, $id, 'end_date', 'desc')),
+                'work_permit' => $date(($wpDue[$id] ?? null) ?: ($f['Work Permit Expiry Date (Expiry On)'] ?? null)),
+                'insurance'   => $date(($insDue[$id] ?? null) ?: ($f['Insurance Expiry Date'] ?? null)),
+                'medical'     => $date($medDue[$id] ?? null),
             ];
             $missing = array_keys(array_filter($docs, fn ($d) => $d === null));
             $expired = array_keys(array_filter($docs, fn ($d) => $d !== null && $d < $today));

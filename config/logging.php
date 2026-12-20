@@ -47,6 +47,9 @@ return [
     |
     */
 
+    // Mobile API requests at or above this many ms are written to slow-api.log (App\Http\Middleware\LogSlowApiRequests).
+    'slow_api_ms' => env('SLOW_API_MS', 1000),
+
     'channels' => [
         'stack' => [
             'driver' => 'stack',
@@ -64,6 +67,13 @@ return [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
+            'days' => 14,
+        ],
+
+        'slow_api' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/slow-api.log'),
+            'level' => 'info',
             'days' => 14,
         ],
 
