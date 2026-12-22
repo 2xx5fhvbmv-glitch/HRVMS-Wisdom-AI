@@ -362,7 +362,7 @@ class PaymentController extends Controller
 
         $resortId = $payment->shopKeeper->resort_id ?? null;
         if (!$resortId) {
-            return response()->json(['success' => false, 'message' => 'Resort not found for this payment.'], 404);
+            return response()->json(['success' => false, 'message' => 'Organization not found for this payment.'], 404);
         }
 
         $productName = $payment->product->name ?? 'Product';

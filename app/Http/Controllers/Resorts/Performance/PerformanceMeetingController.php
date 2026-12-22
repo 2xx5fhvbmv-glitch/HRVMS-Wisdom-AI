@@ -519,7 +519,7 @@ class PerformanceMeetingController extends Controller
                 $request->description ?? '',
                 $Your_Name,
                 $Designation,
-                $resort_details->resort_name ?? 'Resort',
+                $resort_details->resort_name ?? 'Organization',
                 $request->conference_link ?? 'N/A',
                 $acceptDeclineHtml
             ];

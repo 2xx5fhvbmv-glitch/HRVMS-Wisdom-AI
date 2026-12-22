@@ -86,7 +86,7 @@ class LeaveInsights
             return ['bullets' => $fallback, 'ai' => false];
         }
         $ai = AiComplete::queued('leave.seasonal_summary', $resortId,
-            'You summarise a resort\'s approved leave over the last 24 months for HR. Use only the numbers given. 3-5 short bullets: when leave peaks, which departments and leave types drive it, and what to plan for. No names.',
+            'You summarise an organization\'s approved leave over the last 24 months for HR. Use only the numbers given. 3-5 short bullets: when leave peaks, which departments and leave types drive it, and what to plan for. No names.',
             json_encode(array_diff_key($data, ['months' => 1]) + ['monthly_days' => $data['months']]), '{"bullets": ["...", "..."]}');
         $bullets = array_values(array_filter(array_map(fn ($b) => is_string($b) ? mb_substr(trim(strip_tags($b)), 0, 240) : '', (array) ($ai['bullets'] ?? []))));
         return $bullets ? ['bullets' => array_slice($bullets, 0, 5), 'ai' => true] : ['bullets' => $fallback, 'ai' => false];

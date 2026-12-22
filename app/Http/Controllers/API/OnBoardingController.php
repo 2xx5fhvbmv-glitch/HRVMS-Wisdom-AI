@@ -1415,8 +1415,8 @@ class OnBoardingController extends Controller
             $addItem($itinerary->arrival_date, $itinerary->arrival_time, 'Airport Pickup', $itinerary->pickup_status, 'entry_pass_file');
             $addItem($itinerary->arrival_date, $itinerary->arrival_time, 'Hotel Drop (' . $itinerary->hotel_name . ')', null, 'flight_ticket_file');
             $addItem($itinerary->domestic_flight_date, $itinerary->domestic_departure_time, 'Domestic Flight', null, 'domestic_flight_ticket');
-            $addItem($itinerary->speedboat_date, $itinerary->speedboat_departure_time, 'Resort Transportation (Speedboat)', null);
-            $addItem($itinerary->seaplane_date, $itinerary->seaplane_departure_time, 'Resort Transportation (Seaplane)', null);
+            $addItem($itinerary->speedboat_date, $itinerary->speedboat_departure_time, 'Organization Transportation (Speedboat)', null);
+            $addItem($itinerary->seaplane_date, $itinerary->seaplane_departure_time, 'Organization Transportation (Seaplane)', null);
             $addItem($itinerary->medical_date, $itinerary->approx_time, 'Work Permit Medical (' . $itinerary->medical_type . ')', $itinerary->medical_escort_status);
 
             $meetings = EmployeeItinerariesMeeting::where('employee_itinerary_id', $itinerary->id)->get();

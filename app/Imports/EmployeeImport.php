@@ -191,7 +191,7 @@ class EmployeeImport implements ToModel, WithHeadingRow
                 ? Employee::where('Admin_Parent_id', $reportingAdmin->id)->first()
                 : null;
             if (!$reportingEmployee) {
-                $this->addError($excelRowNumber, $row, "ReportingManagerEmail '{$reportingEmail}' does not match an existing employee in this resort.");
+                $this->addError($excelRowNumber, $row, "ReportingManagerEmail '{$reportingEmail}' does not match an existing employee in this organization.");
                 return null;
             }
             $reportingToId = $reportingEmployee->id;

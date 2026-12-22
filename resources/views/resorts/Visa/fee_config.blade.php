@@ -17,7 +17,7 @@
 
         <div class="card">
             <p>The fees the visa screens use (Xpat sync, renewals, liabilities, payment requests, cash-flow forecast). A fee left empty
-                comes from the resort's budget cost rows, as before.</p>
+                comes from the organization's budget cost rows, as before.</p>
             <form id="VisaFeeConfigForm">
                 @csrf
                 <fieldset @disabled(!($canEdit ?? true))>

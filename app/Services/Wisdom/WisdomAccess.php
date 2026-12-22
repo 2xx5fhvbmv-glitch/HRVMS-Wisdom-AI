@@ -102,7 +102,7 @@ class WisdomAccess
         $roleLabel = $rank !== null && isset($rankMap[$rank]) ? $rankMap[$rank] : 'Administrator';
 
         $resort     = $user->resort ?? null;
-        $resortName = $resort->resort_name ?? config('app.name', 'the resort');
+        $resortName = $resort->resort_name ?? config('app.name', 'the organization');
 
         $deptName = $emp && $emp->department ? $emp->department->name : null;
 

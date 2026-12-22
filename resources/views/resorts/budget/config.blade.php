@@ -115,7 +115,7 @@
                         <div class="cfg-sub">Set up each area — open to view or edit.</div>
                         <ul>
                             @if(App\Helpers\Common::checkRouteWisePermission('resort.budget.manning', config('settings.resort_permissions.view')))
-                                <li><a href="{{ route('resort.manning.index') }}"><span class="cfg-txt"><b>Resort Configuration</b><small>Property, departments & structure</small></span><svg class="cfg-go" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></a></li>
+                                <li><a href="{{ route('resort.manning.index') }}"><span class="cfg-txt"><b>Organization Configuration</b><small>Property, departments & structure</small></span><svg class="cfg-go" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></a></li>
                             @endif
                             @if(App\Helpers\Common::checkRouteWisePermission('resort.benifitgrid.index', config('settings.resort_permissions.view')))
                                 <li><a href="{{ route('resort.benifitgrid.index') }}"><span class="cfg-txt"><b>Benefit Grid List</b><small>Grids applied across ranks</small></span><svg class="cfg-go" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18l6-6-6-6"/></svg></a></li>

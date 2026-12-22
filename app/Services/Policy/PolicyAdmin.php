@@ -99,7 +99,7 @@ class PolicyAdmin
             'employment_type' => Employee::where('resort_id', $resortId)->where('employment_type', $scopeId)->exists(),
             'site'       => true,   // ponytail: no sites table yet; resolver applies site rows once employees.site_id exists
         };
-        return $ok ? null : 'That ' . str_replace('_', ' ', $scope) . ' is not part of this resort.';
+        return $ok ? null : 'That ' . str_replace('_', ' ', $scope) . ' is not part of this organization.';
     }
 
     /** Validate and store one override as a new version. Returns the new row id. */

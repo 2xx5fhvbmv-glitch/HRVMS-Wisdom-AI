@@ -9,7 +9,7 @@
             <div class="row justify-content-between g-3">
                 <div class="col-auto">
                     <div class="page-title">
-                        <span>Resort Pages</span>
+                        <span>Organization Pages</span>
                         <h1>Site Settings</h1>
                     </div>
                 </div>

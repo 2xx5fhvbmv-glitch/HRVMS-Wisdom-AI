@@ -96,7 +96,7 @@ class ConfigrationController extends Controller
                     }
                     $existingShift = $query->first();
                     if ($existingShift) {
-                        $fail("A shift with this name, start time, and end time already exists for this resort.");
+                        $fail("A shift with this name, start time, and end time already exists for this organization.");
                     }
                 }
             ],
@@ -484,12 +484,12 @@ class ConfigrationController extends Controller
                         $existingHoliday = $query->first();
 
                         if ($existingHoliday) {
-                            $fail("A holiday with this name already exists for this resort.");
+                            $fail("A holiday with this name already exists for this organization.");
                         }
                     }
                 ]
             ], [
-                'PublicHolidayName.unique' => 'A holiday with this name already exists for this resort.'
+                'PublicHolidayName.unique' => 'A holiday with this name already exists for this organization.'
             ]);
 
             // If validation fails
@@ -594,7 +594,7 @@ class ConfigrationController extends Controller
                         $existingHoliday = $query->first();
 
                         if ($existingHoliday) {
-                            $fail("A holiday with this name already exists for this resort.");
+                            $fail("A holiday with this name already exists for this organization.");
                         }
                     }
                 ]

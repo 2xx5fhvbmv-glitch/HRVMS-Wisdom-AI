@@ -17,11 +17,11 @@
 
         @if (!$enabled)
             <div class="card">
-                <p class="mb-0">The new deposit wallets and fee ledger are off for this resort. They are turned on (policy <code>visa.wallet_ledger_enabled</code>)
+                <p class="mb-0">The new deposit wallets and fee ledger are off for this organization. They are turned on (policy <code>visa.wallet_ledger_enabled</code>)
                     once the owner has signed off the <code>visa:wallet-migration-report</code>. Until then the existing wallets and liabilities screens are the record.</p>
             </div>
         @else
-            <div class="alert alert-info">Review view, read-only. The existing wallets, transfers and liabilities screens are still the record until cut-over.</div>
+            <div class="alert alert-info">Deposits only: fees (visa, work permit, medical, insurance) are liabilities in the fee ledger below and never move a deposit wallet.</div>
 
             <div class="row g-3 mb-3">
                 @foreach (\App\Services\Visa\DepositWallets::LABELS as $state => $label)
@@ -32,6 +32,31 @@
                         </div>
                     </div>
                 @endforeach
+            </div>
+
+            {{-- Client CR 3: confirm a deposit payment -> Reserved moves to Deposited. --}}
+            <div class="card mb-3">
+                <div class="card-title"><h3>Reserved — waiting for the deposit payment</h3></div>
+                <div class="table-responsive">
+                    <table class="table table-sm">
+                        <thead><tr><th>Employee</th><th class="text-end">Reserved</th><th></th></tr></thead>
+                        <tbody>
+                            @forelse ($awaiting as $a)
+                                <tr>
+                                    <td>{{ $a->employee_name ?: '—' }} <small class="text-muted">{{ $a->Emp_id }}</small></td>
+                                    <td class="text-end">{{ \App\Helpers\Common::formatMvr($a->reserved) }}</td>
+                                    <td class="text-end">
+                                        @if ($canEdit)
+                                            <button type="button" class="btn btn-sm btn-themeBlue confirm-deposit" data-employee="{{ $a->id }}">Confirm deposit paid</button>
+                                        @endif
+                                    </td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="3" class="text-muted">Nobody is waiting for a deposit payment.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
             </div>
 
             <div class="card mb-3">
@@ -109,4 +134,15 @@
         @endif
     </div>
 </div>
+@endsection
+
+@section('import-scripts')
+<script>
+$(document).on('click', '.confirm-deposit', function () {
+    var btn = $(this).prop('disabled', true);
+    $.post('{{ route('resort.visa.WalletLedger.confirmDeposit') }}', {employee_id: btn.data('employee'), _token: '{{ csrf_token() }}'})
+        .done(function (res) { (res.success ? toastr.success : toastr.error)(res.message); if (res.success) { btn.closest('tr').remove(); } else { btn.prop('disabled', false); } })
+        .fail(function (xhr) { toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not confirm the deposit.'); btn.prop('disabled', false); });
+});
+</script>
 @endsection

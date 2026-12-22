@@ -68,7 +68,7 @@ class DataCatalog
             'datasets' => $list,
             'how_to'   => 'Call query_data with one dataset. List rows with `fields`, or summarise with `group_by` + `metrics` '
                 . '(count, count_distinct, sum, avg, min, max). Filters: {field, op, value}; ops ' . implode(', ', self::OPS)
-                . '. Dates are YYYY-MM-DD. Results are already limited to your resort and access.',
+                . '. Dates are YYYY-MM-DD. Results are already limited to your organization and access.',
         ];
     }
 
@@ -425,7 +425,7 @@ class DataCatalog
         $names = DB::table('resort_departments')->where('resort_id', $resortId)->pluck('name')->filter()->unique()->values();
         $missing = array_filter($asked, fn ($a) => !$names->contains(fn ($n) => stripos($n, $a) !== false));
         return $missing ? 'No department named ' . implode(' / ', array_map(fn ($m) => "'{$m}'", $missing))
-            . ' exists in this resort. Its departments are: ' . $names->implode(', ') . '.' : null;
+            . ' exists in this organization. Its departments are: ' . $names->implode(', ') . '.' : null;
     }
 
     private static function applyFilter(Builder $q, array $f, \Closure $sql, string $op, $value): void

@@ -6,7 +6,7 @@
 @if(session()->has('impersonated_by'))
     {{-- A super-admin "log in as resort" session: always show the way out. --}}
     <div class="admin-broadcast-bar" style="background:#f8d7da;color:#842029;display:flex;justify-content:space-between;align-items:center;padding:8px 16px;font-size:13px;">
-        <span>You are signed in to this resort from the super-admin console.</span>
+        <span>You are signed in to this organization from the super-admin console.</span>
         <a href="{{ route('endImpersonation') }}" style="color:#842029;font-weight:600;">End session</a>
     </div>
 @endif

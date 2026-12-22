@@ -17,7 +17,7 @@ class EnsureResortModuleEnabled
     {
         $user = Auth::guard('api')->user();
         if ($user && $user->resort_id && !Common::moduleEnabled((int) $user->resort_id, $moduleKey)) {
-            return response()->json(['success' => false, 'message' => 'This module is not enabled for your resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'This module is not enabled for your organization.'], 403);
         }
         return $next($request);
     }

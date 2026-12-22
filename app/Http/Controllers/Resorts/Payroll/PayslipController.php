@@ -337,7 +337,7 @@ class PayslipController extends Controller
             ->first();
 
         if (!$employee || !$employee->resortAdmin) {
-            return response()->json(['success' => false, 'message' => 'Employee not found or not assigned to any resort.']);
+            return response()->json(['success' => false, 'message' => 'Employee not found or not assigned to any organization.']);
         }
 
         $payroll = Payroll::with([

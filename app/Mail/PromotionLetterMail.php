@@ -45,7 +45,7 @@ class PromotionLetterMail extends Mailable
 
         // If template doesn't exist, return an error (you could handle this differently as well)
         if (!$template) {
-            return response()->json(['error' => 'Template not found for this resort and type.'], 404);
+            return response()->json(['error' => 'Template not found for this organization and type.'], 404);
         }
         $subject = $template->subject ?? 'Promotion Letter'; // Default subject if not set in template
 

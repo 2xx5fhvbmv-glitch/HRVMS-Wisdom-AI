@@ -1725,7 +1725,7 @@ class BudgetController extends Controller
         // resort-admin could read another resort's full consolidated budget
         // by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            abort(403, 'You do not have access to this resort.');
+            abort(403, 'You do not have access to this organization.');
         }
 
         // This URL is the AJAX data endpoint of the Consolidated Budget
@@ -3380,7 +3380,7 @@ class BudgetController extends Controller
         // resort-admin could write another resort's budget-cost
         // configuration by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            return response()->json(['success' => false, 'message' => 'You do not have access to this resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'You do not have access to this organization.'], 403);
         }
 
         // W-03: cost configuration is explicitly excluded from the
@@ -3693,7 +3693,7 @@ class BudgetController extends Controller
         // resort-admin could read another resort's budget-cost
         // configuration by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            return response()->json(['success' => false, 'message' => 'You do not have access to this resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'You do not have access to this organization.'], 403);
         }
 
         // W-03: cost configuration is HR/Finance only — see saveBudgetCostAssignment() above.

@@ -257,7 +257,7 @@ class MonthlyCheckInController extends Controller
             'comment'                                       =>  'required',
            'learning_manager_id'                            =>  'required_with:tranining_id',
             ], [
-            'Meeting_Place.unique'                          =>  'The Category Name ":input" already exists for this resort.',
+            'Meeting_Place.unique'                          =>  'The Category Name ":input" already exists for this organization.',
             'Area_of_Improvement'                           =>  'Please Enter Area of Imporvement.',
             'Time_Line.required'                            =>  'Please Enter Time Line',
             'learning_manager_id.required_with'               =>  'Learning Manager is required when a training is selected.',

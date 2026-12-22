@@ -1971,7 +1971,7 @@ class SalaryIncrementController extends Controller
             ->first();
 
         if (!$template) {
-            return response()->json(['success' => false, 'message' => 'Salary Increment letter template not found for this resort. Please create one in Letter Templates (type: salary_increment).'], 404);
+            return response()->json(['success' => false, 'message' => 'Salary Increment letter template not found for this organization. Please create one in Letter Templates (type: salary_increment).'], 404);
         }
 
         $resort = Resort::findOrFail($increment->resort_id);
@@ -2052,7 +2052,7 @@ class SalaryIncrementController extends Controller
             ->first();
 
         if (!$template) {
-            abort(404, 'Salary Increment letter template not found for this resort. Please create one in Letter Templates (type: salary_increment).');
+            abort(404, 'Salary Increment letter template not found for this organization. Please create one in Letter Templates (type: salary_increment).');
         }
 
         $resort = Resort::findOrFail($increment->resort_id);

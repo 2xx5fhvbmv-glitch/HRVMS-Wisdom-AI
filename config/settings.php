@@ -1120,5 +1120,9 @@ return [
 		'Zulu' => 'Zulu - South Africa',
 	],
 
+	// Client CR 10: modules hidden in Super Admin > Permissions' Non-hospitality view (display only — stored ticks are kept).
+	// ponytail: default guess until the client confirms the split (question 10.1).
+	'hospitality_only_modules' => ['Accommodation', 'SOS'],
+
 	];
 ?>

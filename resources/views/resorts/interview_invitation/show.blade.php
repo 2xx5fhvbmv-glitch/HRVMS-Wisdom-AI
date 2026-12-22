@@ -121,7 +121,7 @@
                             <input type="radio" name="selected_slot" value="{{ $index }}" style="width:18px;height:18px;accent-color:#004552;" {{ $index === 0 ? 'checked' : '' }}>
                             <div style="flex:1;">
                                 <div style="font-size:14px;font-weight:600;color:#333;">{{ $applicantTimes[$index] ?? $resortTime }} <span style="font-weight:400;color:#888;">(Your Time)</span></div>
-                                <div style="font-size:12px;color:#666;">Resort Time: {{ $resortTime }}</div>
+                                <div style="font-size:12px;color:#666;">Organization Time: {{ $resortTime }}</div>
                             </div>
                         </label>
                     @endforeach
@@ -134,7 +134,7 @@
             @else
                 {{-- Single time slot: show as before --}}
                 <div class="detail-row">
-                    <span class="detail-label">Resort Time</span>
+                    <span class="detail-label">Organization Time</span>
                     <span class="detail-value">{{ $interview->ResortInterviewtime }}</span>
                 </div>
                 <div class="detail-row">

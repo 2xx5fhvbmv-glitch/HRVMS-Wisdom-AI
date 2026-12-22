@@ -1288,7 +1288,7 @@ class PromotionController extends Controller
         }
         $pdf = self::buildLetterPdf($promotion, $type);
         if (!$pdf) {
-            return 'Template not found for this resort and type.';
+            return 'Template not found for this organization and type.';
         }
         $pdfPath = 'letters/promotion_' . $type . '_' . $promotion->employee->id . '.pdf';
         Storage::put($pdfPath, $pdf->output());
@@ -1328,7 +1328,7 @@ class PromotionController extends Controller
 
         $pdf = self::buildLetterPdf($promotion, 'promotion');
         if (!$pdf) {
-            abort(404, 'Template not found for this resort and type.');
+            abort(404, 'Template not found for this organization and type.');
         }
 
         return $pdf->download('Promotion_Letter_' . ($promotion->employee->Emp_id ?? $promotion->id) . '.pdf');

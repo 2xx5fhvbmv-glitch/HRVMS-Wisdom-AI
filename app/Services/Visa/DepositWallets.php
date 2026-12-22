@@ -77,6 +77,29 @@ class DepositWallets
     }
 
     /**
+     * Client CR 3: the deposit payment for this employee is confirmed — what is reserved for them moves Reserved ->
+     * Deposited. Nothing reserved (hired before the ledger, or never reserved): $amount moves from Available instead.
+     * Once per employee (source = employee id). Fees never come through here. Returns false when nothing moved.
+     */
+    public static function confirmDeposit(int $resortId, int $employeeId, ?float $amount = null, ?int $createdBy = null): bool
+    {
+        if (!self::enabled($resortId)) {
+            return false;
+        }
+        $reserved = self::heldBy($resortId, $employeeId)['reserved'] ?? 0;
+        return $reserved > 0
+            ? self::move($resortId, 'reserved', 'deposited', $reserved, 'deposit_paid', $employeeId, 'employees', $employeeId, $createdBy)
+            : self::move($resortId, 'available', 'deposited', (float) $amount, 'deposit_paid', $employeeId, 'employees', $employeeId, $createdBy);
+    }
+
+    /** Employees with money reserved and no deposit payment confirmed yet: [employee_id => reserved amount]. */
+    public static function awaitingDeposit(int $resortId): array
+    {
+        $ids = DB::table('visa_deposit_movements')->where('resort_id', $resortId)->where('to_state', 'reserved')->distinct()->pluck('employee_id')->filter();
+        return $ids->mapWithKeys(fn ($id) => [(int) $id => self::heldBy($resortId, (int) $id)['reserved'] ?? 0])->filter(fn ($v) => $v > 0)->all();
+    }
+
+    /**
      * On exit: what the employee still holds (reserved or deposited) becomes Refund pending. Employees from before the
      * ledger have no movements; their legacy deposit (total_expensess_since_joings.Deposit_Amt) is taken as Deposited.
      * ponytail: one exit per employee (source = employee id); a re-hire needs its own source id.

@@ -111,7 +111,7 @@ class DocumentSorter
             $mime = ['jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp'][$ext] ?? 'application/pdf';
             $readable = in_array($ext, ['pdf', 'jpg', 'jpeg', 'png', 'webp'], true); // vision models read only these
             $read = $readable && $bytes !== '' && Common::moduleEnabled($resortId, 'file-management') ? AiComplete::complete('files.classify', $resortId,
-                'You sort HR documents of resort employees. Output only what the document shows; null for anything you cannot read.',
+                'You sort HR documents of organization employees. Output only what the document shows; null for anything you cannot read.',
                 'Classify the attached document. doc_type must be one of: ' . implode(', ', array_keys(self::TYPES)) . '. person_name = whose document it is.',
                 '{"doc_type": "", "person_name": "", "passport_number": "", "document_number": ""}',
                 ['bytes' => $bytes, 'mime' => $mime, 'name' => $fileName]) : null;

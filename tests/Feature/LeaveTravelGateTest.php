@@ -55,6 +55,7 @@ class LeaveTravelGateTest extends TestCase
             'visa_expiry_date' => now()->addYears(2)->toDateString(), 'work_permit_expiry_date' => now()->addYears(2)->toDateString(),
         ]);
         $this->worker = $worker->fresh();
+        $this->passportExpires(now()->addYears(3)); // CR 2: a missing passport is flagged now, so give the worker one
 
         $grade = Common::resolveEmpGrade($this->resortId, $this->worker->rank, $this->worker->benefit_grid_level);
         $catId = (int) DB::table('resort_benifit_grid as g')->join('resort_benefit_grid_child as c', 'c.benefit_grid_id', '=', 'g.id')
@@ -245,5 +246,48 @@ class LeaveTravelGateTest extends TestCase
 
         LeaveTravelGate::onApproved($leave->fresh());
         $this->assertSame(1, Task::where('source_type', 'leave')->where('source_id', $leave->id)->count(), 'repeat trigger dedupes');
+    }
+
+    public function test_passport_has_its_own_configurable_buffer()
+    {
+        $this->passportExpires($this->to->copy()->addDays(100));        // fine for a 30-day permit buffer, not for 180 days
+        $this->permitExpires($this->to->copy()->addDays(100));
+        $this->assertSame(180, (int) PolicyResolver::get('leave.passport_buffer_days', $this->worker));
+        $warnings = $this->check();
+        $this->assertSame(['Passport'], array_column($warnings, 'doc'));
+        $this->assertSame('inside_buffer', $warnings[0]['status']);
+
+        PolicyValue::create(['resort_id' => $this->resortId, 'policy_key' => 'leave.passport_buffer_days', 'scope_type' => 'tenant', 'scope_id' => null, 'value' => 90]);
+        PolicyResolver::flush();
+        $this->assertSame([], $this->check(), '100 days after return is outside a 90-day passport buffer');
+    }
+
+    public function test_a_document_with_no_expiry_on_record_is_flagged()
+    {
+        DB::table('visa_employee_expiry_data')->where('employee_id', $this->worker->id)->where('DocumentName', 'Passport_Copy')->delete();
+        Once::flush();
+        $warnings = $this->check();
+        $this->assertSame([['doc' => 'Passport', 'expiry_date' => null, 'days_after_return' => null, 'status' => 'missing',
+            'message' => 'Passport has no expiry date on record']], $warnings);
+        $this->assertSame('Passport has no expiry date on record', LeaveTravelGate::describe($warnings));
+    }
+
+    public function test_web_apply_form_warns_before_submitting()
+    {
+        $this->passportExpires($this->to->copy()->addDays(3));
+        $leavesBefore = EmployeeLeave::where('emp_id', $this->worker->id)->count();
+        $r = $this->web($this->worker)->postJson(route('leave.travel-check'), [
+            'leave_category_id' => $this->category->id, 'from_date' => $this->from->format('d/m/Y'), 'to_date' => $this->to->format('d/m/Y'),
+        ])->assertOk();
+        $this->assertSame('Passport', $r->json('travel_warnings.0.doc'));
+        $this->assertStringContainsString('Passport expires soon after return', $r->json('text'));
+        $this->assertSame($leavesBefore, EmployeeLeave::where('emp_id', $this->worker->id)->count(), 'a check never creates a leave');
+
+        // Applying for someone outside your scope returns nothing about them.
+        $other = Employee::where('resort_id', $this->resortId)->where('Dept_id', '!=', $this->worker->Dept_id)->where('status', 'Active')->orderBy('id')->firstOrFail();
+        $this->web($this->worker)->postJson(route('leave.travel-check'), [
+            'leave_category_id' => $this->category->id, 'from_date' => $this->from->format('d/m/Y'), 'to_date' => $this->to->format('d/m/Y'),
+            'apply_for_employee_id' => $other->id,
+        ])->assertOk()->assertJsonPath('travel_warnings', []);
     }
 }

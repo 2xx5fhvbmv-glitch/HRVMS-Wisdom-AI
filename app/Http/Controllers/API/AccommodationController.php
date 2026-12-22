@@ -2505,7 +2505,7 @@ class AccommodationController extends Controller
             if ($action == 'Approved' && !$engineeringDepHOD) {
                 return response()->json([
                     'status'                                =>  false,
-                    'message'                               =>  'No Engineering Department Head is configured for this resort. Please assign an employee with the Engineering Department Head rank before approving maintenance requests.',
+                    'message'                               =>  'No Engineering Department Head is configured for this organization. Please assign an employee with the Engineering Department Head rank before approving maintenance requests.',
                 ], 200);
             }
 

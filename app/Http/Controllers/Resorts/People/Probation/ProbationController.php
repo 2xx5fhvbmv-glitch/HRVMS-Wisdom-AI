@@ -794,7 +794,7 @@ class ProbationController extends Controller
                     'content' => 'required',
                 ], [
                     'type.required' => 'The type field is required.',
-                    'type.unique' => 'The type already exists for this resort.',
+                    'type.unique' => 'The type already exists for this organization.',
                     'subject.required' => 'The Subject is required.',
                     'content.required' => 'The Content is required.',
                 ]);
@@ -834,7 +834,7 @@ class ProbationController extends Controller
                     'content' => 'required',
                 ], [
                     'type.required' => 'The Type field is required.',
-                    'type.unique' => 'The type already exists for this resort.',
+                    'type.unique' => 'The type already exists for this organization.',
                     'subject.required' => 'The Subject is required.',
                     'content.required' => 'The Content is required.',
                 ]);
@@ -963,7 +963,7 @@ class ProbationController extends Controller
         ->first();
 
         if (!$template) {
-            return response()->json(['error' => 'Template not found for this resort and type.'], 404);
+            return response()->json(['error' => 'Template not found for this organization and type.'], 404);
         }
         // Probation end: the explicit column, else joining_date + 3 months
         // (Carbon::parse(null) would otherwise put today's date in the letter).

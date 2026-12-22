@@ -1,5 +1,5 @@
 @extends('admin.layouts.app')
-@section('page_tab_title', 'Resort Data Setup')
+@section('page_tab_title', 'Organization Data Setup')
 
 @section('content')
 <div class="content-wrapper">
@@ -7,16 +7,16 @@
     <div class="container-fluid">
       <div class="card">
         <div class="card-header">
-          <h1>Resort Data Setup</h1>
-          <p class="text-muted mb-0">Load a new resort's divisions, departments, sections, positions, staff and attendance from the exports of their previous HR system.</p>
+          <h1>Organization Data Setup</h1>
+          <p class="text-muted mb-0">Load a new organization's divisions, departments, sections, positions, staff and attendance from the exports of their previous HR system.</p>
         </div>
         <div class="card-body">
           <div class="table-responsive">
             <table id="datatable" class="table table-bordered table-hover">
               <thead>
                 <tr>
-                  <th>Resort ID</th>
-                  <th>Resort Name</th>
+                  <th>Organization ID</th>
+                  <th>Organization Name</th>
                   <th>Status</th>
                   <th>Employees</th>
                   <th>Data Setup</th>

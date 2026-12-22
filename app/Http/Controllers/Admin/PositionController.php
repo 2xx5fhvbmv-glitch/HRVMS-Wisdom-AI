@@ -362,7 +362,7 @@ class PositionController extends Controller
             'Security',
             'Special Features',
             'Settings',
-            'Resort Profile',
+            'Organization Profile',
             'Roles And Permission'
         ];
 

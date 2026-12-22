@@ -146,7 +146,7 @@ class CasualInternEmployeeImport implements ToModel, WithHeadingRow
             ->where('resort_id', $this->resort->resort_id)
             ->first();
         if (!$reportingEmployee) {
-            $this->addError($excelRowNumber, $row, "ReportingManagerEmpId '{$reportingEmpCode}' does not match an existing employee in this resort.");
+            $this->addError($excelRowNumber, $row, "ReportingManagerEmpId '{$reportingEmpCode}' does not match an existing employee in this organization.");
             return null;
         }
 

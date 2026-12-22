@@ -312,7 +312,7 @@ class ResortDataSetupTest extends TestCase
         // Prefix shared with another resort → blocked.
         $taken = DB::table('resorts')->where('id', '!=', $this->resortId)->whereNotNull('resort_prefix')->where('resort_prefix', '!=', '')->first();
         DB::table('resorts')->where('id', $this->resortId)->update(['resort_prefix' => $taken->resort_prefix]);
-        $this->post($this->url('validate'))->assertOk()->assertSee("Resort Prefix {$taken->resort_prefix} is also used by", false);
+        $this->post($this->url('validate'))->assertOk()->assertSee("Organization Prefix {$taken->resort_prefix} is also used by", false);
 
         // Unique prefix, but one resulting ID already exists in another resort → that row is blocked.
         DB::table('resorts')->where('id', $this->resortId)->update(['resort_prefix' => 'RDST']);

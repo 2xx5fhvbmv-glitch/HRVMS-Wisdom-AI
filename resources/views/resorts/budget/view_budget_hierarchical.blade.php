@@ -672,7 +672,7 @@
                     @endforeach
                 @else
                     <div class="alert alert-info">
-                        <p>No divisions found for this resort.</p>
+                        <p>No divisions found for this organization.</p>
                     </div>
                 @endif
             </div>

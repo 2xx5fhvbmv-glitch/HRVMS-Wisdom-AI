@@ -68,7 +68,7 @@ class DashboardController extends Controller
 
         // Resort name for the Reconciliation card heading (was hardcoded
         // "Four Season's"). Falls back gracefully if the relation is missing.
-        $resortName = optional(optional($this->resort)->resort)->resort_name ?? 'Resort';
+        $resortName = optional(optional($this->resort)->resort)->resort_name ?? 'Organization';
 
         $visaInsights = $this->getCachedVisaInsights($this->resort->resort_id);
 

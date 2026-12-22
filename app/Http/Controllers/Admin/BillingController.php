@@ -43,7 +43,7 @@ class BillingController extends Controller
         $data = $request->validate(['resort_id' => 'required|integer', 'month' => 'nullable|date_format:Y-m']);
         $subscription = DB::table('subscriptions')->where('resort_id', $data['resort_id'])->first();
         if (!$subscription) {
-            return back()->withErrors(['resort_id' => 'Set up the resort\'s subscription first.']);
+            return back()->withErrors(['resort_id' => 'Set up the organization\'s subscription first.']);
         }
         $month = $data['month'] ? \Carbon\Carbon::createFromFormat('Y-m-d', $data['month'] . '-01') : now();
         $id = Billing::generate($subscription, $month);

@@ -224,7 +224,7 @@ class Common
             ->count();
 
         if ($active >= $limit) {
-            return "Employee limit reached ({$active} / {$limit}). Contact the administrator to increase the resort's user limit.";
+            return "Employee limit reached ({$active} / {$limit}). Contact the administrator to increase the organization's user limit.";
         }
 
         return null;
@@ -1148,7 +1148,7 @@ class Common
 				'Security',
 				'Special Features',
 				'Settings',
-				'Resort Profile',
+				'Organization Profile',
 				'Roles And Permission'
 			];
 
@@ -5175,6 +5175,19 @@ class Common
         return $rank === 3
             || (in_array($rank, [1, 2], true) && self::isHRDepartment($employee->Dept_id ?? null))
             || self::holdsDesignatedHrPosition($employee);
+    }
+
+    /**
+     * Client CR 4: who may Verify & Confirm a new hire's login details — an HR manager: HR staff per isHR() or a
+     * manager (rank 4) of the HR department. An employee is required; the resort's master / super login is not an HR manager.
+     */
+    public static function isHrManager($employee = null): bool
+    {
+        $employee ??= \Auth::guard('resort-admin')->user()?->GetEmployee;
+        if (!$employee || !in_array($employee->status, Employee::LOGIN_ALLOWED_STATUSES, true)) {
+            return false;
+        }
+        return self::isHR($employee) || ((int) $employee->rank === 4 && self::isHRDepartment($employee->Dept_id ?? null));
     }
 
     /**
@@ -10325,6 +10338,34 @@ class Common
     }
 
     /**
+     * Client CR 11: ids of the modules the super admin gave the resort (Admin > Resorts > Permissions), plus Settings
+     * and Support, which hold the organization set-up and help pages and are never switched off.
+     */
+    public static function enabledModuleIds(int $resortId): array
+    {
+        return once(fn () => DB::table('resort_pagewise_permissions')->where('resort_id', $resortId)->distinct()->pluck('Module_id')
+            ->merge(DB::table('modules')->whereIn('module_name', ['Settings', 'Support'])->pluck('id'))
+            ->map(fn ($id) => (int) $id)->unique()->values()->all());
+    }
+
+    /**
+     * Client CR 11: the module a portal route belongs to — its own module_pages row, else the page that
+     * config/route_permissions.php maps it to. null = not bound to a module (login, notifications, master dashboards).
+     */
+    public static function routeModuleId(?string $routeName): ?int
+    {
+        if (!$routeName) {
+            return null;
+        }
+        $pages = once(fn () => DB::table('module_pages')->pluck('Module_Id', 'internal_route')->all());
+        $page = $routeName;
+        if (!isset($pages[$page])) {
+            $page = config('route_permissions.map')[$routeName][0] ?? null;
+        }
+        return $page !== null && isset($pages[$page]) ? (int) $pages[$page] : null;
+    }
+
+    /**
      * 'local' | 'expat' | null for a nationality, against the resort's people.local_nationality policy (default
      * 'Maldivian'). Empty nationality = null (unknown).
      */
@@ -10408,8 +10449,12 @@ class Common
         // M6: the maintenance calendar is HR / Engineering leaders only — off the menu (navbar and WAI's ModuleGuide) for others.
         $mayViewCalendar = \App\Http\Controllers\Resorts\Accommodation\EventController::mayViewCalendar($resortAdmin);
 
+        $enabledModules = self::enabledModuleIds((int) $resort_id); // CR 11: the super login used to see switched-off modules too
         $menu = [];
         foreach ($modules as $m) {
+            if (!in_array((int) $m->ModuleId, $enabledModules, true)) {
+                continue;
+            }
             $submenu = [];
             foreach ($allPages->get($m->ModuleId, collect()) as $page) {
                 if ($page->internal_route === 'resort.casualPayroll.index' && $casualPaymentModel !== 'direct_pay') {
@@ -11290,7 +11335,7 @@ class Common
         $is_secure = $is_secure ? 1 : 0;
 
         $Resort = Resort::where("id", $resort_id)->first();
-        if (!$Resort) return ['status' => false, 'msg' => 'Resort not found'];
+        if (!$Resort) return ['status' => false, 'msg' => 'Organization not found'];
 
         $main_folder = $Resort->resort_id;
         ini_set('memory_limit', '-1');
@@ -12339,7 +12384,7 @@ class Common
 
         if (!$resort)
             {
-            return ['status' => false, 'message' => 'Resort not found'];
+            return ['status' => false, 'message' => 'Organization not found'];
         }
 
             $main_folder = $resort->resort_id;
@@ -12747,7 +12792,7 @@ class Common
         if (empty($tokens)) {
             return [
                 'success' => false,
-                'message' => 'No device tokens registered for this resort — at least one employee needs to have logged into the app first.',
+                'message' => 'No device tokens registered for this organization — at least one employee needs to have logged into the app first.',
                 'device_count' => 0,
                 'success_count' => 0,
                 'results' => [],
@@ -13123,6 +13168,10 @@ class Common
      */
     public static function findClinicStaff($resort_id)
     {
+        // Client CR 1: the clinic step on sick / maternity leave exists for hospitality clients only.
+        if (!DB::table('resorts')->where('id', $resort_id)->value('is_hospitality')) {
+            return null;
+        }
         return self::whereCanSignIn(Employee::where('resort_id', $resort_id)->where('rank', 12))
             ->select('id', 'rank')->orderBy('id')->first();
     }

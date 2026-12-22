@@ -1607,7 +1607,7 @@ class LeaveController extends Controller
             }
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 200);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 200);
             }
 
             if ($resortId) {
@@ -1758,7 +1758,7 @@ class LeaveController extends Controller
             }
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 200);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 200);
             }
 
             $resort_departments                         =   ResortDepartment::where('resort_id', $resortId)->where('status', 'active')->get();
@@ -1889,7 +1889,7 @@ class LeaveController extends Controller
             $leaveCatId     = $request->leave_cat_id;
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 200);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 200);
             }
 
             if ($request->filter        === 'weekly' || !$request->has('filter')) {
@@ -2091,7 +2091,7 @@ class LeaveController extends Controller
             }
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 200);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 200);
             }
 
             if ($resortId) {
@@ -3306,7 +3306,7 @@ class LeaveController extends Controller
             $isHOD          = ($available_rank === "HOD");
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 403);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 403);
             }
 
             if ($request->filter        === 'weekly' || !$request->has('filter')) {
@@ -3515,7 +3515,7 @@ class LeaveController extends Controller
             }
 
             if (!$resortId) {
-                return response()->json(['success' => false, 'message' => 'Invalid resort ID.'], 200);
+                return response()->json(['success' => false, 'message' => 'Invalid organization ID.'], 200);
             }
 
             if ($resortId) {

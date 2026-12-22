@@ -229,7 +229,7 @@ class ResignationController extends Controller
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => 'No HR contact is configured for this resort. Please contact HR directly to submit your resignation.',
+                    'message' => 'No HR contact is configured for this organization. Please contact HR directly to submit your resignation.',
                 ], 422);
             }
 

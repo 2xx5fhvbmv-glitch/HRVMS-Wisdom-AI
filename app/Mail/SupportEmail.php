@@ -39,7 +39,7 @@ class SupportEmail extends Mailable
                     $emailTemplate->subject : 'New Support Ticket from [Employee Name]-[Resort Name]';
 
         $defaultBody = "<p>New Support Ticket Raised</p>]<br>
-                        <p><strong>Resort Name:</strong>[Resort Name]</p>]<br>
+                        <p><strong>Organization Name:</strong>[Resort Name]</p>]<br>
                         <p><strong>Employee Name:</strong>[Employee Name]</p>]<br>
                         <p><strong>Subject:</strong>[Subject]</p>]<br>
                         <p><strong>Description:</strong>[Description]</p>]<br>

@@ -9,7 +9,7 @@
       <div class="card">
         <div class="card-header"><h1 class="mb-0">Demo ENV</h1></div>
         <div class="card-body">
-          <p class="mb-1">A demo resort with ~100 employees and 12 months of linked data in every module, generated relative to today.
+          <p class="mb-1">A demo organization with ~100 employees and 12 months of linked data in every module, generated relative to today.
             Clients can use it freely — <strong>nothing is wiped except by the reset below.</strong></p>
           <p class="text-muted mb-0">Demo logins use the <code>{{ '@' . config('demo.login_domain') }}</code> addresses and the password from <code>DEMO_PASSWORD</code>.
             Every email the demo sends goes only to <code>{{ config('demo.mail_to') }}</code>, marked with who it was meant for.</p>
@@ -35,11 +35,11 @@
       <div class="row">
         <div class="col-lg-6">
           <div class="card">
-            <div class="card-header"><h3 class="card-title">Demo resort</h3></div>
+            <div class="card-header"><h3 class="card-title">Demo organization</h3></div>
             <div class="card-body">
               @if($resort)
                 <dl class="row mb-0">
-                  <dt class="col-sm-4">Name</dt><dd class="col-sm-8">{{ $resort->resort_name }} <small class="text-muted">(rename / logo: Resorts → Edit)</small></dd>
+                  <dt class="col-sm-4">Name</dt><dd class="col-sm-8">{{ $resort->resort_name }} <small class="text-muted">(rename / logo: Organizations → Edit)</small></dd>
                   <dt class="col-sm-4">Code</dt><dd class="col-sm-8"><code>{{ $resort->resort_id }}</code></dd>
                   <dt class="col-sm-4">Employees</dt><dd class="col-sm-8">{{ $counts['employees'] }}</dd>
                   <dt class="col-sm-4">Logins</dt><dd class="col-sm-8">{{ $counts['logins'] }}</dd>
@@ -54,7 +54,7 @@
             <div class="card-header"><h3 class="card-title"><i class="fas fa-undo"></i> Reset Demo ENV</h3></div>
             <div class="card-body">
               <p>Deletes <strong>all</strong> Demo ENV data — including everything clients changed — and builds it again with fresh dates.
-                Only the demo resort is touched. You will be asked to confirm your password and authentication code.</p>
+                Only the demo organization is touched. You will be asked to confirm your password and authentication code.</p>
               <form method="post" action="{{ route('admin.demo_env.reset') }}" onsubmit="return confirm('Wipe and rebuild Demo ENV now?');">
                 @csrf
                 <div class="form-group">

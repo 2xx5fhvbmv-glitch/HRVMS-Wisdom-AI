@@ -204,7 +204,7 @@ class OnboardingController extends Controller
         if (!$applicant) {
             return response()->json([
                 'success' => false,
-                'message' => 'Applicant not found for this resort.',
+                'message' => 'Applicant not found for this organization.',
             ], 404);
         }
 
@@ -521,7 +521,7 @@ class OnboardingController extends Controller
             return response()->json([
                 'success' => false,
                 'message' => 'No "' . ($type === 'supervisor_line' ? 'Supervisor / Line' : 'Manager & Above')
-                    . '" itinerary template is configured for this resort.',
+                    . '" itinerary template is configured for this organization.',
             ], 404);
         }
 
@@ -1853,6 +1853,21 @@ class OnboardingController extends Controller
         } catch (\Exception $e) {
             return redirect()->back()->with('error', 'Unable to find itinerary.');
         }
+    }
+
+    /** Client CR 4: an HR manager verifies the hire's onboarding and confirms — the login details go out now. */
+    public function verifyCredentials(Request $request)
+    {
+        $verifier = $this->resort->GetEmployee ?? null;
+        if (!Common::isHrManager($verifier)) {
+            return response()->json(['success' => false, 'message' => 'Only an HR manager can verify and confirm login details.'], 403);
+        }
+        $employee = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)->find((int) $request->employee_id);
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
+        }
+        $result = \App\Services\OnboardingService::verifyAndRelease($employee, $verifier, $this->resort->resort);
+        return response()->json(['success' => $result['ok'], 'message' => $result['message']]);
     }
 
     public function editItinerary($id)

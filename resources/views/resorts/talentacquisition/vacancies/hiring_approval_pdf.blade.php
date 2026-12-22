@@ -57,7 +57,7 @@
                     @endif
                 </td>
                 <td style="border:none; vertical-align:middle;">
-                    <p class="resort-name">{{ $resort->resort_name ?? 'Resort' }}</p>
+                    <p class="resort-name">{{ $resort->resort_name ?? 'Organization' }}</p>
                 </td>
             </tr>
         </table>
@@ -91,7 +91,7 @@
     </table>
 
     <p class="body-text">
-        This hiring request has completed the resort's full approval chain (HR, Finance and GM as
+        This hiring request has completed the organization's full approval chain (HR, Finance and GM as
         applicable). The approvers' signatures below confirm each stage's sign-off.
     </p>
 

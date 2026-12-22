@@ -22,7 +22,7 @@
                             @endforeach
                         </select>
                         @if ($isHr)
-                            <label class="text-nowrap"><input type="checkbox" name="all" value="1" @checked(request()->boolean('all')) onchange="this.form.submit()"> Whole resort</label>
+                            <label class="text-nowrap"><input type="checkbox" name="all" value="1" @checked(request()->boolean('all')) onchange="this.form.submit()"> Whole organization</label>
                         @endif
                     </form>
                 </div>

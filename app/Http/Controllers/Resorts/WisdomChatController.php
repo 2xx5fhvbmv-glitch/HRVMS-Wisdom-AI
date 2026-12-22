@@ -61,7 +61,7 @@ class WisdomChatController extends Controller
 
         $budget = Resort::whereKey($ctx['resort_id'])->value('wisdom_monthly_budget') ?? config('services.wisdom_ai.resort_monthly_budget');
         if ($budget > 0 && $this->monthSpend($ctx['resort_id']) >= $budget) {
-            return self::limited('resort_budget', "Your resort's monthly WAI allowance has been reached. Please contact your administrator.", $usage, (int) now()->diffInSeconds(now()->addMonthNoOverflow()->startOfMonth(), true));
+            return self::limited('resort_budget', "Your organization's monthly WAI allowance has been reached. Please contact your administrator.", $usage, (int) now()->diffInSeconds(now()->addMonthNoOverflow()->startOfMonth(), true));
         }
 
         $userId = Auth::guard('resort-admin')->id();
@@ -336,7 +336,7 @@ class WisdomChatController extends Controller
             return;
         }
         $html = sprintf(
-            "<p>Wisdom AI spend for %s (resort id %d) is USD %.2f this month, %d%% of its USD %.2f monthly budget.</p><p>AI calls stop at 100%%; raise the budget on the resort's edit page in the admin console.</p>",
+            "<p>Wisdom AI spend for %s (organization id %d) is USD %.2f this month, %d%% of its USD %.2f monthly budget.</p><p>AI calls stop at 100%%; raise the budget on the organization's edit page in the admin console.</p>",
             e($ctx['resort_name']), $ctx['resort_id'], $spent, (int) floor($spent / $budget * 100), $budget
         );
         Mail::send('emails.commonEmail', [

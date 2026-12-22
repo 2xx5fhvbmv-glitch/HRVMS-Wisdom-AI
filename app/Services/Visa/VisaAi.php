@@ -31,7 +31,7 @@ class VisaAi
             $facts['next_' . $days . '_days'] = ['total' => $w['total'], 'by_type' => array_map(fn ($t) => ['label' => $t['label'], 'amount' => $t['amount'], 'count' => $t['count']], $w['by_type'])];
         }
         $ai = AiComplete::queued('visa.forecast_narrative', $resortId,
-            'You summarise a resort\'s visa cash-flow forecast for HR in plain English. Use only the numbers given. 2-3 short sentences, amounts in MVR, no advice beyond what the numbers show.',
+            'You summarise an organization\'s visa cash-flow forecast for HR in plain English. Use only the numbers given. 2-3 short sentences, amounts in MVR, no advice beyond what the numbers show.',
             json_encode($facts), '{"summary": "2-3 sentences"}');
         $text = is_string($ai['summary'] ?? null) ? trim(strip_tags($ai['summary'])) : '';
         return $text !== '' ? ['text' => mb_substr($text, 0, 600), 'ai' => true] : ['text' => $fallback, 'ai' => false];

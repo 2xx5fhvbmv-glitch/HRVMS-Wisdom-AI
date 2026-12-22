@@ -30,6 +30,16 @@ class AcknowledgementController extends Controller
         return response()->json(['success' => true, 'message' => 'Accepted.', 'data' => $row], 201);
     }
 
+    /** Client CR item 5: documents I still have to sign (policy files carry no preview text; open them via the file list). */
+    public function pending()
+    {
+        $employee = Auth::guard('api')->user()?->GetEmployee;
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+        }
+        return response()->json(['success' => true, 'data' => AcknowledgementService::pendingFor($employee)]);
+    }
+
     public function index()
     {
         $employee = Auth::guard('api')->user()?->GetEmployee;

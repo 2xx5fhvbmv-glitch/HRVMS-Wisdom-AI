@@ -113,7 +113,7 @@
                             @endphp
                             
                             <tr>
-                                <th>Resort Transportation</th>
+                                <th>Organization Transportation</th>
                                 <td>{{$resortTransporationName}}</td>
                             </tr>
 

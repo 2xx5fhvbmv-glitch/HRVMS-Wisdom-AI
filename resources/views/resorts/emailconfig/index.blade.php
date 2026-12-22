@@ -15,7 +15,7 @@
             <div class="row justify-content-between g-3">
                 <div class="col-auto">
                     <div class="page-title">
-                        <span>Resort Pages</span>
+                        <span>Organization Pages</span>
                         <h1>Email Config</h1>
                     </div>
                 </div>
@@ -34,7 +34,7 @@
                     </div>
                 </div>
             </div>
-            <p class="text-muted px-3 mb-0">Configure this resort's own SMTP account. Once saved, every module (Leave, Payroll, Talent Acquisition, Incidents, etc.) sends email through it instead of the system default.</p>
+            <p class="text-muted px-3 mb-0">Configure this organization's own SMTP account. Once saved, every module (Leave, Payroll, Talent Acquisition, Incidents, etc.) sends email through it instead of the system default.</p>
             <p class="text-muted px-3 mb-0">Host, Username and Password must be a real, authenticated mail relay for the same domain used in "From Address" (e.g. a Gmail address needs <code>smtp.gmail.com</code> with a Gmail App Password for that exact mailbox) — otherwise strict mail providers (iCloud, Outlook) will mask or reject the sender.</p>
 
             <form method="POST" id="emailConfigForm" class="form-horizontal">
@@ -74,7 +74,7 @@
                     </div>
                     <div class="col-sm-6">
                         <label for="from_name" class="form-label">From Name</label>
-                        <input type="text" class="form-control" name="from_name" id="from_name" placeholder="e.g. Your Resort HR" value="{{ $config->from_name ?? '' }}">
+                        <input type="text" class="form-control" name="from_name" id="from_name" placeholder="e.g. Your Organization HR" value="{{ $config->from_name ?? '' }}">
                         <small class="text-muted">A display name only — not another email address.</small>
                     </div>
                 </div>

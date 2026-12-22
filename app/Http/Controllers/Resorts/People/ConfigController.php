@@ -56,7 +56,7 @@ class ConfigController extends Controller
                 ->exists();
     
             if ($exists) {
-                $errors["category_name.$index"] = ["The category '$name' already exists for this resort."];
+                $errors["category_name.$index"] = ["The category '$name' already exists for this organization."];
             }
         }
     
@@ -127,7 +127,7 @@ class ConfigController extends Controller
             ],
         ], [
             'name.required' => 'The Category Name field is required. Please write something.',
-            'name.unique' => 'The Category Name already exists for this resort.',
+            'name.unique' => 'The Category Name already exists for this organization.',
             'name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 

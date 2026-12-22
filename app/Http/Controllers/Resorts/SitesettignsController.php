@@ -249,7 +249,7 @@ class SitesettignsController extends Controller
             // N9 (run-4): resort-wide setting — same gate as UpdateSiteSettings,
             // and only the two values the header toggle / settings page send.
             if (!Common::checkRouteWisePermission('resort.sitesettings', config('settings.resort_permissions.edit'))) {
-                return response()->json(['success' => false, 'msg' => 'You are not authorized to change the resort currency.'], 403);
+                return response()->json(['success' => false, 'msg' => 'You are not authorized to change the organization currency.'], 403);
             }
             $validator = Validator::make($request->all(), [
 
@@ -271,7 +271,7 @@ class SitesettignsController extends Controller
                     $resource->update(['currency'=>$request->currency] );
                     $response['success'] = true;
 
-                    $response['msg'] ="Resort Currency Updated successfully";
+                    $response['msg'] ="Organization Currency Updated successfully";
                 }
                 else
                 {
@@ -434,7 +434,7 @@ class SitesettignsController extends Controller
             } else {
                 return response()->json([
                     'success' => false,
-                    'message' => 'Resort not found.'
+                    'message' => 'Organization not found.'
                 ], 404);
             }
         

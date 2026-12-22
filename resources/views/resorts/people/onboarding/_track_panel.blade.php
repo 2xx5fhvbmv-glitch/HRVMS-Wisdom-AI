@@ -1,14 +1,20 @@
 {{-- W4 onboarding track panel: readiness before credentials, team, roommates, do's & don'ts, pickup chat. $pack = OnboardingService::pack(). --}}
-@php $r = $pack['readiness']; @endphp
+@php $r = $pack['readiness']; $verified = $pack['credentials_verified'] ?? null; $canVerify = \App\Helpers\Common::isHrManager(); @endphp
 <div class="bg-themeGrayLight mb-md-4 mb-3" id="onboardingTrackPanel">
     <div class="card-title d-flex justify-content-between align-items-center flex-wrap gap-2">
         <h3 class="mb-0">Onboarding track:
             <span class="badge {{ $pack['track'] === 'local' ? 'badge-themeNew' : 'badge-themeSkyblue' }}">{{ ucfirst($pack['track']) }}</span>
             <small class="text-muted ms-2">Login: {{ $pack['credentials_channel'] === 'mobile' ? 'mobile app only' : 'web portal + mobile app' }}</small>
         </h3>
-        <button type="button" class="btn btn-themeBlue btn-sm" id="releaseCredentialsBtn" data-employee="{{ $employeeId }}" @disabled(!$r['ready'])>
-            Release login credentials
-        </button>
+        {{-- Client CR 4: login details go out only after an HR manager verifies the hire and confirms. --}}
+        @if($verified)
+            <span class="badge badge-themeSuccess">Verified &amp; confirmed{{ $verified['by'] ? ' by ' . $verified['by'] : '' }} · {{ \Carbon\Carbon::parse($verified['at'])->format('d M Y H:i') }}</span>
+        @else
+            <button type="button" class="btn btn-themeBlue btn-sm" id="releaseCredentialsBtn" data-employee="{{ $employeeId }}" @disabled(!$r['ready'] || !$canVerify)
+                title="{{ $canVerify ? 'Checks the hire is ready, records you as verifier and sends the login details' : 'Only an HR manager can verify and confirm' }}">
+                Verify &amp; confirm — send login details
+            </button>
+        @endif
     </div>
     <div class="row g-md-3 g-2">
         <div class="col-lg-4">
@@ -22,7 +28,7 @@
                         </li>
                     @endforeach
                 </ul>
-                @if(!$r['ready'])<small class="text-muted">Credentials stay on hold until everything is ready; each missing item is an HR task.</small>@endif
+                @if(!$r['ready'])<small class="text-muted">Login details stay on hold until everything is ready and an HR manager verifies &amp; confirms; each missing item is an HR task.</small>@endif
                 @if($pack['skipped_steps'])<small class="text-muted d-block mt-2">Skipped for a local hire: entry pass, flight ticket, do's &amp; don'ts.</small>@endif
             </div>
         </div>
@@ -81,8 +87,8 @@ document.addEventListener('DOMContentLoaded', function () {
     if (!btn) return;
     btn.addEventListener('click', function () {
         btn.disabled = true;
-        $.post('{{ route('people.employee.send-credentials') }}', {employee_id: btn.dataset.employee, _token: '{{ csrf_token() }}'})
-            .done(function (res) { (res.success ? toastr.success : toastr.error)(res.message); if (!res.success) btn.disabled = false; })
+        $.post('{{ route('people.onboarding.verifyCredentials') }}', {employee_id: btn.dataset.employee, _token: '{{ csrf_token() }}'})
+            .done(function (res) { (res.success ? toastr.success : toastr.error)(res.message); if (res.success) { btn.textContent = 'Verified & confirmed'; } else { btn.disabled = false; } })
             .fail(function (xhr) { toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not send credentials.'); btn.disabled = false; });
     });
 });

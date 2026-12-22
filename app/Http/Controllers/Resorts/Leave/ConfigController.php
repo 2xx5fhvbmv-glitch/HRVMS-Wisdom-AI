@@ -99,7 +99,7 @@ class ConfigController extends Controller
             && LeaveCategory::where('resort_id', $resort_id)->where('leave_type', 'Day Off')->exists()) {
             return response()->json([
                 'success' => false,
-                'message' => 'A "Day Off" category already exists for this resort and is system-managed — it cannot be duplicated.'
+                'message' => 'A "Day Off" category already exists for this organization and is system-managed — it cannot be duplicated.'
             ], 422);
         }
         if ($validatedData['leave_type'] === 'Day Off'

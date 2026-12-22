@@ -67,7 +67,7 @@ class FileManageController extends Controller
                                         'Folder_Name.required' => 'The folder name is required.',
                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                        'Folder_Name.unique' => 'The folder name already exists for this resort and folder type.',
+                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
                                    
                                     ]);
                                 }
@@ -87,7 +87,7 @@ class FileManageController extends Controller
                                                         'Folder_Name.required' => 'The folder name is required.',
                                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                                        'Folder_Name.unique' => 'The folder name already exists for this resort and folder type.',
+                                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
                                                         'Folder_Type.in' => 'The folder type must be "uncategorized".',
                                                     ]);
                 
@@ -1802,7 +1802,7 @@ class FileManageController extends Controller
                                         'Folder_Name.required' => 'The folder name is required.',
                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                        'Folder_Name.unique' => 'The folder name already exists for this resort and folder type.',
+                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
                                    
                                     ]);
                                 }
@@ -1822,7 +1822,7 @@ class FileManageController extends Controller
                                                         'Folder_Name.required' => 'The folder name is required.',
                                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                                        'Folder_Name.unique' => 'The folder name already exists for this resort and folder type.',
+                                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
                                                         'Folder_Type.in' => 'The folder type must be "categorized".',
                                                     ]);
                 

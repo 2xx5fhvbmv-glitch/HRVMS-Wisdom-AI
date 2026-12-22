@@ -1233,7 +1233,7 @@
                             <li><code class="insert-placeholder" data-placeholder="@{{Candidate_name}}">@{{Candidate_name}}</code> - The Department Name</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{Department_title}}">@{{Department_title}}</code> - The Department Name</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{position_title}}">@{{position_title}}</code> - The Position Name</li>
-                            <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the resort</li>
+                            <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the organization</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{Category_name}}">@{{Category_name}}</code> - Category Name</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{Offense }}">@{{Offense}}</code> - Offense Name</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{Priority_Level}}">@{{Priority_Level}}</code> - Priority Level</li>

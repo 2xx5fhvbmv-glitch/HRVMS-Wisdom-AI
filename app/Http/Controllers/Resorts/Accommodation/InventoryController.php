@@ -244,7 +244,7 @@ class InventoryController extends Controller
             'PurchageDate.*.required' => 'The Purchase Date field is required.',
             'PurchageDate.*.date' => 'The Purchase Date must be a valid date.',
             'ItemCode.*.required' => 'The Item Code field is required.',
-            'ItemCode.*.unique' => 'The Item Code already exists for this resort.',
+            'ItemCode.*.unique' => 'The Item Code already exists for this organization.',
             'MinStock.*.integer' => 'The Minimum Stock must be an integer.',
             'MinStock.*.min' => 'The Minimum Stock must be at least 0.',
         ]);

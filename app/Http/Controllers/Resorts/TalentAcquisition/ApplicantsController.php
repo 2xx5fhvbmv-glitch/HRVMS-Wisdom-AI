@@ -1402,7 +1402,7 @@ class ApplicantsController extends Controller
             $resort_details = Resort::find($Resort_id); // Use find() instead of where()->get() for a single result.
             // dd($resort_details);
             if (!$resort_details) {
-                return response()->json(['error' => 'Resort not found'], 404);
+                return response()->json(['error' => 'Organization not found'], 404);
             }
 
             // Every Applicant_form_data::find($ApplicantID) below is otherwise
@@ -1901,7 +1901,7 @@ class ApplicantsController extends Controller
 
 
         if (!$resort_details) {
-            return response()->json(['error' => 'Resort not found'], 404);
+            return response()->json(['error' => 'Organization not found'], 404);
         }
         $ApplicantID  =   base64_decode($request->ApplicantID);
         $applicantstatusid = $request->applicantstatusid;

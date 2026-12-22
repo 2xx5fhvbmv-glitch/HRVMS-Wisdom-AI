@@ -228,10 +228,37 @@ class WaveBVisaWalletTest extends TestCase
 
     public function test_wallet_ledger_page_is_behind_the_policy()
     {
-        $this->as('hr.manager')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('are off for this resort');
+        $this->as('hr.manager')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('are off for this organization');
         $this->policy('visa.wallet_ledger_enabled', true);
         $this->as('hr.manager')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('Fee liabilities')->assertSee('Withdrawn / Refund pending');
         $this->as('hod.fnb')->get('/resort/visa/wallet-ledger')->assertForbidden();
         $this->as('gm')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('Fee liabilities');
+    }
+
+    public function test_confirming_the_deposit_payment_moves_reserved_to_deposited()
+    {
+        $e = $this->expat();
+        $this->policy('visa.wallet_ledger_enabled', true);
+        DepositWallets::move($this->resortId, null, 'available', 10000, 'opening_balance', null, 'test', 1);
+        DepositWallets::reserveForHire($this->resortId, $e->id, 4000, 'test_hire', 7);
+        $this->assertSame([$e->id => 4000.0], DepositWallets::awaitingDeposit($this->resortId));
+
+        $this->as('hr.manager')->get('/resort/visa/wallet-ledger')->assertOk()->assertSee('Confirm deposit paid');
+        $this->as('gm')->get('/resort/visa/wallet-ledger')->assertOk()->assertDontSee('Confirm deposit paid');
+        $this->as('gm')->postJson(route('resort.visa.WalletLedger.confirmDeposit'), ['employee_id' => $e->id])->assertForbidden();
+
+        $this->as('hr.manager')->postJson(route('resort.visa.WalletLedger.confirmDeposit'), ['employee_id' => $e->id])->assertJson(['success' => true]);
+        $this->assertEquals(['available' => 6000.0, 'reserved' => 0.0, 'deposited' => 4000.0, 'refund_pending' => 0.0], DepositWallets::balances($this->resortId));
+        $this->assertSame([], DepositWallets::awaitingDeposit($this->resortId));
+        $this->as('hr.manager')->postJson(route('resort.visa.WalletLedger.confirmDeposit'), ['employee_id' => $e->id])->assertJson(['success' => false]);
+
+        // Exit afterwards releases the deposited amount.
+        $this->assertTrue(DepositWallets::releaseOnExit($this->resortId, $e->id));
+        $this->assertEquals(4000.0, DepositWallets::balances($this->resortId)['refund_pending']);
+
+        // Nobody reserved: an explicit amount comes from Available.
+        $other = $this->emp('supervisor');
+        $this->assertTrue(DepositWallets::confirmDeposit($this->resortId, $other->id, 1500));
+        $this->assertEquals(4500.0, DepositWallets::balances($this->resortId)['available']);
     }
 }

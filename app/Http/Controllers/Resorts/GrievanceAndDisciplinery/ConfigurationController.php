@@ -253,7 +253,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'DisciplinaryCategoryName.required' => 'The Category Name field is required. Please write something.',
-            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this resort.',
+            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this organization.',
             'DisciplinaryCategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -301,7 +301,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'DisciplinaryCategoryName.required' => 'The Category Name field is required. Please write something.',
-            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this resort.',
+            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this organization.',
             'DisciplinaryCategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -412,7 +412,7 @@ class ConfigurationController extends Controller
         ], [
             'disciplinary_cat_id.required' => 'Please Select Disciplinary Category.',
             'OffensesName.required' => 'The Offenses Name field is required. Please write something.',
-            'OffensesName.unique' => 'The Offenses Name already exists for this resort.',
+            'OffensesName.unique' => 'The Offenses Name already exists for this organization.',
             'OffensesName.max' => 'The maximum allowed length for the Offenses Name is 50 characters.',
         ]);
 
@@ -471,7 +471,7 @@ class ConfigurationController extends Controller
         ], [
             'disciplinary_cat_id.required' => 'Please Select Disciplinary Category.',
             'OffensesName.required' => 'The Offenses Name field is required. Please write something.',
-            'OffensesName.unique' => 'The Offenses Name already exists for this resort.',
+            'OffensesName.unique' => 'The Offenses Name already exists for this organization.',
             'OffensesName.max' => 'The maximum allowed length for the Offenses Name is 50 characters.',
         ]);
 
@@ -579,7 +579,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'ActionName.required' => 'The Action Name field is required. Please write something.',
-            'ActionName.unique' => 'The Action Name already exists for this resort.',
+            'ActionName.unique' => 'The Action Name already exists for this organization.',
             'ActionName.max' => 'The maximum allowed length for the Action Name is 50 characters.',
         ]);
 
@@ -628,7 +628,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'ActionName.required' => 'The Action Name field is required. Please write something.',
-            'ActionName.unique' => 'The Action Name already exists for this resort.',
+            'ActionName.unique' => 'The Action Name already exists for this organization.',
             'ActionName.max' => 'The maximum allowed length for the Action Name is 50 characters.',
         ]);
 
@@ -737,7 +737,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'SeverityName.required' => 'The Severity Name field is required. Please write something.',
-            'SeverityName.unique' => 'The Severity Name already exists for this resort.',
+            'SeverityName.unique' => 'The Severity Name already exists for this organization.',
             'SeverityName.max' => 'The maximum allowed length for the Severity Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -781,7 +781,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'SeverityName.required' => 'The Severity Name field is required. Please write something.',
-            'SeverityName.unique' => 'The Severity Name already exists for this resort.',
+            'SeverityName.unique' => 'The Severity Name already exists for this organization.',
             'SeverityName.max' => 'The maximum allowed length for the Severity Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -922,7 +922,7 @@ class ConfigurationController extends Controller
             {
                 return response()->json([
                     'success' => false,
-                    'error' => "The combination already exists for this resort.",
+                    'error' => "The combination already exists for this organization.",
                     'failed_data' => [
                         'Deciplinery_cat_id' => $Deciplinery_cat_id,
                         'Offenses_id' => $request->Offenses_id[$key],
@@ -1060,7 +1060,7 @@ class ConfigurationController extends Controller
             {
                 return response()->json([
                     'success' => false,
-                    'error' => "The combination already exists for this resort.",
+                    'error' => "The combination already exists for this organization.",
                     'failed_data' => [
                         'Deciplinery_cat_id' => $Deciplinery_cat_id,
                         'Offenses_id' => $request->Offenses_id[$key],
@@ -1168,7 +1168,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Latter_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-                'Latter_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+                'Latter_Temp_name.unique' => 'The Templete Name already exists for this organization.',
                 'Latter_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -1210,7 +1210,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Latter_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-                'Latter_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+                'Latter_Temp_name.unique' => 'The Templete Name already exists for this organization.',
                 'Latter_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -1351,7 +1351,7 @@ class ConfigurationController extends Controller
                             ->where('CommitteeName', $value)
                             ->exists();
                         if ($exists) {
-                            $fail("The committee name '$value' already exists in this resort.");
+                            $fail("The committee name '$value' already exists in this organization.");
                         }
                     }
                 }
@@ -1504,7 +1504,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The committee name '$value' already exists in this resort.");
+                        $fail("The committee name '$value' already exists in this organization.");
                     }
                 }
             ],
@@ -1638,7 +1638,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Hearing_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-            'Hearing_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+            'Hearing_Temp_name.unique' => 'The Templete Name already exists for this organization.',
             'Hearing_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -1720,7 +1720,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The category ID '$decodedValue' with rule '$Del_Rule' already exists for this resort.");
+                        $fail("The category ID '$decodedValue' with rule '$Del_Rule' already exists for this organization.");
                     }
                 }
             ],
@@ -1787,7 +1787,7 @@ class ConfigurationController extends Controller
             if ($valid !== count($ids)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'One or more selected key personnel do not belong to this resort.',
+                    'message' => 'One or more selected key personnel do not belong to this organization.',
                 ], 422);
             }
         }
@@ -2108,7 +2108,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Category_Name.required' => 'The Category Name field is required. Please write something.',
-            'Category_Name.unique' => 'The Category Name already exists for this resort.',
+            'Category_Name.unique' => 'The Category Name already exists for this organization.',
             'Category_Name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -2156,7 +2156,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Category_Name.required' => 'The Category Name field is required. Please write something.',
-            'Category_Name.unique' => 'The Category Name already exists for this resort.',
+            'Category_Name.unique' => 'The Category Name already exists for this organization.',
             'Category_Name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -2241,7 +2241,7 @@ class ConfigurationController extends Controller
         ], [
             'Grievance_Cat_id.required' => 'Please Select Grievance Category.',
             'Sub_Category_Name.required' => 'The Sub Category Name field is required. Please write something.',
-            'Sub_Category_Name.unique' => 'The Sub Category Name already exists for this resort.',
+            'Sub_Category_Name.unique' => 'The Sub Category Name already exists for this organization.',
             'Sub_Category_Name.max' => 'The maximum allowed length for the Sub Category Name is 50 characters.',
         ]);
 
@@ -2332,7 +2332,7 @@ class ConfigurationController extends Controller
         ], [
             'Grievance_Cat_id.required' => 'Please Select Grievance Category.',
             'Sub_Category_Name.required' => 'The Sub Category  Name field is required. Please write something.',
-            'Sub_Category_Name.unique' => 'The Sub Category  Name already exists for this resort.',
+            'Sub_Category_Name.unique' => 'The Sub Category  Name already exists for this organization.',
             'Sub_Category_Name.max' => 'The maximum allowed length for the Sub Category Name is 50 characters.',
         ]);
 
@@ -2702,7 +2702,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $validator->errors()->add("Grievance_Cat_id.$index","This Category with delegation Rule already exists for this resort.");
+                        $validator->errors()->add("Grievance_Cat_id.$index","This Category with delegation Rule already exists for this organization.");
                     }
                 }
             }
@@ -2814,7 +2814,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $validator->errors()->add("Grievance_Cat_id","This Category with delegation Rule already exists for this resort.");
+                        $validator->errors()->add("Grievance_Cat_id","This Category with delegation Rule already exists for this organization.");
                     }
                 }
 
@@ -3031,7 +3031,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Grievance_Temp_name.required' => 'Please Enter Grievance Templete Name.',
-                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this resort.',
+                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this organization.',
             ]);
             if($validator->fails())
             {
@@ -3078,7 +3078,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Grievance_Temp_name.required' => 'Please Enter Grievance Templete Name.',
-                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this resort.',
+                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this organization.',
             ]);
             if($validator->fails())
             {
@@ -3244,7 +3244,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The category ID  with resolved duration $resolvedDuration already exists for this resort.");
+                        $fail("The category ID  with resolved duration $resolvedDuration already exists for this organization.");
                     }
                 }
             ],
@@ -3354,7 +3354,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The selected grievance category with resolved duration {$value} already exists for this resort.");
+                        $fail("The selected grievance category with resolved duration {$value} already exists for this organization.");
                     }
                 }
             ],
@@ -3443,7 +3443,7 @@ class ConfigurationController extends Controller
 
         ], [
             'Grivance_CommitteeName.required'  => 'The Grievance Committee Name is required.',
-            'Grivance_CommitteeName.unique'    => 'The Grievance Committee Name already exists for this resort. Please choose another name.',
+            'Grivance_CommitteeName.unique'    => 'The Grievance Committee Name already exists for this organization. Please choose another name.',
             'GrieanceCommitteeMembers.required' => 'At least one Committee Member is required.',
             'GrieanceCommitteeMembers.*.required' => 'Each Committee Member must be provided.',
             'GrieanceCommitteeMembers.*.integer'  => 'Each Committee Member must be a valid integer ID.',
@@ -3579,7 +3579,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The committee name '$value' already exists in this resort.");
+                        $fail("The committee name '$value' already exists in this organization.");
                     }
                 }
             ],
@@ -3738,7 +3738,7 @@ class ConfigurationController extends Controller
                     'content' => 'required',
                 ], [
                     'Action_id.required' => 'The Action Name field is required.',
-                    'Action_id.unique' => 'The Action Name already exists for this resort.',
+                    'Action_id.unique' => 'The Action Name already exists for this organization.',
                     'subject.required' => 'The Subject is required.',
                     'content.required' => 'The Content is required.',
                 ]);
@@ -3779,7 +3779,7 @@ class ConfigurationController extends Controller
                         'content' => 'required',
                     ], [
                         'Action_id.required' => 'The Action Name field is required.',
-                        'Action_id.unique' => 'The Action Name already exists for this resort.',
+                        'Action_id.unique' => 'The Action Name already exists for this organization.',
                         'subject.required' => 'The Subject is required.',
                         'content.required' => 'The Content is required.',
                     ]);

@@ -490,7 +490,7 @@
                                 <li><code class="insert-placeholder" data-placeholder="@{{date}}">@{{date}}</code> - Date</li>
                                 <li><code class="insert-placeholder" data-placeholder="@{{Department_title}}">@{{Department_title}}</code> - The Department Name</li>
                                 <li><code class="insert-placeholder" data-placeholder="@{{position_title}}">@{{position_title}}</code> - The Position Name</li>
-                                <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the resort</li>
+                                <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the organization</li>
                                 <li><code class="insert-placeholder" data-placeholder="@{{probation_end_date}}">@{{probation_end_date}}</code> - Probation End date</li>
                                 <li><code class="insert-placeholder" data-placeholder="@{{employment_type}}">@{{employment_type}}</code> - Employment Type</li>
                                 <li><code class="insert-placeholder" data-placeholder="@{{new_position}}">@{{new_position}}</code> - New Position</li>

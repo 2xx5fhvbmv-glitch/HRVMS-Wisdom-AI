@@ -124,7 +124,7 @@ class ConfigurationController extends Controller
             }else{
                 return response()->json([
                     'success'=> false,
-                    'message' => 'Category Name already exists for this resort. Please try again with a different name.',
+                    'message' => 'Category Name already exists for this organization. Please try again with a different name.',
                 ]);
                ; 
             }
@@ -158,7 +158,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category_name.required' => 'The Category Name field is required. Please write something.',
-            'category_name.unique' => 'The Category Name already exists for this resort.',
+            'category_name.unique' => 'The Category Name already exists for this organization.',
             'category_name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -460,7 +460,7 @@ class ConfigurationController extends Controller
         ], [
             'CommitteeName.required' => 'Committee Name is required.',
             'CommitteeName.*.required' => 'Each Committee Name is required.',
-            'CommitteeName.*.unique' => 'The Committee Name already exists for this resort.',
+            'CommitteeName.*.unique' => 'The Committee Name already exists for this organization.',
             'members.required' => 'At least one committee must have members.',
             'members.*.required' => 'Each committee must have at least one member.',
             'members.*.*.required' => 'Each member must be provided.',

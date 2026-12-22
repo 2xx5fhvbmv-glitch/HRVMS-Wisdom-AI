@@ -12,8 +12,9 @@ use App\Services\TaskService;
 use Carbon\Carbon;
 
 /**
- * W2 expat travel gate. Deterministic, no AI: before an expat travels on a travel-type leave, the work permit, visa
- * and passport must stay valid until the return date plus the leave.travel_buffer_days policy. A warning never blocks
+ * W2 expat travel gate. Deterministic, no AI: before an expat travels on a travel-type leave, the work permit and visa
+ * must stay valid until the return date plus the leave.travel_buffer_days policy, the passport until the return date plus
+ * leave.passport_buffer_days (client CR 2), and a document with no expiry on record is flagged too. A warning never blocks
  * the leave; it is stored on employees_leaves.travel_warnings for the approvers, HR and the first
  * non-clinic approver are told once on submission, and on final approval the HR head gets one high-priority renewal task.
  * Document dates come from Common::visaDocumentDates (the same source as the mobile profile's visa screen).
@@ -25,7 +26,7 @@ class LeaveTravelGate
 
     /**
      * @param LeaveCategory|int|null $category
-     * @return array<int, array{doc: string, expiry_date: string, days_after_return: int, status: string}>
+     * @return array<int, array{doc: string, expiry_date: ?string, days_after_return: ?int, status: string, message: string}>
      */
     public static function check(Employee $e, Carbon $from, Carbon $to, $category): array
     {
@@ -36,15 +37,18 @@ class LeaveTravelGate
         }
 
         $return = $to->copy()->startOfDay();
-        $buffer = (int) PolicyResolver::get('leave.travel_buffer_days', $e);
+        $docBuffer = (int) PolicyResolver::get('leave.travel_buffer_days', $e);
+        $passportBuffer = (int) (PolicyResolver::get('leave.passport_buffer_days', $e) ?? 180);
         $today = Carbon::today();
 
         $warnings = [];
         foreach (self::DOCS as $label => $key) {
             $expiry = Common::visaDocumentDates($e, $key)['expiry_date'] ?? null;
             if (!$expiry) {
-                continue;   // ponytail: a missing document is not flagged; the Visa module's own expiry screens cover gaps
+                $warnings[] = ['doc' => $label, 'expiry_date' => null, 'days_after_return' => null, 'status' => 'missing'];
+                continue;
             }
+            $buffer = $label === 'Passport' ? $passportBuffer : $docBuffer;
             $expiry = Carbon::parse($expiry)->startOfDay();
             if ($expiry->gt($return->copy()->addDays($buffer))) {
                 continue;
@@ -56,7 +60,8 @@ class LeaveTravelGate
                 'status' => $expiry->lt($today) ? 'already_expired' : ($expiry->lte($return) ? 'expires_during_leave' : 'inside_buffer'),
             ];
         }
-        return $warnings;
+        // A ready-to-show line per warning, so the mobile app needn't format dates or know the 'missing' status.
+        return array_map(fn ($w) => $w + ['message' => self::describe([$w])], $warnings);
     }
 
     /** Run the check for a just-created or just-edited leave and store the result on it (clears stale warnings). Returns the warnings. */
@@ -85,7 +90,8 @@ class LeaveTravelGate
     public static function describe(array $warnings): string
     {
         $status = ['already_expired' => 'already expired', 'expires_during_leave' => 'expires during the leave', 'inside_buffer' => 'expires soon after return'];
-        return implode('; ', array_map(fn ($w) => $w['doc'] . ' ' . ($status[$w['status']] ?? $w['status']) . ' (' . Carbon::parse($w['expiry_date'])->format('d M Y') . ')', $warnings));
+        return implode('; ', array_map(fn ($w) => empty($w['expiry_date']) ? $w['doc'] . ' has no expiry date on record'
+            : $w['doc'] . ' ' . ($status[$w['status']] ?? $w['status']) . ' (' . Carbon::parse($w['expiry_date'])->format('d M Y') . ')', $warnings));
     }
 
     /** HR heads (EXCOM / HOD of the HR department, active) — the same people Common::FindResortHR picks from. */

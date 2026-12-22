@@ -59,9 +59,9 @@ class ConfigurationController extends Controller
             $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
             return count($ids) === DB::table($table)->where('resort_id', $rid)->whereIn('id', $ids)->count();
         };
-        if (!$check('employees', $empIds)) return 'One or more selected employees are not in this resort.';
-        if (!$check('sos_role_management', $roleIds)) return 'One or more selected roles are not in this resort.';
-        if (!$check('sos_teams', $teamIds)) return 'The selected team is not in this resort.';
+        if (!$check('employees', $empIds)) return 'One or more selected employees are not in this organization.';
+        if (!$check('sos_role_management', $roleIds)) return 'One or more selected roles are not in this organization.';
+        if (!$check('sos_teams', $teamIds)) return 'The selected team is not in this organization.';
         return null;
     }
 
@@ -107,7 +107,7 @@ class ConfigurationController extends Controller
             ]
         );
 
-        $this->notifySosConfig([], 'SOS Emergency Contacts Updated', 'The resort emergency contact numbers (police / fire / MNDF) have been updated.');
+        $this->notifySosConfig([], 'SOS Emergency Contacts Updated', 'The organization emergency contact numbers (police / fire / MNDF) have been updated.');
 
         return response()->json([
             'success' => true,
@@ -152,7 +152,7 @@ class ConfigurationController extends Controller
                         ->exists();
         
                     if ($exists) {
-                        $validator->errors()->add("role_name.$index", "This Role is already exists for this resort.");
+                        $validator->errors()->add("role_name.$index", "This Role is already exists for this organization.");
                     }
                 }
             }
@@ -255,7 +255,7 @@ class ConfigurationController extends Controller
                             ->where('t1.name', $request->team_name)
                             ->exists();
                         if ($exists) {
-                            $validator->errors()->add("team_member.$index", "This team member-role already exists for this resort.");
+                            $validator->errors()->add("team_member.$index", "This team member-role already exists for this organization.");
                         }
                     }
                 }
@@ -437,7 +437,7 @@ class ConfigurationController extends Controller
         ], [
             'assign_permission.required' => 'Please Select Permission.',
             'role_name.required' => 'The Role name field is required.',
-            'role_name.unique' => 'The Role already exists for this resort.',
+            'role_name.unique' => 'The Role already exists for this organization.',
         ]);
 
             if($validator->fails())
@@ -634,7 +634,7 @@ class ConfigurationController extends Controller
         ], [
             'description.required' => 'Please Enter Description.',
             'team_name.required' => 'The team name field is required.',
-            'team_name.unique' => 'The team already exists for this resort.',
+            'team_name.unique' => 'The team already exists for this organization.',
         ]);
 
             if($validator->fails())
@@ -793,7 +793,7 @@ class ConfigurationController extends Controller
                         ->exists();
     
                 if ($exists) {
-                    $validator->errors()->add("team_member", "This team already exists for this resort.");
+                    $validator->errors()->add("team_member", "This team already exists for this organization.");
                 }
                 
             }
@@ -937,7 +937,7 @@ class ConfigurationController extends Controller
                             ->where('t1.id', '!=', $id)
                             ->exists();
                         if ($exists) {
-                            $validator->errors()->add("team_member.$index", "This team member-role already exists for this resort.");
+                            $validator->errors()->add("team_member.$index", "This team member-role already exists for this organization.");
                         }
                     }
                 }

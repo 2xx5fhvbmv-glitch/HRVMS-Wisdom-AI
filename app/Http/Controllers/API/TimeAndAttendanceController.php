@@ -3418,7 +3418,7 @@ class TimeAndAttendanceController extends Controller
                     $markResultByEmpId[$empId]              =   [
                         'emp_id'                            =>  $empId,
                         'marked'                            =>  false,
-                        'message'                           =>  'Employee not found in this resort.',
+                        'message'                           =>  'Employee not found in this organization.',
                     ];
                     continue;
                 }
@@ -3460,7 +3460,7 @@ class TimeAndAttendanceController extends Controller
                                 $markResultByEmpId[$empId]  =   [
                                     'emp_id'                =>  $empId,
                                     'marked'                =>  false,
-                                    'message'               =>  'No shift configured for this resort — cannot auto-create a roster for this Casual/Intern employee.',
+                                    'message'               =>  'No shift configured for this organization — cannot auto-create a roster for this Casual/Intern employee.',
                                 ];
                                 continue;
                             }

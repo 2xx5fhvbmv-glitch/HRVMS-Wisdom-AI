@@ -14,7 +14,7 @@
         <div class="card-body table-responsive">
           <h5>Subscriptions</h5>
           <table class="table table-bordered table-sm">
-            <thead><tr><th>Resort</th><th>Currency</th><th>Per employee</th><th>Per module</th><th>Terms (days)</th><th>Billing email</th><th>Status</th><th></th></tr></thead>
+            <thead><tr><th>Organization</th><th>Currency</th><th>Per employee</th><th>Per module</th><th>Terms (days)</th><th>Billing email</th><th>Status</th><th></th></tr></thead>
             <tbody>
             @foreach($resorts as $r)
               @php($s = $subscriptions->get($r->id))
@@ -38,7 +38,7 @@
           <h5 class="mt-4">Create an invoice now</h5>
           <form method="POST" action="{{ route('admin.billing.store') }}" class="form-inline mb-4">
             @csrf
-            <select name="resort_id" class="form-control mr-2" aria-label="Resort">@foreach($resorts as $r)<option value="{{ $r->id }}">{{ $r->resort_name }}</option>@endforeach</select>
+            <select name="resort_id" class="form-control mr-2" aria-label="Organization">@foreach($resorts as $r)<option value="{{ $r->id }}">{{ $r->resort_name }}</option>@endforeach</select>
             <input type="month" name="month" class="form-control mr-2" value="{{ now()->format('Y-m') }}" aria-label="Month">
             <button class="btn btn-primary">Generate &amp; email</button>
           </form>
@@ -49,7 +49,7 @@
             <button class="btn btn-secondary">Filter</button>
           </form>
           <table class="table table-bordered table-sm">
-            <thead><tr><th>Number</th><th>Resort</th><th>Period</th><th>Due</th><th class="text-right">Total</th><th>Status</th><th>Reminders</th><th></th></tr></thead>
+            <thead><tr><th>Number</th><th>Organization</th><th>Period</th><th>Due</th><th class="text-right">Total</th><th>Status</th><th>Reminders</th><th></th></tr></thead>
             <tbody>
             @forelse($invoices as $i)
               <tr>

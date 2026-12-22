@@ -755,6 +755,7 @@ use Illuminate\Support\Facades\Route;
 		Route::post('policies/simulate', [App\Http\Controllers\API\PolicyToolsController::class, 'simulate'])->middleware('throttle:30,1');
 		Route::get('labels', [App\Http\Controllers\API\PolicyToolsController::class, 'labels']);
 		Route::get('acknowledgements', [App\Http\Controllers\API\AcknowledgementController::class, 'index']);
+		Route::get('acknowledgements/pending', [App\Http\Controllers\API\AcknowledgementController::class, 'pending']);
 		Route::post('acknowledgements', [App\Http\Controllers\API\AcknowledgementController::class, 'store']);
 		Route::get('profile/emergency-contacts', [App\Http\Controllers\API\EmergencyContactController::class, 'index'])->middleware('api.module:people');
 		Route::post('profile/emergency-contacts', [App\Http\Controllers\API\EmergencyContactController::class, 'store'])->middleware('api.module:people');

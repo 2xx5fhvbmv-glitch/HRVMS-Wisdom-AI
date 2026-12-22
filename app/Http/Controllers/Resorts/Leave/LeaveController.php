@@ -1508,6 +1508,36 @@ class LeaveController extends Controller
         }
     }
 
+    /**
+     * Client CR 2: the apply form asks this while dates / category are picked, so the employee sees expiring or missing
+     * travel documents BEFORE submitting (the same check runs again on submit). Warns only, never blocks.
+     */
+    public function travelCheck(Request $request)
+    {
+        $employee = $this->resort->GetEmployee ?? null;
+        $resortId = (int) $this->resort->resort_id;
+        if ($request->filled('apply_for_employee_id') && $employee && (int) $request->apply_for_employee_id !== (int) $employee->id) {
+            $target = Employee::where('resort_id', $resortId)->find((int) $request->apply_for_employee_id);
+            $allowed = $target && $this->canApplyLeaveForOthers()
+                && (Common::hasFullDataAccess() || in_array((int) $target->Dept_id, array_map('intval', Common::getScopedDepartmentIds() ?: []), true));
+            $employee = $allowed ? $target : null;
+        }
+        $request->validate([
+            'leave_category_id' => 'required|integer',
+            'from_date' => 'required|date_format:d/m/Y',
+            'to_date' => 'required|date_format:d/m/Y',
+        ]);
+        $category = LeaveCategory::where('resort_id', $resortId)->find((int) $request->leave_category_id);
+        if (!$employee || !$category) {
+            return response()->json(['success' => true, 'travel_warnings' => []]);
+        }
+        $from = Carbon::createFromFormat('d/m/Y', $request->from_date);
+        $to = Carbon::createFromFormat('d/m/Y', $request->to_date);
+        $warnings = $to->lt($from) ? [] : \App\Services\Leave\LeaveTravelGate::check($employee, $from, $to, $category);
+        return response()->json(['success' => true, 'travel_warnings' => $warnings,
+            'text' => $warnings ? \App\Services\Leave\LeaveTravelGate::describe($warnings) : null]);
+    }
+
     public function store(Request $request)
     {
         $resort_id = $this->resort->resort_id;
@@ -3181,7 +3211,7 @@ class LeaveController extends Controller
         $travel_partners = TicketAgent::where('resort_id', $this->resort->resort_id)->get();
 
         if ($travel_partners->isEmpty()) {
-            return redirect()->back()->with('error', 'No travel partners found for this resort.');
+            return redirect()->back()->with('error', 'No travel partners found for this organization.');
         }
 
         $leaveId = $request['leaveId'];

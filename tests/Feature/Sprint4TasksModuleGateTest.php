@@ -22,7 +22,7 @@ class Sprint4TasksModuleGateTest extends TestCase
 {
     use DatabaseTransactions, BuildsDemoOrganisation;
 
-    private const OFF = 'This module is not enabled for your resort.';
+    private const OFF = 'This module is not enabled for your organization.';
 
     protected function setUp(): void
     {

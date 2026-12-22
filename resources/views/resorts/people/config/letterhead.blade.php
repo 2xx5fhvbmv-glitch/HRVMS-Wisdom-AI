@@ -26,9 +26,9 @@
                     </div>
 
                     <p class="mb-3">
-                        These settings are used on document / letter PDFs generated for this resort
+                        These settings are used on document / letter PDFs generated for this organization
                         (e.g. the Transfer Letter). If no header image is uploaded, letters fall back
-                        to the resort logo and a typed signature.
+                        to the organization logo and a typed signature.
                     </p>
 
                     <form id="letterheadForm" method="POST" action="{{ route('people.config.letterhead.store') }}" enctype="multipart/form-data">

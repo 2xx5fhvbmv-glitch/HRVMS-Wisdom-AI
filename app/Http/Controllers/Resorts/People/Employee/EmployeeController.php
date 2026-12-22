@@ -549,7 +549,7 @@ class EmployeeController extends Controller
             if (!$placement) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'The selected vacancy does not exist for this resort or has not been approved yet.'
+                    'message' => 'The selected vacancy does not exist for this organization or has not been approved yet.'
                 ]);
             }
             // Verify-2 M3: hiring into an HR-rights position (HR department, rank 3, designated HR position) is HR head / master admin only.
@@ -1456,7 +1456,7 @@ class EmployeeController extends Controller
             ->where('type', 'experience')
             ->first();
         if (!$template) {
-            return response()->json(['success' => false, 'message' => 'Experience/Employment Letter template not found for this resort. Please create one in People > Configuration.'], 404);
+            return response()->json(['success' => false, 'message' => 'Experience/Employment Letter template not found for this organization. Please create one in People > Configuration.'], 404);
         }
 
         $resort = Resort::findOrFail($resort_id);

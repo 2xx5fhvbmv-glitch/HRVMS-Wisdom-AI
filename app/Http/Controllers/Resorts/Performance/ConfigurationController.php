@@ -96,7 +96,7 @@ class ConfigurationController extends Controller
             'category_title.required' => 'The Category Name field is required. Please write something.',
             'category_title.array' => 'Invalid Category Name format.',
             'category_title.*.required' => 'Each Category Name is required.',
-            'category_title.*.unique' => 'The Category Name ":input" already exists for this resort.',
+            'category_title.*.unique' => 'The Category Name ":input" already exists for this organization.',
             'category_title.*.max' => 'The maximum allowed length for the Category Name is 50 characters.',
 
             'category_weightage.required' => 'The Category Weightage field is required.',
@@ -164,7 +164,7 @@ class ConfigurationController extends Controller
         ], [
             'category_title.required' => 'The Category Name field is required. Please write something.',
 
-            'category_title.unique' => 'The Category Name  already exists for this resort.',
+            'category_title.unique' => 'The Category Name  already exists for this organization.',
             'category_title.max' => 'The maximum allowed length for the Category Name is 50 characters.',
 
             'category_weightage.required' => 'The Category Weightage field is required.',
@@ -260,7 +260,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'FormName.required' => 'The Form Name field is required. Please write something.',
-                'FormName.unique' => 'The Form Name already exists for this resort.',
+                'FormName.unique' => 'The Form Name already exists for this organization.',
                 'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -384,7 +384,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -456,7 +456,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -545,7 +545,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
 
@@ -681,7 +681,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
 
@@ -740,7 +740,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
 

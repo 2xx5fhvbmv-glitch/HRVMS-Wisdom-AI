@@ -38,11 +38,29 @@ class WalletLedgerController extends Controller
         $entries = $names(DB::table('visa_liability_entries as x')->where('x.resort_id', $resortId)->select('x.*'))
             ->orderByRaw('x.total - x.paid > 0 DESC')->orderBy('x.due_date')->limit(500)->get();
 
+        $awaiting = DepositWallets::awaitingDeposit($resortId);
+        $awaitingPeople = DB::table('employees as e')->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->where('e.resort_id', $resortId)->whereIn('e.id', array_keys($awaiting) ?: [0])
+            ->get(['e.id', 'e.Emp_id', DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as employee_name")])
+            ->map(fn ($r) => (object) ((array) $r + ['reserved' => $awaiting[$r->id] ?? 0]));
+
         return view('resorts.Visa.wallet_ledger', [
             'page_title' => $page_title, 'enabled' => true,
             'balances' => DepositWallets::balances($resortId), 'summary' => DepositWallets::ledgerSummary($resortId),
-            'movements' => $movements, 'entries' => $entries,
+            'movements' => $movements, 'entries' => $entries, 'awaiting' => $awaitingPeople, 'canEdit' => Common::canWriteVisa(),
         ]);
+    }
+
+    /** Client CR 3: HR / Finance confirm an employee's deposit payment — Reserved -> Deposited. */
+    public function confirmDeposit(Request $request)
+    {
+        $resortId = $this->resortId();
+        abort_unless(Common::canWriteVisa(), 403, 'HR / Finance access only.');
+        $employeeId = (int) $request->input('employee_id');
+        abort_unless(DB::table('employees')->where('resort_id', $resortId)->where('id', $employeeId)->exists(), 404);
+        $moved = DepositWallets::confirmDeposit($resortId, $employeeId, null, (int) auth()->guard('resort-admin')->user()->id);
+        return response()->json(['success' => $moved, 'message' => $moved ? 'Deposit payment confirmed — moved to Deposited.'
+            : 'Nothing to move: no reserved deposit for this employee, or it was already confirmed.']);
     }
 
     public function feeConfig()

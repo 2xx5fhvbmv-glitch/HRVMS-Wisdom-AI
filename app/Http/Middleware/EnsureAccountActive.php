@@ -88,7 +88,7 @@ class EnsureAccountActive
             Auth::guard('resort-admin')->logout();
             $session->forget(['impersonated_by', 'impersonation_last_activity', 'impersonation_started_at', \App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY]);
             return $request->expectsJson()
-                ? response()->json(['success' => false, 'message' => 'The admin session for this resort has ended.'], 401)
+                ? response()->json(['success' => false, 'message' => 'The admin session for this organization has ended.'], 401)
                 : redirect()->route('admin.loginindex');
         }
         $session->put('impersonation_last_activity', now()->getTimestamp());

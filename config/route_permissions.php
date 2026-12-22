@@ -50,6 +50,11 @@ return [
         // Manning (org structure) screen — under Settings, like Resort Permissions.
         'resort.manning.index'           => ['resort.sitesettings', 'view'],
         'manning.dropdown.data'          => ['resort.sitesettings', 'view'],
+        // CR 9 made resort.manning.index a People menu page; this Workforce Planning request must keep following Workforce Planning.
+        'resort.manning.notification'    => ['resort.workforceplan.dashboard', 'edit'],
+        'leave.travel-check'             => ['leave.apply', 'create'], // CR 2: pre-submit travel document check
+        'resort.visa.WalletLedger.confirmDeposit' => ['resort.visa.DepositRequest', 'edit'], // CR 3: deposit payment confirmed
+        'people.onboarding.verifyCredentials' => ['people.onboarding.index', 'edit'], // CR 4: HR manager Verify & Confirm (controller re-checks isHrManager)
         // Wave C applied AI (AppliedAiController also checks the module + its own role gate)
         'resort.visa.ai.xpatFilter'      => ['resort.visa.xpactEmployee', 'view'],
         'resort.visa.ai.readReceipt'     => ['resort.visa.xpactEmployee', 'edit'],
@@ -61,6 +66,10 @@ return [
         'leave.ai.readTicket'            => ['leave.request', 'edit'],
         'leave.ai.applyTicket'           => ['leave.request', 'edit'],
         'leave.ai.seasonal'              => ['leave.dashboard', 'view'],
+        // Group cost sharing (client CR Part 2): Payroll Configuration page; CostSplitController also gates (payroll.access, writes isHR).
+        'payroll.cost-split.index'       => ['payroll.configration', 'view'],
+        'payroll.cost-split.save'        => ['payroll.configration', 'edit'],
+        'payroll.cost-split.destroy'     => ['payroll.configration', 'edit'],
         'manning.rank-grade-mapping'     => ['resort.sitesettings', 'view'],
         'manning.departments.data'   => ['resort.sitesettings', 'view'],
         'manning.departments.store'  => ['resort.sitesettings', 'create'],
@@ -141,6 +150,8 @@ return [
         'FileManage.download'        => ['Employees.Documents', 'view'],
         // F8 e-signature Accept: own employee only, documents resolved resort-scoped server-side (AcknowledgementService).
         'resort.acknowledgements.store' => ['*', 'any_authenticated'],
+        'resort.acknowledgements.index' => ['*', 'any_authenticated'],
+        'resort.acknowledgements.file'  => ['*', 'any_authenticated'],
         'resort.get.ResortDivision'  => ['*', 'any_authenticated'],
         'resort.get.position'        => ['*', 'any_authenticated'],
         'resort.airports.search'     => ['*', 'any_authenticated'],
@@ -226,6 +237,15 @@ return [
         // Employee picker shared by Performance meetings and the Survey create screen; the method itself is resort- and
         // department-scoped (Common::getScopedDepartmentIds) and returns only picker fields.
         'Performance.Meeting.GetPerformanceEmp' => ['*', 'any_authenticated'],
+
+        // NPC pay scales (client CR item 8) follow Payroll Configuration; PayScaleController keeps payroll.access inside.
+        'payroll.pay-scales.index'            => ['payroll.configration', 'view'],
+        'payroll.pay-scales.save-scale'       => ['payroll.configration', 'edit'],
+        'payroll.pay-scales.save-step'        => ['payroll.configration', 'edit'],
+        'payroll.pay-scales.save-allowance'   => ['payroll.configration', 'edit'],
+        'payroll.pay-scales.delete-step'      => ['payroll.configration', 'delete'],
+        'payroll.pay-scales.delete-allowance' => ['payroll.configration', 'delete'],
+        'payroll.pay-scales.assign'           => ['payroll.configration', 'edit'],
 
     ]),
 

@@ -15,6 +15,13 @@ class CheckResortPermission
         $resortAdmin = Auth::guard('resort-admin')->user();
         $currentRoute = Route::currentRouteName();
 
+        // Client CR 11: a module the super admin switched off is closed to everyone in the resort — reading and writing —
+        // including the resort's own super login, which the page checks below let through. The data stays in the database.
+        if ($resortAdmin && $resortAdmin->resort_id && ($moduleId = Common::routeModuleId($currentRoute))
+            && !in_array($moduleId, Common::enabledModuleIds((int) $resortAdmin->resort_id), true)) {
+            abort(403, 'This module is not enabled for your organization.');
+        }
+
         // Allow approvers to access payroll run page with viewonly/resume parameters
         // The controller handles its own access control for approvers
         if ($currentRoute === 'payroll.run' && ($request->has('viewonly') || $request->has('resume'))) {

@@ -193,6 +193,9 @@ class WaveAOnboardingAckTest extends TestCase
         DB::table('assing_accommodations')->insert(['resort_id' => $this->resortId, 'available_a_id' => $this->unitId(), 'emp_id' => $employee->id,
             'effected_date' => now()->toDateString(), 'BedNo' => '1', 'created_at' => now(), 'updated_at' => now()]);
         $this->assertTrue(OnboardingService::readiness($employee)['ready']);
+        // Client CR 4: ready is not enough — an HR manager must still Verify & Confirm.
+        $this->assertStringContainsString('Verify & Confirm', (string) OnboardingService::credentialGate($employee));
+        DB::table('employee_itineraries')->where('employee_id', $employee->id)->update(['credentials_verified_at' => now()]);
         $this->assertNull(OnboardingService::credentialGate($employee));
 
         // Expat track needs the entry pass and flight ticket.
@@ -224,7 +227,7 @@ class WaveAOnboardingAckTest extends TestCase
         $this->assertNull($this->getJson('/api/on-boarding/track')->json('data.dos_donts'));
 
         $this->as('hr')->get(route('people.onboarding.itinerary.viewDetails', base64_encode($itinerary->id)))->assertOk()
-            ->assertSee('Onboarding track')->assertSee('Release login credentials');
+            ->assertSee('Onboarding track')->assertSee('Verify & confirm — send login details');
         $this->as('hr')->postJson(route('people.onboarding.getEmployeeDetails'), ['employee_id' => $employee->id])->assertOk()
             ->assertJsonPath('track', 'local');
     }

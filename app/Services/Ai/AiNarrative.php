@@ -19,7 +19,7 @@ class AiNarrative
             return $out;
         }
         $factsJson = json_encode($facts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $system = 'You are an HR analyst for a resort in the Maldives. ' . $instruction
+        $system = 'You are an HR analyst for an organization in the Maldives. ' . $instruction
             . ' Use ONLY the numbers in the facts, copied exactly; never calculate, estimate or add a number that is not in the facts.'
             . ' Plain English, no jargon, no markdown.';
         $ai = AiComplete::queued($task, $resortId, $system, "Facts:\n" . $factsJson, '{"summary": "2-4 sentences", "bullets": ["3-5 short bullets"]}');

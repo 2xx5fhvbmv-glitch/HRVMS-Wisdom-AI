@@ -564,7 +564,7 @@ class ResortDataImporter
                 }
                 // The mobile app logs in by Employee ID alone: it must be unique across resorts.
                 if (Employee::withTrashed()->where('Emp_id', $empId)->where('resort_id', '!=', $this->resortId)->exists()) {
-                    $this->error($file, $row, "Employee ID {$empId} already exists in another resort.");
+                    $this->error($file, $row, "Employee ID {$empId} already exists in another organization.");
                     continue;
                 }
                 $password = Common::generateUniquePassword(8);
@@ -608,7 +608,7 @@ class ResortDataImporter
             ->map(fn ($m) => trim("{$m->Emp_id} {$m->first_name} {$m->last_name}"))->all();
 
         if ($legacy) {
-            $this->warn("{$legacy} employee(s) already existed with an un-prefixed Employee ID — updated, ID kept. Their mobile login may clash with other resorts.");
+            $this->warn("{$legacy} employee(s) already existed with an un-prefixed Employee ID — updated, ID kept. Their mobile login may clash with other organizations.");
         }
 
         // A position's rank = the most common rank among the people holding it,
@@ -648,7 +648,7 @@ class ResortDataImporter
         }
 
         if ($this->newPositions) {
-            $this->warn(count($this->newPositions) . ' vacant position(s): nobody in the staff list holds them, so their rank defaulted to Line Worker — the resort sets the right rank in Manning → Positions before hiring into them: '
+            $this->warn(count($this->newPositions) . ' vacant position(s): nobody in the staff list holds them, so their rank defaulted to Line Worker — the organization sets the right rank in Manning → Positions before hiring into them: '
                 . implode(', ', array_slice($this->newPositions, 0, 15)) . (count($this->newPositions) > 15 ? ', …' : ''));
         }
     }
@@ -664,9 +664,9 @@ class ResortDataImporter
             $prefix = strtoupper(trim((string) DB::table('resorts')->where('id', $this->resortId)->value('resort_prefix')));
             $this->prefix = '';
             if (!preg_match('/^[A-Z0-9]+$/', $prefix)) {
-                $this->error($file, null, 'Set a Resort Prefix (letters and digits, e.g. HAY) on the resort\'s edit page — Employee IDs are imported as PREFIX-<client ID>.');
+                $this->error($file, null, 'Set an Organization Prefix (letters and digits, e.g. HAY) on the organization\'s edit page — Employee IDs are imported as PREFIX-<client ID>.');
             } elseif ($other = DB::table('resorts')->where('id', '!=', $this->resortId)->where('resort_prefix', $prefix)->value('resort_name')) {
-                $this->error($file, null, "Resort Prefix {$prefix} is also used by {$other} — give this resort a unique prefix on its edit page.");
+                $this->error($file, null, "Organization Prefix {$prefix} is also used by {$other} — give this organization a unique prefix on its edit page.");
             } else {
                 $this->prefix = $prefix;
             }
@@ -730,7 +730,7 @@ class ResortDataImporter
             if (($v['reporting_manager_id'] ?? '') !== '') {
                 $manager = $this->findEmployee($v['reporting_manager_id']);
                 if (!$manager || $manager->id === $employee->id) {
-                    $fail("reporting manager '{$v['reporting_manager_id']}' " . ($manager ? 'is the employee themself.' : 'not found in this resort.'));
+                    $fail("reporting manager '{$v['reporting_manager_id']}' " . ($manager ? 'is the employee themself.' : 'not found in this organization.'));
                     continue;
                 }
                 $data['reporting_to'] = $manager->id;
@@ -769,7 +769,7 @@ class ResortDataImporter
             $this->count('employee_details', $changed ? 'updated' : 'unchanged');
         }
         if ($missing) {
-            $this->warn(count($missing) . ' employee-details row(s) skipped — Employee ID not found in this resort: ' . implode(', ', array_slice($missing, 0, 20)));
+            $this->warn(count($missing) . ' employee-details row(s) skipped — Employee ID not found in this organization: ' . implode(', ', array_slice($missing, 0, 20)));
         }
     }
 
@@ -1049,7 +1049,7 @@ class ResortDataImporter
         }
 
         if ($missing) {
-            $this->warn(count($missing) . ' attendance row(s) skipped — Employee ID not found in this resort: ' . implode(', ', array_slice($missing, 0, 20)));
+            $this->warn(count($missing) . ' attendance row(s) skipped — Employee ID not found in this organization: ' . implode(', ', array_slice($missing, 0, 20)));
         }
     }
 

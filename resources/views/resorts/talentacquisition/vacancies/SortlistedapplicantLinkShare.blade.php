@@ -287,7 +287,7 @@
                             <input type="date" class="form-control" name="TimeSlotsFormdate" required>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label">Resort time</label>
+                            <label class="form-label">Organization time</label>
                             <input type="text" class="form-control" name="ResortInterviewtime" placeholder="e.g. 10:00 AM" required>
                         </div>
                         <div class="mb-3">

@@ -271,7 +271,7 @@ class ConfigController extends Controller
             ],
             'name' => 'required|string|max:255',
         ], [
-            'agents_email.unique' => 'This agent email already exists for the selected resort.',
+            'agents_email.unique' => 'This agent email already exists for the selected organization.',
             'agents_email.regex' => 'Please enter a valid email address with a proper domain (e.g., .com, .in).',
         ]);
 

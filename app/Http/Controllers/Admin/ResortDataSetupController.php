@@ -59,7 +59,7 @@ class ResortDataSetupController extends Controller
 
         $import = $this->draft($resort);
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
         $files = $request->file('files', []);
         if (!$files || !is_array($files)) {
@@ -107,7 +107,7 @@ class ResortDataSetupController extends Controller
         $i = collect($files)->search(fn ($f) => $f['id'] === $fileId);
         abort_if($i === false, 404);
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
 
         $type = (string) $request->input('type');
@@ -138,7 +138,7 @@ class ResortDataSetupController extends Controller
         $file = $files->firstWhere('id', $fileId);
         abort_unless($file, 404);
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
 
         StorageHelper::delete($file['path']);
@@ -155,7 +155,7 @@ class ResortDataSetupController extends Controller
 
         $import = $this->draft($resort);
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
         $ranks = array_map('strval', array_keys(config('settings.Position_Rank')));
         $departments = ResortDataImporter::options($import)['departments'];
@@ -213,7 +213,7 @@ class ResortDataSetupController extends Controller
             return $this->render($resort, [['danger', 'Only the most recent import can be undone — undo newer imports first.']]);
         }
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
         $this->dispatchJob($import, 'undo');
 
@@ -237,7 +237,7 @@ class ResortDataSetupController extends Controller
             return $this->render($resort, [['danger', 'Upload files first.']]);
         }
         if ($this->busyImport($resort)) {
-            return $this->render($resort, [['warning', 'A job is still running for this resort — wait for it to finish.']]);
+            return $this->render($resort, [['warning', 'A job is still running for this organization — wait for it to finish.']]);
         }
         if ($action === 'import' && !$this->validated($import)) {
             return $this->render($resort, [['danger', 'Run a validation with no errors first.']]);

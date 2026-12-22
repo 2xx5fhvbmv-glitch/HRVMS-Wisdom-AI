@@ -100,7 +100,7 @@ class ConfigurationController extends Controller
         ];
         
         $messages = [
-            'nationality.*.unique' => 'The selected nationality already exists for this resort.',
+            'nationality.*.unique' => 'The selected nationality already exists for this organization.',
             'nationality.*.required' => 'Please select a nationality.',
             'amt.*.required' => 'Please enter an amount.',
             'amt.*.numeric' => 'Amount must be a number.',
@@ -212,7 +212,7 @@ class ConfigurationController extends Controller
             'amt' => ['required', 'numeric', 'min:0'],
         ];
         $messages = [
-            'nationality.unique' => 'The selected nationality already exists for this resort.',
+            'nationality.unique' => 'The selected nationality already exists for this organization.',
             'nationality.required' => 'Please select a nationality.',
             'amt.required' => 'Please enter an amount.',
             'amt.numeric' => 'Amount must be a number.',
@@ -565,7 +565,7 @@ class ConfigurationController extends Controller
         
         $messages = [
             'documentname.required' => 'Plase enter document name.',
-            'documentname.unique' => 'document name already exists for this resort.',
+            'documentname.unique' => 'document name already exists for this organization.',
         ];
         $validator = Validator::make($request->all(), $rules, $messages);
         $documentname =  $request->documentname;
@@ -614,7 +614,7 @@ class ConfigurationController extends Controller
             ],
         ];
         $messages = [
-            'documentname.unique' => 'The selected Document Name already exists for this resort.',
+            'documentname.unique' => 'The selected Document Name already exists for this organization.',
             'documentname.required' => 'Please Enter Document name',
            
         ];
@@ -680,7 +680,7 @@ class ConfigurationController extends Controller
             'document_id.*'         => ['required', 'numeric', 'min:0'],
         ];
         $messages = [
-            'document_id.*.unique' => 'The selected nationality already exists for this resort.',
+            'document_id.*.unique' => 'The selected nationality already exists for this organization.',
             'document_id.*.required' => 'Please select a nationality.',
             'DocumentName.*.required' => 'Please enter an amount.',
         ];
@@ -743,7 +743,7 @@ class ConfigurationController extends Controller
         $messages = [
             'WalletName.required' => 'Plase enter Wallet name.',
             'Amt.required' => 'Plase enter Wallet Amount.',
-            'WalletName.unique' => 'Wallet name already exists for this resort.',
+            'WalletName.unique' => 'Wallet name already exists for this organization.',
         ];
         $validator = Validator::make($request->all(), $rules, $messages);
 
@@ -819,7 +819,7 @@ class ConfigurationController extends Controller
             ],
         ];
         $messages = [
-            'WalletName.unique' => ' Wallet Name already exists for this resort.',
+            'WalletName.unique' => ' Wallet Name already exists for this organization.',
             'WalletName.required' => 'Please Enter Wallet name',
             'Amt.required' => 'Please Enter Wallet Amount',
            

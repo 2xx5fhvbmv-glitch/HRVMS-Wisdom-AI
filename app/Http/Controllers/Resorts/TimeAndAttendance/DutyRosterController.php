@@ -515,7 +515,7 @@ class DutyRosterController extends Controller
                         $balance = Common::getDayOffBalance($emp->id, $resort_id);
                         if ($balance >= $dayOffMax) {
                             $empName = trim(($emp->first_name ?? '') . ' ' . ($emp->last_name ?? ''));
-                            $dayOffCapExceededEmployees[] = ($empName ?: 'Employee') . " already has {$balance} accumulated day-off(s) (resort max: {$dayOffMax})";
+                            $dayOffCapExceededEmployees[] = ($empName ?: 'Employee') . " already has {$balance} accumulated day-off(s) (organization max: {$dayOffMax})";
                         }
                     }
                     if (!empty($dayOffCapExceededEmployees)) {

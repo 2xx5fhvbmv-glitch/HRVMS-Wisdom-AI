@@ -105,7 +105,7 @@ class ConfigrationController extends Controller
             ],
         ], [
             'CategoryName.required' => 'The Category Name field is required. Please write something.',
-            'CategoryName.unique' => 'The Category Name already exists for this resort.',
+            'CategoryName.unique' => 'The Category Name already exists for this organization.',
             'CategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -188,7 +188,7 @@ class ConfigrationController extends Controller
             ],
         ], [
             'CategoryName.required' => 'The Category Name field is required. Please write something.',
-            'CategoryName.unique' => 'The Category Name already exists for this resort.',
+            'CategoryName.unique' => 'The Category Name already exists for this organization.',
             'CategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -271,7 +271,7 @@ class ConfigrationController extends Controller
             ],
         ], [
             'AccommodationName.required' => 'The accommodation Name field is required. Please write something.',
-            'AccommodationName.unique' => 'The accommodation Name already exists for this resort.',
+            'AccommodationName.unique' => 'The accommodation Name already exists for this organization.',
             'AccommodationName.max' => 'The maximum allowed length for the accommodation Name is 50 characters.',
         ]);
 
@@ -354,7 +354,7 @@ class ConfigrationController extends Controller
             ],
         ], [
             'AccommodationName.required' => 'The Accommodation Name field is required. Please write something.',
-            'AccommodationName.unique' => 'The Accommodation Name already exists for this resort.',
+            'AccommodationName.unique' => 'The Accommodation Name already exists for this organization.',
             'AccommodationName.max' => 'The maximum allowed length for the Accommodation Name is 50 characters.',
         ]);
 
@@ -557,7 +557,7 @@ class ConfigrationController extends Controller
             'floors.*.rooms' => ['required', 'array', 'min:1', 'max:60'],
             'floors.*.rooms.*' => [...self::ROOM_NO_RULES, 'distinct'],   // one number once per building
         ] + $this->buildingFieldRules(), [
-            'BuildingName.unique' => 'The Building Name already exists for this resort.',
+            'BuildingName.unique' => 'The Building Name already exists for this organization.',
             'floors.*.rooms.*.distinct' => 'Room :input appears twice in this building.',
         ]);
         if ($v->fails()) {
@@ -822,7 +822,7 @@ class ConfigrationController extends Controller
             if (!$reserved) {   // short on stock, or not this resort's item: never link it
                 $inv = InventoryModule::where('id', $item)->where('resort_id', $resortId)->first();
                 $outOfStock[] = $inv ? $inv->ItemName . ' (Available: ' . (($inv->Quantity ?? 0) - ($inv->Occupied ?? 0)) . ', Requested: ' . $qty . ')'
-                    : "Item #{$item} (not in this resort's inventory)";
+                    : "Item #{$item} (not in this organization's inventory)";
                 continue;
             }
             AvailableAccommodationInvItem::create(['Available_Acc_id' => $roomId, 'Item_id' => $item, 'quantity' => $qty]);
@@ -1090,7 +1090,7 @@ class ConfigrationController extends Controller
             ] + $this->buildingFieldRules(), [
                 'room_number_pattern.regex' => 'Use letters, digits, space, - / . and {F} {N} {NN} {C}, with at least one of {N}, {NN} or {C}.',
                 'BuildingName.required' => 'The Building Name field is required. Please write something.',
-                'BuildingName.unique' => 'The Building Name already exists for this resort.',
+                'BuildingName.unique' => 'The Building Name already exists for this organization.',
                 'BuildingName.max' => 'The maximum allowed length for the Building Name is 50 characters.',
             ]);
 
@@ -1171,7 +1171,7 @@ class ConfigrationController extends Controller
         ] + $this->buildingFieldRules(), [
             'room_number_pattern.regex' => 'Use letters, digits, space, - / . and {F} {N} {NN} {C}, with at least one of {N}, {NN} or {C}.',
             'BuildingName.required' => 'The Building Name field is required. Please write something.',
-            'BuildingName.unique' => 'The Building Name already exists for this resort.',
+            'BuildingName.unique' => 'The Building Name already exists for this organization.',
             'BuildingName.max' => 'The maximum allowed length for the Building Name is 50 characters.',
         ]);
 

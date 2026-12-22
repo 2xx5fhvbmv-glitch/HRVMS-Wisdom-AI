@@ -471,14 +471,14 @@
         'Extended Probation Period': { basis: CC_LAW.ea + ': probation is at most 3 months.', field: 'Probation', need: 'At most 3 months',
             fixes: ['Move the probation end date to within 3 months of joining.', 'Decide on confirmation before that date.'],
             fig: function (t) { var m = ccRx(t, /set to ([\d.]+) months/); return m[1] ? { from: m[1] + ' months', to: 'max 3 months' } : null; } },
-        'Expat-Local Ratio': { basis: 'Resort expat/local ratio set in the Workforce Planning budget configuration.', field: 'Expats / locals', need: 'Within the resort’s expat/local ratio',
+        'Expat-Local Ratio': { basis: 'Organization expat/local ratio set in the Workforce Planning budget configuration.', field: 'Expats / locals', need: 'Within the organization’s expat/local ratio',
             fixes: ['Give Maldivian candidates priority for open vacancies.', 'If the ratio target is out of date, review it in the Workforce Planning configuration.'],
             fig: function (t) { var m = ccRx(t, /Expat count \((\d+)\) exceeds expected \((\d+)\) or Local count \((\d+)\) is below expected \((\d+)\)/); return m[1] ? { from: m[1] + ' / ' + m[3], to: '≤ ' + m[2] + ' / ≥ ' + m[4] } : null; } },
         'Reserved Position': { basis: 'Position reserved for local (Maldivian) candidates in Workforce Planning.', field: 'Holder', need: 'Held by a Maldivian', from: 'Non-Maldivian', to: 'Maldivian',
             fixes: ['Fill this position with a Maldivian employee.', 'If the position should not be reserved, change that setting on the position.'] },
         'Senior HR Non-Maldivian': { basis: CC_LAW.ea + ': at workplaces with 50+ employees, the most senior HR person must be Maldivian.', field: 'Senior HR holder', need: 'Held by a Maldivian', from: 'Non-Maldivian', to: 'Maldivian',
             fixes: ['Appoint a Maldivian to the most senior HR post.', 'Plan the hand-over for the current holder.'] },
-        'Management Non-Maldivian': { basis: CC_MGMT, field: 'Management post', need: 'Maldivian share of management at or above the resort target', from: 'Non-Maldivian holder', to: 'Maldivian',
+        'Management Non-Maldivian': { basis: CC_MGMT, field: 'Management post', need: 'Maldivian share of management at or above the organization target', from: 'Non-Maldivian holder', to: 'Maldivian',
             fixes: ['Fill upcoming management vacancies with Maldivian candidates.', 'Plan succession for management posts held by expatriates.'],
             fig: function (t) { var m = ccRx(t, /at least ([\d.]+)% Maldivian representation\. Current ratio is (\d+)\/(\d+)/); return m[1] ? { f: 'Maldivian managers', from: m[2] + ' of ' + m[3], to: 'at least ' + m[1] + '%' } : null; } },
         'Job Description Not Received': { basis: CC_JD, field: 'Job description', need: 'Job description issued',
@@ -492,14 +492,14 @@
         'TIN Requirement': { basis: CC_LAW.ewt + ': register the employee with MIRA (MIRA 118) once average RSWT reaches MVR 30,000 a month.', field: 'TIN', need: 'TIN on file', from: 'Missing', to: 'TIN on file', note: 'Once the TIN is saved, the next compliance check clears this issue.',
             fixes: ['Register the employee with MIRA using the MIRA 118 form.', 'Add the employee’s TIN to their record.'],
             fig: function (t) { var m = ccRx(t, /RSWT: MVR ([\d.,]+)\/month/); return m[1] ? { f: 'TIN (RSWT MVR ' + ccN(m[1]) + '/month)', from: 'Missing', to: 'TIN on file' } : null; } },
-        'Salary Compliance': { basis: 'Resort manning budget.', field: 'Proposed salary', need: 'Within the budgeted salary',
+        'Salary Compliance': { basis: 'Organization manning budget.', field: 'Proposed salary', need: 'Within the budgeted salary',
             fixes: ['Bring the proposed salary within the budgeted salary.', 'If the higher salary is needed, get the budget revised first.'],
             fig: function (t) { var m = ccRx(t, /proposed salary \(([\d.,]+)\) exceeding the budgeted salary \(([\d.,]+)\)/); return m[1] ? { from: ccN(m[1]), to: '≤ ' + ccN(m[2]) } : null; } },
         'Leave taken on notice period': { basis: CC_LAW.ea + ': annual leave is not combined with a notice period (notice periods: section 22).', field: 'Leave', need: 'No leave during the notice period',
             fixes: ['Review the leave that overlaps the notice period with the employee.', 'Cancel or adjust the overlapping leave.'],
             fig: function (t) { var m = ccRx(t, /In leave request (\S+) to (\S+?),.*resignation date: (\S+?), last working day: (\S+?)\)/); return m[1] ? { from: m[1] + ' → ' + m[2], to: 'none ' + m[3] + ' → ' + m[4] } : null; } },
         'Leave taken on holiday': { basis: CC_LAW.ea + '.', field: 'Leave days', need: 'Public holidays not counted as leave',
-            fixes: ['Adjust the leave so the public holiday is not taken from the balance.', 'Check the resort holiday calendar is up to date.'],
+            fixes: ['Adjust the leave so the public holiday is not taken from the balance.', 'Check the organization holiday calendar is up to date.'],
             fig: function (t) { var m = ccRx(t, /the (.+) on (\S+) has been included/); return m[1] ? { from: m[1] + ' (' + m[2] + ') counted', to: 'Not counted' } : null; } }
     };
     // First statute reference in a sentence, e.g. "Section 59 of the Employment Act 2008".
@@ -1019,10 +1019,10 @@
     $(document).on('click', '#ai-anomaly-scan-btn', function () {
         $('#ai-confirm-modal-title').text('Run AI anomaly scan?');
         $('#ai-confirm-modal-body').html(
-            'This sends a resort-level snapshot (per-position salary distribution, per-department headcount + expat ratio, probation cohort) to the AI service ' +
+            'This sends an organization-level snapshot (per-position salary distribution, per-department headcount + expat ratio, probation cohort) to the AI service ' +
             'and files each employee-specific anomaly as a new compliance row under <strong>"AI Anomaly Detection"</strong>.<br><br>' +
             'New rows appear at the <strong>top of the list with the green NEW AI pill</strong> (same as Regenerate). ' +
-            'Resort-level findings (department-wide patterns) are logged separately but not filed as rows — they have no specific employee to display.<br><br>' +
+            'Organization-level findings (department-wide patterns) are logged separately but not filed as rows — they have no specific employee to display.<br><br>' +
             'Typical run time: <strong>up to 60 seconds</strong>. Up to 20 anomalies per scan. Existing rows are NOT modified.'
         );
         $('#ai-confirm-modal-confirm').text('Yes, run scan')

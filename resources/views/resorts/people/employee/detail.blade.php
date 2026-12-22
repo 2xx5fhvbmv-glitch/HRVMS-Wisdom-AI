@@ -140,18 +140,18 @@ if (!function_exists('safeParseDate')) {
                                                 <select class="form-select form-select-sm location-select dd-native-select" id="location-select" style="display:inline-block;width:auto;">
                                                     <option value="">-</option>
                                                     <option value="Malé" {{ $loc === 'Malé' ? 'selected' : '' }}>Malé</option>
-                                                    <option value="Resorts" {{ $loc === 'Resorts' ? 'selected' : '' }}>Resorts</option>
+                                                    <option value="Resorts" {{ $loc === 'Resorts' ? 'selected' : '' }}>On-site</option>
                                                 </select>
                                                 <div class="dd" data-target="#location-select" style="display:inline-block;width:auto;min-width:100px;vertical-align:middle;">
                                                     <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                        <span class="dd-lbl">{{ $loc === 'Malé' ? 'Malé' : ($loc === 'Resorts' ? 'Resorts' : '-') }}</span>
+                                                        <span class="dd-lbl">{{ $loc === 'Malé' ? 'Malé' : ($loc === 'Resorts' ? 'On-site' : '-') }}</span>
                                                         <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                     </button>
                                                     <div class="dd-panel" role="listbox" aria-label="Location">
                                                         <div class="dd-scroll">
                                                             <div class="dd-item{{ ($loc === 'Malé' || $loc === 'Resorts') ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">-</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                             <div class="dd-item{{ $loc === 'Malé' ? ' active' : '' }}" role="option" data-value="Malé"><span class="dd-nm">Malé</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                            <div class="dd-item{{ $loc === 'Resorts' ? ' active' : '' }}" role="option" data-value="Resorts"><span class="dd-nm">Resorts</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                            <div class="dd-item{{ $loc === 'Resorts' ? ' active' : '' }}" role="option" data-value="Resorts"><span class="dd-nm">On-site</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -2191,7 +2191,7 @@ if (!function_exists('safeParseDate')) {
                                             </div>
                                         </div>
                                         @if($transportationOptions->isEmpty())
-                                            <p class="text-muted">No transportation options configured for this resort yet. Set them up under Leave Config &gt; Transportation Options.</p>
+                                            <p class="text-muted">No transportation options configured for this organization yet. Set them up under Leave Config &gt; Transportation Options.</p>
                                         @else
                                             <form id="travelQuotaForm">
                                                 @csrf

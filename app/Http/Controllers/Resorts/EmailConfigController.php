@@ -73,7 +73,7 @@ class EmailConfigController extends Controller
         Common::applyResortSmtpConfig($resort_id);
 
         try {
-            Mail::send('emails.commonEmail', ['mainbody' => 'This is a test email confirming your resort\'s SMTP configuration is working correctly.'], function ($message) use ($request, $config) {
+            Mail::send('emails.commonEmail', ['mainbody' => 'This is a test email confirming your organization\'s SMTP configuration is working correctly.'], function ($message) use ($request, $config) {
                 $message->to($request->test_email)->subject('SMTP Test Email — ' . $config->from_name);
             });
 

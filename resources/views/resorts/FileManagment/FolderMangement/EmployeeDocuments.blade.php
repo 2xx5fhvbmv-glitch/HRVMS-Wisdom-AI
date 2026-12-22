@@ -220,11 +220,11 @@
                      <input type="radio" name="shareScope" id="scopeOrganization" value="organization">
                      <label for="scopeOrganization">
                         <div class="share-option-title">Entire Organization</div>
-                        <div class="share-option-desc">All active employees in your resort will see this</div>
+                        <div class="share-option-desc">All active employees in your organization will see this</div>
                      </label>
                   </div>
                   <div class="share-scope-body d-none" id="scope-organization-body">
-                     <div class="alert alert-info py-2 mb-0">This item will be visible to all active employees in your resort.</div>
+                     <div class="alert alert-info py-2 mb-0">This item will be visible to all active employees in your organization.</div>
                   </div>
 
                   <hr>
@@ -1137,7 +1137,7 @@
            // Org-wide share is a single radio click with no confirmation —
            // a mis-click here silently exposes an item (e.g. Payroll Review)
            // to every active employee at the resort with no expiry.
-           if (!confirm('Share "' + __share.targetName + '" with every active employee in your resort? This cannot be undone by anyone but you, and has no expiry.')) {
+           if (!confirm('Share "' + __share.targetName + '" with every active employee in your organization? This cannot be undone by anyone but you, and has no expiry.')) {
                return;
            }
        }

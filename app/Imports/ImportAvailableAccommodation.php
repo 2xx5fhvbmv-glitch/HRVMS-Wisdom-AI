@@ -119,7 +119,7 @@ class ImportAvailableAccommodation implements  ToModel, WithHeadingRow
             }
         } else {
             // Store existing record messages for later response
-            $this->existingRows[] = "The RoomNo {$room} already exists in Building {$buildingname}, Floor {$floor} for this resort.";
+            $this->existingRows[] = "The RoomNo {$room} already exists in Building {$buildingname}, Floor {$floor} for this organization.";
         }
 
         return null; // rows are saved above; nothing for the import library to save (the declared return type requires a value)

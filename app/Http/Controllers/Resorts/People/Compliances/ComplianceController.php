@@ -453,7 +453,7 @@ class ComplianceController extends Controller
 
         $msg = "AI scan complete — {$created} new anomal" . ($created === 1 ? 'y' : 'ies') . ' filed';
         if ($droppedNoEmp > 0) {
-            $msg .= " ({$droppedNoEmp} resort-level/orphan finding" . ($droppedNoEmp === 1 ? '' : 's') . ' dropped — see logs)';
+            $msg .= " ({$droppedNoEmp} organization-level/orphan finding" . ($droppedNoEmp === 1 ? '' : 's') . ' dropped — see logs)';
         }
 
         return response()->json([

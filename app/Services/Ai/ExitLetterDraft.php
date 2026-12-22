@@ -21,7 +21,7 @@ class ExitLetterDraft
     {
         $out = ['html' => $mergedHtml, 'ai' => false];
         $ai = AiComplete::complete('people.exit_letter', $resortId,
-            'You polish HR letters for a resort in the Maldives. Improve the wording of the letter so it reads as a formal, warm relieving / experience letter. '
+            'You polish HR letters for an organization in the Maldives. Improve the wording of the letter so it reads as a formal, warm relieving / experience letter. '
             . 'Keep every name, code, title, department and date exactly as written; do not add any fact, number or date that is not in the letter; keep it short. '
             . 'Return simple HTML using only <p>, <strong>, <em>, <br>, <ul>, <li>.',
             "Letter:\n" . $mergedHtml, '{"html": "<p>…</p>"}');

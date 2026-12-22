@@ -919,7 +919,6 @@ return [
     'resort.housekeepingservice.destroy' => ['resort.benefitgradelevel.index', 'delete'], // controller
     'resort.housekeepingservice.store' => ['resort.benefitgradelevel.index', 'create'], // controller
     'resort.logout' => ['*', 'any_authenticated'], // self-service
-    'resort.manning.notification' => ['resort.workforceplan.dashboard', 'edit'], // url-prefix
     'resort.manning.positions' => ['resort.workforceplan.dashboard', 'view'], // controller
     'resort.master.admin_dashboard' => ['*', 'any_authenticated'], // self-service
     'resort.master.excom_dashboard' => ['*', 'any_authenticated'], // self-service

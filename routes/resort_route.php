@@ -211,6 +211,9 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post( '/profile/signature/confirm', ['App\Http\Controllers\Resorts\ResortLoginController','signatureConfirm'] )->name('resort.profile.signature.confirm');
     // F8: the shared e-signature "Accept" modal (resorts/partials/esign-modal) records into the acknowledgement ledger.
     Route::post('/acknowledgements', 'AcknowledgementController@store')->name('resort.acknowledgements.store');
+    // Client CR item 5: Documents to sign (policies, do's & don'ts) + inline policy-file preview for the Accept modal.
+    Route::get('/acknowledgements', 'AcknowledgementController@index')->name('resort.acknowledgements.index');
+    Route::get('/acknowledgements/file/{id}', 'AcknowledgementController@file')->whereNumber('id')->name('resort.acknowledgements.file');
     // Wave D: Settings › Policies & Rules (policy values + lineage, simulator, advanced rules, labels).
     Route::get('/settings/policy-tools', 'Settings\PolicyToolsController@index')->name('resort.policy-tools.index');
     Route::post('/settings/policy-tools/values', 'Settings\PolicyToolsController@saveValue')->name('resort.policy-tools.values.save');
@@ -730,6 +733,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     // the existing rich history view is reused (instead of downloading PDF).
     Route::get('/leave-history/employee/{empID}', 'Leave\LeaveController@employeeLeavePage')->name('leave.employee.page');
     Route::post('/leave/application/store','Leave\LeaveController@store')->name('leave-applications.store');
+    Route::post('/leave/travel-check','Leave\LeaveController@travelCheck')->name('leave.travel-check'); // CR 2: pre-submit document check
 
     Route::get('/get/employees-on-leave', 'Leave\LeaveController@getEmployeesOnLeave')->name('getEmployeesOnLeave');
     Route::get('/get/upcoming-leaves', 'Leave\LeaveController@getUpcomingLeaves')->name('getUpcomingLeaves');
@@ -908,6 +912,14 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::delete('payroll/deductions/{id}', 'Payroll\ConfigController@deleteDeduction')->name('deductions.delete');
     Route::post('payroll/import-deductions', 'Payroll\ConfigController@importDeductions')->name('import.deductions');
     Route::post('payroll/save-cutoff-day', 'Payroll\ConfigController@storeCutoffDay')->name('save.cutoff.day');
+    // NPC pay scales (client CR item 8)
+    Route::get('payroll/pay-scales', 'Payroll\PayScaleController@index')->name('payroll.pay-scales.index');
+    Route::post('payroll/pay-scales/scale', 'Payroll\PayScaleController@saveScale')->name('payroll.pay-scales.save-scale');
+    Route::post('payroll/pay-scales/step', 'Payroll\PayScaleController@saveStep')->name('payroll.pay-scales.save-step');
+    Route::post('payroll/pay-scales/allowance', 'Payroll\PayScaleController@saveAllowance')->name('payroll.pay-scales.save-allowance');
+    Route::delete('payroll/pay-scales/step/{id}', 'Payroll\PayScaleController@deleteStep')->name('payroll.pay-scales.delete-step');
+    Route::delete('payroll/pay-scales/allowance/{id}', 'Payroll\PayScaleController@deleteAllowance')->name('payroll.pay-scales.delete-allowance');
+    Route::post('payroll/pay-scales/assign', 'Payroll\PayScaleController@assign')->name('payroll.pay-scales.assign');
     Route::get('payroll/shopkeepers/create', 'Payroll\ShopkeeperController@create')->name('shopkeepers.create');
     Route::post('payroll/shopkeepers/submit', 'Payroll\ShopkeeperController@store')->name('shopkeepers.save');
     Route::get('payroll/shopkeepers', 'Payroll\ShopkeeperController@index')->name('shopkeepers.index');
@@ -987,6 +999,11 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::get('/payslip/show', 'Payroll\PayslipController@showPayslip')->name('payslip.show');
     Route::post('payroll/payslip/share', 'Payroll\PayslipController@sharePayslip')->name('payroll.payslip.share');
     Route::get('payroll/get-employee-details', 'Payroll\PayslipController@getEmployeeDetails')->name('employee.get.details');
+
+    // Group cost sharing (client CR Part 2)
+    Route::get('payroll/cost-sharing', 'Payroll\CostSplitController@index')->name('payroll.cost-split.index');
+    Route::post('payroll/cost-sharing/save', 'Payroll\CostSplitController@save')->name('payroll.cost-split.save');
+    Route::delete('payroll/cost-sharing/{id}', 'Payroll\CostSplitController@destroy')->whereNumber('id')->name('payroll.cost-split.destroy');
 
     Route::get('/final-settlement', 'Payroll\PayslipController@finalsettlement')->name('payroll.final.settlement');
     Route::post('/final-settlement/store','Payroll\PayslipController@store')->name('final.settlement.store');
@@ -1604,6 +1621,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::post('visa/xpact-sync/bulk', 'Visa\FetchDataAiController@bulkStore')->name('resorts.visa.xpactsync.bulk')->middleware(['visa.write', 'throttle:5,1']);
       // W3 review (read-only, behind visa.wallet_ledger_enabled) + one-place visa fee configuration
       Route::get('visa/wallet-ledger', 'Visa\WalletLedgerController@ledger')->name('resort.visa.WalletLedger');
+      Route::post('visa/wallet-ledger/confirm-deposit', 'Visa\WalletLedgerController@confirmDeposit')->name('resort.visa.WalletLedger.confirmDeposit')->middleware('visa.write'); // CR 3
       Route::get('visa/fee-config', 'Visa\WalletLedgerController@feeConfig')->name('resort.visa.FeeConfig');
       Route::post('visa/fee-config', 'Visa\WalletLedgerController@feeConfigStore')->name('resort.visa.FeeConfig.store')->middleware('visa.write');
       // Wave C applied AI (AppliedAiController): plain-English Xpat filter, receipt reading -> HR-confirmed Mark as Paid
@@ -2051,6 +2069,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
       //Itinerary Creation
       Route::get('people/onboarding/itinerary/get-upcoming-employees', 'People\Onboarding\OnboardingController@getupcomingEmployees')->name('people.onboarding.upcoming_employees');
       Route::post('people/onboarding/convert-applicant', 'People\Onboarding\OnboardingController@convertApplicant')->name('people.onboarding.convertApplicant');
+      Route::post('people/onboarding/verify-credentials', 'People\Onboarding\OnboardingController@verifyCredentials')->name('people.onboarding.verifyCredentials'); // CR 4
       Route::post('/get-templates-for-employees', 'People\Onboarding\OnboardingController@getTemplatesForEmployees')->name('people.onboarding.getTemplatesForEmployees');
 
       Route::post('/people/onboarding/get-employee-details', 'People\Onboarding\OnboardingController@getEmployeeDetails')

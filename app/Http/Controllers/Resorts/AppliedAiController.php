@@ -54,7 +54,7 @@ class AppliedAiController extends Controller
     {
         $request->validate(['q' => 'required|string|max:300']);
         if (!Common::moduleEnabled($this->resortId(), 'visa')) {
-            return $this->deny('The Visa module is not enabled for this resort.');
+            return $this->deny('The Visa module is not enabled for this organization.');
         }
         $parsed = VisaAi::parseXpatFilter($this->resortId(), $request->input('q'));
         if (!$parsed) {
@@ -68,7 +68,7 @@ class AppliedAiController extends Controller
     {
         $resortId = $this->resortId();
         if (!Common::moduleEnabled($resortId, 'visa')) {
-            return $this->deny('The Visa module is not enabled for this resort.');
+            return $this->deny('The Visa module is not enabled for this organization.');
         }
         [$bytes, $mime, $name] = self::upload($request);
         $receipt = VisaAi::readReceipt($resortId, $bytes, $mime, $name);
@@ -90,7 +90,7 @@ class AppliedAiController extends Controller
         ]);
         $resortId = $this->resortId();
         if (!Common::moduleEnabled($resortId, 'visa')) {
-            return $this->deny('The Visa module is not enabled for this resort.');
+            return $this->deny('The Visa module is not enabled for this organization.');
         }
         $table = $data['type'] === 'work_permit' ? 'work_permits' : 'quota_slot_renewals';
         // Double click / two tabs: only one confirm per installment at a time (the Paid check below then stops the second).
@@ -303,7 +303,7 @@ class AppliedAiController extends Controller
     {
         $resortId = $this->resortId();
         if (!Common::moduleEnabled($resortId, 'leave')) {
-            return $this->deny('The Leave module is not enabled for this resort.');
+            return $this->deny('The Leave module is not enabled for this organization.');
         }
         $deptIds = Common::getScopedDepartmentIds();
         $data = \Illuminate\Support\Facades\Cache::remember('leave:seasonal:' . $resortId . ':' . md5(json_encode($deptIds)) . ':' . now()->format('Y-m'), 3600,

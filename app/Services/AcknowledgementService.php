@@ -127,6 +127,39 @@ class AcknowledgementService
     }
 
     /**
+     * Client CR item 5: the documents $employee must sign — every Company Policies file (newest version per name) and
+     * the do's & don'ts. Signed = a ledger row for the current document hash, so a changed document asks again.
+     * ponytail: covers the subjects in SUBJECTS minus announcements (they keep their own Acknowledge button); add
+     * subjects here once the client lists which other documents need signing (question 5.1).
+     */
+    public static function pendingFor(Employee $employee): array
+    {
+        $resortId = (int) $employee->resort_id;
+        $items = [];
+        $files = DB::table('child_file_management')->where('resort_id', $resortId)
+            ->whereIn('Parent_File_ID', \App\Services\Wisdom\PolicyLibrary::folderIds($resortId) ?: [0])
+            ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name'])
+            ->unique(fn ($f) => $f->Parent_File_ID . '|' . mb_strtolower(trim($f->File_Name)));
+        foreach ($files as $f) {
+            $items[] = ['subject_type' => 'policy-file', 'subject_id' => (int) $f->id, 'title' => $f->File_Name, 'preview' => 'file'];
+        }
+        if (DB::table('onboarding_dos_donts')->where('resort_id', $resortId)->exists()) {
+            $text = DB::table('onboarding_dos_donts')->where('resort_id', $resortId)->orderBy('kind')->orderBy('sort_order')->orderBy('id')
+                ->get(['kind', 'text'])->map(fn ($r) => strtoupper($r->kind) . ': ' . $r->text)->implode("\n");
+            $items[] = ['subject_type' => 'onboarding-dos-donts', 'subject_id' => $resortId, 'title' => "Do's & don'ts", 'preview' => $text];
+        }
+        $signed = DB::table('acknowledgements')->where('resort_id', $resortId)->where('employee_id', $employee->id)
+            ->whereIn('subject_type', ['policy-file', 'onboarding-dos-donts'])
+            ->get(['subject_type', 'subject_id', 'document_hash', 'signed_at'])
+            ->keyBy(fn ($r) => $r->subject_type . '|' . $r->subject_id . '|' . $r->document_hash);
+        foreach ($items as &$it) {
+            $hash = self::hash((string) self::documentFor($it['subject_type'], $it['subject_id'], $resortId));
+            $it['signed_at'] = optional($signed->get($it['subject_type'] . '|' . $it['subject_id'] . '|' . $hash))->signed_at;
+        }
+        return $items;
+    }
+
+    /**
      * The Accept action: $employee accepts $type/$id with the signature on file (method 'file'), a drawn one
      * (method 'draw', PNG data URL) or a typed name (method 'type'). Returns the ledger row.
      */

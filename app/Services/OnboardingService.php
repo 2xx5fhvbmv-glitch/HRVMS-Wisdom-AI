@@ -115,7 +115,8 @@ class OnboardingService
     /**
      * Called by Common::issueLoginCredentials(): null when credentials may go out, else the reason. Only gates the
      * FIRST release (no password yet) of a hire who is on an onboarding itinerary; resets and everyone else are
-     * unaffected.
+     * unaffected. The hire must be ready AND verified by an HR manager (verifyAndRelease) — so the bulk "send all
+     * pending credentials" job skips unverified hires too.
      */
     public static function credentialGate(Employee $employee): ?string
     {
@@ -125,12 +126,35 @@ class OnboardingService
         }
         $readiness = self::readiness($employee, $itinerary);
         if ($readiness['ready']) {
-            return null;
+            // Client CR 4: everything is ready, but the login details still wait for an HR manager's Verify & Confirm.
+            return $itinerary->credentials_verified_at ? null
+                : 'Onboarding is ready; login details go out once an HR manager clicks Verify & Confirm on the onboarding screen.';
         }
         self::raiseReadinessTasks($employee, $readiness, $itinerary);
         $missing = array_map(fn ($c) => $c['label'] . ($c['detail'] ? ' (' . rtrim($c['detail'], '.') . ')' : ''),
             array_filter($readiness['checks'], fn ($c) => !$c['ok']));
         return 'Onboarding is not ready, credentials are on hold: ' . implode('; ', $missing) . '.';
+    }
+
+    /**
+     * Client CR 4: an HR manager's Verify & Confirm — records who / when on the itinerary, then sends the login
+     * details. ['ok', 'message']. The mark is undone if the details could not be sent, so the button stays available.
+     */
+    public static function verifyAndRelease(Employee $employee, Employee $verifier, $resort): array
+    {
+        $itinerary = self::itinerary($employee);
+        if (!$itinerary) {
+            return ['ok' => false, 'message' => 'This employee has no onboarding itinerary.'];
+        }
+        if (!self::readiness($employee, $itinerary)['ready']) {
+            return ['ok' => false, 'message' => 'Onboarding is not ready yet — finish the missing items first.'];
+        }
+        $itinerary->forceFill(['credentials_verified_by' => $verifier->id, 'credentials_verified_at' => now()])->save();
+        $result = Common::issueLoginCredentials($employee, $resort);
+        if (!$result['ok']) {
+            $itinerary->forceFill(['credentials_verified_by' => null, 'credentials_verified_at' => null])->save();
+        }
+        return $result;
     }
 
     /** Active colleagues in the hire's department (team directory). */
@@ -209,6 +233,10 @@ class OnboardingService
             'track' => $track,
             'skipped_steps' => self::skippedSteps($employee),
             'credentials_channel' => in_array((int) $employee->rank, $appOnly, true) ? 'mobile' : 'web_and_mobile',
+            'credentials_verified' => $itinerary && $itinerary->credentials_verified_at ? [
+                'at' => (string) $itinerary->credentials_verified_at,
+                'by' => Employee::with('resortAdmin')->find($itinerary->credentials_verified_by)?->resortAdmin?->full_name,
+            ] : null,
             'readiness' => self::readiness($employee, $itinerary),
             'team_directory' => self::teamDirectory($employee),
             'roommates' => self::roommates($employee),

@@ -197,7 +197,7 @@
                                 <div class="bg-themeGrayLight sumDisEmp-block">
                                     <div class="card-title mb-md-3">
                                         <h3>Selected Participants</h3>
-                                        <p class="text-muted small mb-0 d-none" id="everyoneLabel">All resort employees are selected (non-editable).</p>
+                                        <p class="text-muted small mb-0 d-none" id="everyoneLabel">All organization employees are selected (non-editable).</p>
                                     </div>
                                     <input type="text" class="form-control" id="searchEmployee" placeholder="Search employees...">
                                     <div class="form-check mt-2 mb-2 select-all-wrap">
@@ -665,7 +665,7 @@
                             employeeList.append(html);
                         });
                     } else {
-                        employeeList.append("<p class='text-muted'>No employees found for this resort.</p>");
+                        employeeList.append("<p class='text-muted'>No employees found for this organization.</p>");
                     }
                     if (typeof window.syncSelectAllState === 'function') window.syncSelectAllState();
                 },
@@ -700,7 +700,7 @@
                             employeeList.append(html);
                         });
                     } else {
-                        employeeList.append("<p class='text-muted'>No employees found for this resort.</p>");
+                        employeeList.append("<p class='text-muted'>No employees found for this organization.</p>");
                     }
                     if (typeof window.syncSelectAllState === 'function') window.syncSelectAllState();
                 },

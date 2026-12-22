@@ -444,7 +444,7 @@ class ExitClearanceController extends Controller
             return response()->json([
                 'success' => false,
                 'status'  => 'invalid_resignation',
-                'message' => 'Resignation record not found for this resort.',
+                'message' => 'Resignation record not found for this organization.',
             ], 404);
         }
 
@@ -682,7 +682,7 @@ class ExitClearanceController extends Controller
             ->where('resort_id', $resort_id)
             ->first();
         if (!$employeeResignationForAssignment) {
-            return redirect()->back()->with('error', 'Resignation record not found for this resort.');
+            return redirect()->back()->with('error', 'Resignation record not found for this organization.');
         }
 
         $template = ExitClearanceForm::where('resort_id', $resort_id)
@@ -1309,7 +1309,7 @@ class ExitClearanceController extends Controller
         if (!$probationLetterTemplate && $editedLetter === '') {
             return response()->json([
                 'success' => false,
-                'message' => 'Experience letter template not found for this resort. Please Create a template in experience type.',
+                'message' => 'Experience letter template not found for this organization. Please Create a template in experience type.',
             ]);
         }
 
@@ -1406,7 +1406,7 @@ class ExitClearanceController extends Controller
         }
         $resort_id = (int) $this->resort->resort_id;
         if (!Common::moduleEnabled($resort_id, 'people')) {
-            return response()->json(['success' => false, 'message' => 'The People module is not enabled for this resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'The People module is not enabled for this organization.'], 403);
         }
         $employeeResignation = EmployeeResignation::where('id', base64_decode($id))->where('resort_id', $resort_id)->firstOrFail();
         $employee = Employee::where('id', $employeeResignation->employee_id)->where('resort_id', $resort_id)->firstOrFail();

@@ -105,7 +105,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category.required' => 'The Category field is required.',
-            'category.unique' => 'The Category already exists for this resort.',
+            'category.unique' => 'The Category already exists for this organization.',
             'category.max' => 'The maximum allowed length for the Category Name is 255 characters.',
         ]);
 
@@ -185,7 +185,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category.required' => 'The Category field is required.',
-            'category.unique' => 'The Category already exists for this resort.',
+            'category.unique' => 'The Category already exists for this organization.',
             'category.max' => 'The maximum allowed length for the Category Name is 255 characters.',
         ]);
 

@@ -31,7 +31,7 @@ class StarterPacks
 
     public const PACKS = [
         'resort' => [
-            'label' => 'Resort (today\'s setup — changes nothing)',
+            'label' => 'Hospitality (today\'s setup — changes nothing)',
             'policies' => [], 'approval_chains' => [], 'leave_categories' => [], 'modules' => [],
         ],
         'construction' => [

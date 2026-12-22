@@ -319,7 +319,7 @@ class AttandanceRegisterController extends Controller
         }
 
         if (!Employee::where('id', $empId)->where('resort_id', $resort_id)->exists()) {
-            return response()->json(['success' => false, 'message' => 'Employee not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Employee not found in this organization.'], 404);
         }
         // N2 (run-4): same gate as nonPermanentAllocateRoster — HR, or HOD/EXCOM
         // of the employee's department; never yourself. Permanent staff stay
@@ -354,7 +354,7 @@ class AttandanceRegisterController extends Controller
                     $defaultShift = ShiftSettings::where('resort_id', $resort_id)->first();
                     if (!$defaultShift) {
                         DB::rollBack();
-                        return response()->json(['success' => false, 'message' => 'No shift configured for this resort — cannot auto-create a roster for this Casual/Intern employee.'], 422);
+                        return response()->json(['success' => false, 'message' => 'No shift configured for this organization — cannot auto-create a roster for this Casual/Intern employee.'], 422);
                     }
 
                     $rosterParentId = DB::table('duty_rosters')->insertGetId([
@@ -489,7 +489,7 @@ class AttandanceRegisterController extends Controller
 
         $employee = Employee::where('id', $empId)->where('resort_id', $resort_id)->first();
         if (!$employee) {
-            return response()->json(['success' => false, 'message' => 'Employee not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Employee not found in this organization.'], 404);
         }
         // A-06 (decided 2026-09-27): same roster-write gate as
         // DutyRosterController::StoreDutyRoster/UpdateDutyRoster.
@@ -502,7 +502,7 @@ class AttandanceRegisterController extends Controller
 
         $shift = ShiftSettings::where('resort_id', $resort_id)->where('id', $request->shift_id)->first();
         if (!$shift) {
-            return response()->json(['success' => false, 'message' => 'Shift not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Shift not found in this organization.'], 404);
         }
 
         $existingEntry = DutyRosterEntry::where('resort_id', $resort_id)

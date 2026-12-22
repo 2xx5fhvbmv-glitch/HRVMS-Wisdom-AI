@@ -209,7 +209,7 @@
                         </div>
                     </div>
                     @if(empty($availableTemplates))
-                        <div class="alert alert-warning mt-3 mb-0 small">No templates exist for this resort yet. Create one first under Performance Configuration.</div>
+                        <div class="alert alert-warning mt-3 mb-0 small">No templates exist for this organization yet. Create one first under Performance Configuration.</div>
                     @endif
                 </div>
                 <div class="modal-footer">

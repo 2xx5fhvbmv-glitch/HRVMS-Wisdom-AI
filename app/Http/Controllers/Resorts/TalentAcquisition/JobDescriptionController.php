@@ -452,14 +452,14 @@ class JobDescriptionController extends Controller
             'working_hours' => [
                 'key' => 'working_hours',
                 'label' => 'Working hours',
-                'law' => 'Section 7, Employment Act requires the working hours to be stated. As resorts run rotating shifts an exact clock schedule is not required, but stating a total hours figure satisfies the law better.',
-                'suggestion' => "Given the resort's shift-based operations, the employee's exact shift will be shared weekly; the normal working day will not exceed 8 hours.",
+                'law' => 'Section 7, Employment Act requires the working hours to be stated. As many organizations run rotating shifts an exact clock schedule is not required, but stating a total hours figure satisfies the law better.',
+                'suggestion' => "Given the organization's shift-based operations, the employee's exact shift will be shared weekly; the normal working day will not exceed 8 hours.",
             ],
             'place_of_employment' => [
                 'key' => 'place_of_employment',
                 'label' => 'Place of employment',
-                'law' => "The resort's own address is the implied place of employment; stating it makes the position legally complete.",
-                'suggestion' => 'The place of employment is ' . ($resort->resort_name ?? 'the resort') . ($address ? ', ' . $address : '') . '.',
+                'law' => "The organization's own address is the implied place of employment; stating it makes the position legally complete.",
+                'suggestion' => 'The place of employment is ' . ($resort->resort_name ?? 'the organization') . ($address ? ', ' . $address : '') . '.',
             ],
         ];
         return ['jd_id' => $jd->id, 'items' => array_values(array_intersect_key($items, array_flip($keys)))];
@@ -696,7 +696,7 @@ class JobDescriptionController extends Controller
      * whichever resort-admin actually clicks Issue, same identity the JD
      * template itself was authored/approved under.
      */
-    private const EMPLOYER_TYPE_OF_WORK = 'Resort & Hospitality Operations';
+    private const EMPLOYER_TYPE_OF_WORK = 'Hospitality Operations';
     private const EMPLOYER_NATIONALITY = 'Maldivian';
 
     /**
@@ -733,7 +733,7 @@ class JobDescriptionController extends Controller
         $director = Common::resolveHrDirector($jd->Resort_id);
         $directorEmp = $director['employee'];
         if (!$directorEmp) {
-            return response()->json(['success' => false, 'message' => 'No HR Director configured for this resort.'], 422);
+            return response()->json(['success' => false, 'message' => 'No HR Director configured for this organization.'], 422);
         }
         $directorAdmin = $directorEmp->resortAdmin;
         $directorName = trim(collect([optional($directorAdmin)->first_name, optional($directorAdmin)->middle_name, optional($directorAdmin)->last_name])->filter()->implode(' ')) ?: $directorEmp->Emp_id;

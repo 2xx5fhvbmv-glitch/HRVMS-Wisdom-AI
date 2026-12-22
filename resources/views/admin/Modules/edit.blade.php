@@ -14,7 +14,7 @@
     <div class="container-fluid">
       <div class="card ">
         <div class="card-header">
-            <h1>{{$Flag}} Resort  Module</h1>
+            <h1>{{$Flag}} Organization  Module</h1>
 
         </div>
         <form method=" post" name="formStore" id="formStore" enctype="multipart/form-data" @if(empty($data->id)) action="{{ route('admin.Modules.store') }}" @else action="{{ route('admin.Modules.update', $data->id) }}" @endif >

@@ -40,7 +40,7 @@
                                     <th>Position</th>
                                     <th>Department</th>
                                     <th>Interview Date</th>
-                                    <th>Resort Time</th>
+                                    <th>Organization Time</th>
                                     <th>Applicant Time</th>
                                     <th>Days Until</th>
                                     <th>Meeting</th>

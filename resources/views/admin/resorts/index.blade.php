@@ -1,5 +1,5 @@
 @extends('admin.layouts.app')
-@section('page_tab_title' ,"Resorts")
+@section('page_tab_title' ,"Organizations")
 
 @section('content')
 <div class="content-wrapper">
@@ -9,7 +9,7 @@
         <div class="col-12">
           <div class="card">
             <div class="card-header">
-              <h1>Resorts</h1>
+              <h1>Organizations</h1>
               <div>
                 @if(Common::hasPermission(config('settings.admin_modules.resorts'),config('settings.permissions.create')))
                   <a href="{{route('admin.resorts.create')}}" class="btn btn-primary float-right"><i class="fas fa-plus"></i> Add</a>
@@ -18,7 +18,7 @@
                   <a href="javascript:void(0)" id="bulk_delete" class="btn btn-danger float-right mr-2"><i class="fas fa-minus"></i> Delete</a>
                 @endif
                 @if(Common::hasPermission(config('settings.admin_modules.resorts'),config('settings.permissions.view')))
-                  <a href="{{route('admin.resorts.archived')}}" id="archived_resorts" class="btn btn-secondary float-right mr-2"><i class="fas fa-archive"></i> Archived Resorts</a>
+                  <a href="{{route('admin.resorts.archived')}}" id="archived_resorts" class="btn btn-secondary float-right mr-2"><i class="fas fa-archive"></i> Archived Organizations</a>
                 @endif
               </div>
             </div>
@@ -28,9 +28,9 @@
                   <thead>
                     <tr>
                       <th><input type="checkbox" name="all_chk" id="all_chk"></th>
-                      <th>Resort ID</th>
-                      <th>Resort Name</th>
-                      <th>Resort Email</th>
+                      <th>Organization ID</th>
+                      <th>Organization Name</th>
+                      <th>Organization Email</th>
                       <th>Status</th>
                       <th>Payment Status</th>
                       <th>Created By</th>

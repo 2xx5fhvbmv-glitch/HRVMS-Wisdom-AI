@@ -188,7 +188,7 @@ class LoginController extends Controller
         if (!$resortAdmin) {
             return response()->json([
                 'success' => false,
-                'msg' => 'Resort admin not found or Resort is In-Active right now'
+                'msg' => 'Organization admin not found or Organization is In-Active right now'
             ]);
         }
 

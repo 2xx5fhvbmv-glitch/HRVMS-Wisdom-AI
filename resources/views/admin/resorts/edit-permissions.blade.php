@@ -14,12 +14,12 @@
     <div class="container-fluid">
       <div class="row mb-2">
         <div class="col-sm-6">
-          <h1 class="m-0">Resort Permissions</h1>
+          <h1 class="m-0">Organization Permissions</h1>
         </div>
         <div class="col-sm-6">
           <ol class="breadcrumb float-sm-right">
             <li class="breadcrumb-item"><a href="{{route('admin.dashboard')}}">Home</a></li>
-            <li class="breadcrumb-item"><a href="{{route('admin.resorts.index')}}">Resorts</a></li>
+            <li class="breadcrumb-item"><a href="{{route('admin.resorts.index')}}">Organizations</a></li>
             <li class="breadcrumb-item active">Permissions</li>
           </ol>
         </div>
@@ -122,12 +122,19 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
             <div class="card-body">
               <form method="POST" id="frmEditPermissions" class="form-horizontal" action="{{ route('admin.resorts.update_permissions', $resort_id) }}">
                   @csrf
+                  {{-- Client CR 10: two views over the same stored permissions; Non-hospitality hides hospitality-only modules (display only). --}}
+                  <ul class="nav nav-tabs mb-3" role="tablist">
+                    <li class="nav-item"><a href="#" class="nav-link perm-view {{ $isHospitality ? 'active' : '' }}" data-view="hospitality" role="tab">Hospitality</a></li>
+                    <li class="nav-item"><a href="#" class="nav-link perm-view {{ $isHospitality ? '' : 'active' }}" data-view="company" role="tab">Non-hospitality</a></li>
+                  </ul>
+                  <p class="text-muted small">This client is set up as <strong>{{ $isHospitality ? 'hospitality' : 'non-hospitality' }}</strong> (Client Type on the edit page).
+                    The Non-hospitality view hides: {{ implode(', ', $hospitalityOnly) ?: 'nothing' }}. Saving keeps every module's ticks either way.</p>
                   <div class="row">
                     <div class="col-md-12">
                         <div id="accordion">
                             @if($Resortmodules->isNotEmpty())
                                 @foreach ($Resortmodules as $modules)
-                                    <div class="card">
+                                    <div class="card perm-module" data-hospitality-only="{{ in_array($modules->module_name, $hospitalityOnly, true) ? 1 : 0 }}">
                                         <div class="card-header" id="heading_{{$modules->id}}">
                                             <h5 class="mb-0">
                                                 <button class="btn btn-link collapsed" type="button" data-toggle="collapse" data-target="#collapse_{{$modules->id}}" aria-expanded="false" aria-controls="collapse_{{$modules->id}}">
@@ -219,7 +226,7 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
             <div class="card-body">
               <form id="frmApprovalFlow" action="{{ route('admin.resorts.update_approval_flow', $resort_id) }}">
                 <div class="mb-3">
-                  <label class="me-4"><input type="radio" name="mode" value="legacy" @checked($chainMode === 'legacy')> Legacy (current rank-based resort chain)</label>
+                  <label class="me-4"><input type="radio" name="mode" value="legacy" @checked($chainMode === 'legacy')> Legacy (current rank-based organization chain)</label>
                   <label><input type="radio" name="mode" value="steps" @checked($chainMode === 'steps')> Custom steps</label>
                 </div>
                 <div id="chainStepsBox" @if($chainMode !== 'steps') style="display:none" @endif>
@@ -271,9 +278,9 @@ input[type="checkbox"].form-check-input:checked + .custom-checkbox-label::after 
             <div class="card-body">
               <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
                 <select id="spPack" class="form-control form-control-sm" style="max-width:320px" aria-label="Starter pack">
-                  @foreach(\App\Services\Policy\StarterPacks::PACKS as $k => $p)<option value="{{ $k }}">{{ $p['label'] }}</option>@endforeach
+                  @foreach(\App\Services\Policy\StarterPacks::PACKS as $k => $p)<option value="{{ $k }}" @selected($suggestedPack === $k)>{{ $p['label'] }}</option>@endforeach
                 </select>
-                <label class="mb-0"><input type="checkbox" id="spForce"> Also overwrite what this resort already customised</label>
+                <label class="mb-0"><input type="checkbox" id="spForce"> Also overwrite what this organization already customised</label>
                 <button type="button" class="btn btn-sm btn-outline-info" id="spPreview">Preview changes</button>
                 <button type="button" class="btn btn-sm btn-warning" id="spApply" disabled>Apply</button>
               </div>
@@ -411,9 +418,16 @@ $(function () {
         plan.forEach(function (c) { tb.append($('<tr>').append($('<td>').text(c.area), $('<td>').text(c.item), $('<td>').text(c.action), $('<td>').append($('<small>').text(JSON.stringify(c.detail))))); });
     }
     $('#spPack, #spForce').on('change', function () { $('#spApply').prop('disabled', true); });
+    // CR 10: switch between the Hospitality and Non-hospitality views (hidden modules still submit their ticks).
+    function permView(v) {
+        $('.perm-view').removeClass('active').filter('[data-view="' + v + '"]').addClass('active');
+        $('.perm-module[data-hospitality-only="1"]').toggle(v === 'hospitality');
+    }
+    $('.perm-view').on('click', function (e) { e.preventDefault(); permView($(this).data('view')); });
+    permView({{ $isHospitality ? "'hospitality'" : "'company'" }});
     $('#spPreview').on('click', function () { spSend('{{ route('admin.resorts.starter_pack.preview', $resort_id) }}', function (r) { spShow(r.plan); $('#spApply').prop('disabled', false); }); });
     $('#spApply').on('click', function () {
-        if (!confirm('Apply this starter pack to the resort?')) return;
+        if (!confirm('Apply this starter pack to the organization?')) return;
         spSend('{{ route('admin.resorts.starter_pack.apply', $resort_id) }}', function (r) { spShow(r.plan); toastr.success(r.msg, 'Success', {positionClass: 'toast-bottom-right'}); $('#spApply').prop('disabled', true); });
     });
 

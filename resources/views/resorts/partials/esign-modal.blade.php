@@ -32,6 +32,7 @@
                 <div class="form-check mt-3">
                     <input class="form-check-input" type="checkbox" id="esignAgree">
                     <label class="form-check-label" for="esignAgree">I have read this and accept it.</label>
+                    <div class="form-text" id="esignScrollHint">Scroll to the end of the document to continue.</div>
                 </div>
                 <div id="esignError" class="text-danger small mt-2" role="alert"></div>
             </div>
@@ -44,13 +45,17 @@
 </div>
 <script>
 window.ESign = (function () {
-    var opts = {}, drawn = false, modal;
+    var opts = {}, drawn = false, modal, readToEnd = true;
     function el(id) { return document.getElementById(id); }
     function method() { return document.querySelector('input[name="esignMethod"]:checked').value; }
     function sync() {
         var m = method();
         el('esignDrawBox').classList.toggle('d-none', m !== 'draw');
         el('esignTyped').classList.toggle('d-none', m !== 'type');
+        // Client CR item 5: a text document must be scrolled to the end before "I have read this" can be ticked.
+        el('esignAgree').disabled = !readToEnd;
+        el('esignScrollHint').classList.toggle('d-none', readToEnd);
+        if (!readToEnd) el('esignAgree').checked = false;
         var ok = el('esignAgree').checked && (m === 'file' || (m === 'draw' && drawn) || (m === 'type' && el('esignTyped').value.trim() !== ''));
         el('esignAccept').disabled = !ok;
     }
@@ -87,6 +92,10 @@ window.ESign = (function () {
         el('esignTyped').addEventListener('input', sync);
         el('esignClear').addEventListener('click', clearPad);
         el('esignAccept').addEventListener('click', accept);
+        el('esignPreviewText').addEventListener('scroll', function () {
+            var t = this;
+            if (t.scrollTop + t.clientHeight >= t.scrollHeight - 4) { readToEnd = true; sync(); }
+        });
     });
     return {
         open: function (o) {
@@ -100,6 +109,15 @@ window.ESign = (function () {
             clearPad();
             modal = modal || new bootstrap.Modal(el('esignModal'));
             modal.show();
+            // Short texts fit without scrolling; measured once the modal is visible.
+            readToEnd = true;
+            if (!useFrame) {
+                el('esignModal').addEventListener('shown.bs.modal', function measure() {
+                    el('esignModal').removeEventListener('shown.bs.modal', measure);
+                    var t = el('esignPreviewText'); t.scrollTop = 0;
+                    readToEnd = t.scrollHeight <= t.clientHeight + 4; sync();
+                });
+            }
         }
     };
 })();

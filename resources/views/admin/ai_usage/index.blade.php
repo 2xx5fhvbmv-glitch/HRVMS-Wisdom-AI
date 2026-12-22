@@ -8,7 +8,7 @@
       <div class="card">
         <div class="card-header">
           <h1>AI Usage</h1>
-          <p class="text-muted mb-0">AI calls per resort and feature. A cache hit is a file already read once — answered without a new AI call.</p>
+          <p class="text-muted mb-0">AI calls per organization and feature. A cache hit is a file already read once — answered without a new AI call.</p>
         </div>
         <div class="card-body">
           <form method="get" class="form-inline mb-3">
@@ -32,7 +32,7 @@
               <table class="table table-bordered table-sm">
                 <thead>
                   <tr>
-                    <th>Resort / Feature</th>
+                    <th>Organization / Feature</th>
                     <th class="text-right">Calls</th>
                     <th class="text-right">Errors</th>
                     <th class="text-right">Cache hits</th>
@@ -45,7 +45,7 @@
                 <tbody>
                   @foreach($rows as $resortId => $features)
                     <tr class="table-active font-weight-bold">
-                      <td>{{ $resortId ? ($names[$resortId] ?? 'Resort #' . $resortId) : 'No resort' }}</td>
+                      <td>{{ $resortId ? ($names[$resortId] ?? 'Organization #' . $resortId) : 'No organization' }}</td>
                       <td class="text-right">{{ number_format($features->sum('calls')) }}</td>
                       <td class="text-right">{{ number_format($features->sum('errors')) }}</td>
                       <td class="text-right">{{ number_format($features->sum('cache_hits')) }}</td>

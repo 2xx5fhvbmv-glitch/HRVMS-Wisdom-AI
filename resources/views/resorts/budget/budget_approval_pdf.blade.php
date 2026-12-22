@@ -60,7 +60,7 @@
                     @endif
                 </td>
                 <td style="border:none; vertical-align:middle;">
-                    <p class="resort-name">{{ $resort->resort_name ?? 'Resort' }}</p>
+                    <p class="resort-name">{{ $resort->resort_name ?? 'Organization' }}</p>
                 </td>
             </tr>
         </table>

@@ -486,7 +486,7 @@
                                 </div>
                                 <div class="row g-md-4 g-3">
                                     <div class="col-md-6">
-                                        <h4>Total: {{ $resortName ?? 'Resort' }}</h4>
+                                        <h4>Total: {{ $resortName ?? 'Organization' }}</h4>
                                         <div class="row g-2">
                                             @if($VisaWallets->isNotEmpty())
                                                 @foreach($VisaWallets as $VisaWallet)

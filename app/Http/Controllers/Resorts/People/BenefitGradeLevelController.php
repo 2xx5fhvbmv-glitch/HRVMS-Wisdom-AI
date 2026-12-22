@@ -91,7 +91,7 @@ class BenefitGradeLevelController extends Controller
             ],
         ], [
             'name.required' => 'The Grade Name field is required.',
-            'name.unique' => 'This grade name already exists for this resort.',
+            'name.unique' => 'This grade name already exists for this organization.',
             'name.max' => 'The maximum allowed length for the Grade Name is 100 characters.',
         ]);
     }
@@ -300,7 +300,7 @@ class BenefitGradeLevelController extends Controller
             ],
         ], [
             'name.required' => 'The Service Name field is required.',
-            'name.unique' => 'This service already exists for this resort.',
+            'name.unique' => 'This service already exists for this organization.',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);

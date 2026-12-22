@@ -41,7 +41,7 @@ class ManningController extends Controller
         {
            return abort(403, 'Unauthorized access');
         }
-        $page_title = 'Resort Configuration';
+        $page_title = 'Organization Configuration';
         $resort_id = Auth::guard('resort-admin')->user()->resort_id;
         $divisions = Division::where('status', 'active')->get();
         $resort_divisions = ResortDivision::where('status', 'active')->where('resort_id',$resort_id)->get();
@@ -209,8 +209,8 @@ class ManningController extends Controller
             'short_name' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
         ], [
-            'name.unique' => 'This division name already exists for the selected resort.',
-            'code.unique' => 'This division code already exists for the selected resort.',
+            'name.unique' => 'This division name already exists for the selected organization.',
+            'code.unique' => 'This division code already exists for the selected organization.',
         ]);
         if ($validator->fails())
         {
@@ -289,8 +289,8 @@ class ManningController extends Controller
             'short_name' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
         ], [
-            'name.unique' => 'This division name already exists for the selected resort.',
-            'code.unique' => 'This division code already exists for the selected resort.',
+            'name.unique' => 'This division name already exists for the selected organization.',
+            'code.unique' => 'This division code already exists for the selected organization.',
         ]);
 
 
@@ -481,8 +481,8 @@ class ManningController extends Controller
             'short_name' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
         ], [
-            'name.unique' => 'This Department name already exists for the selected Division and resort.',
-            'code.unique' => 'This Department code already exists for the selected Division and resort.',
+            'name.unique' => 'This Department name already exists for the selected Division and organization.',
+            'code.unique' => 'This Department code already exists for the selected Division and organization.',
         ]);
 
         // Check if validation fails
@@ -574,8 +574,8 @@ class ManningController extends Controller
             'short_name' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
         ], [
-            'name.unique' => 'This Department name already exists for the selected Division and resort.',
-            'code.unique' => 'This Department code already exists for the selected Division and resort.',
+            'name.unique' => 'This Department name already exists for the selected Division and organization.',
+            'code.unique' => 'This Department code already exists for the selected Division and organization.',
         ]);
         // Usage example:
         if ($validator->fails()) {
@@ -787,8 +787,8 @@ class ManningController extends Controller
             'short_name' => 'nullable|string|max:50',
             'status' => 'required|in:active,inactive',
         ], [
-            'name.unique' => 'This Section  name already exists for the selected Division and resort.',
-            'code.unique' => 'This Section  code already exists for the selected Division and resort.',
+            'name.unique' => 'This Section  name already exists for the selected Division and organization.',
+            'code.unique' => 'This Section  code already exists for the selected Division and organization.',
         ]);
         // Usage example:
         if ($validator->fails()) {
@@ -856,7 +856,7 @@ class ManningController extends Controller
                 if ($existingDepartment) {
                     return response()->json([
                         'errors' => [
-                            'name' => ['This Section name already exists for the selected Department and resort.']
+                            'name' => ['This Section name already exists for the selected Department and organization.']
                         ]
                     ], 422);
                 }
@@ -898,8 +898,8 @@ class ManningController extends Controller
                     'short_name' => 'nullable|string|max:50',
                     'status' => 'required|in:active,inactive',
                 ], [
-                    'name.unique' => 'This Section name already exists for the selected Department and Resort.',
-                    'code.unique' => 'This Section code already exists for the selected Department and Resort.',
+                    'name.unique' => 'This Section name already exists for the selected Department and Organization.',
+                    'code.unique' => 'This Section code already exists for the selected Department and Organization.',
                 ]);
                 if ($validator->fails()) {
                     return response()->json([

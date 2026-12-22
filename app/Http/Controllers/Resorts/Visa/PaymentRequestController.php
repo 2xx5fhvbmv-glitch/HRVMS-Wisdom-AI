@@ -635,7 +635,7 @@ class PaymentRequestController extends Controller
                         ->whereIn('id', $decodedEmpIds)
                         ->count();
                     if ($validEmpCount !== count($decodedEmpIds)) {
-                        return response()->json(['success' => false, 'message' => 'One or more employees do not belong to this resort.'], 403);
+                        return response()->json(['success' => false, 'message' => 'One or more employees do not belong to this organization.'], 403);
                     }
                 }
 

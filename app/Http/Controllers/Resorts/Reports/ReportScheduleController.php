@@ -55,7 +55,7 @@ class ReportScheduleController extends Controller
         $recipients = ['employee_ids' => array_map('intval', $data['employee_ids'] ?? []), 'emails' => $emails];
         $resolved = ReportDistribution::recipientEmails((int) $admin->resort_id, $recipients);
         if ($emails && count(ReportDistribution::recipientEmails((int) $admin->resort_id, ['emails' => $emails])) < count(array_unique(array_map('strtolower', $emails)))) {
-            return back()->withErrors(['emails' => 'Every email must belong to someone with a login at this resort.'])->withInput();
+            return back()->withErrors(['emails' => 'Every email must belong to someone with a login at this organization.'])->withInput();
         }
         if (!$resolved) {
             return back()->withErrors(['employee_ids' => 'Pick at least one recipient.'])->withInput();

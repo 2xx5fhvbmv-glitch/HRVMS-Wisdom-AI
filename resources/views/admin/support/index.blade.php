@@ -24,7 +24,7 @@
                             <th>Ticket ID</th>
                             <th>Employee Name</th>
                             <th>Position</th>
-                            <th>Resort</th>
+                            <th>Organization</th>
                             <th>Category</th>
                             <th>Subject</th>
                             <th>Date</th>

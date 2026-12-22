@@ -91,7 +91,7 @@ class ResortLoginController extends Controller
             if ($resort_admin->resort && $resort_admin->resort->status === 'inactive') {
                 return response()->json([
                     'success' => false,
-                    'msg' => 'Resort is inactive so you cannot login'
+                    'msg' => 'Organization is inactive so you cannot login'
                 ]);
             }
             if(!$resort_admin->GetEmployee){
@@ -274,7 +274,7 @@ class ResortLoginController extends Controller
     {
       if (Auth::guard('resort-admin')->check())
       {
-        return redirect()->route('resort.workforceplan.dashboard');
+        return redirect()->route('resort.master.hr_dashboard'); // CR 11: not module-bound (Workforce Planning may be off); the dashboard middleware picks the rank's own
       }
       $settings = Settings::first();
        return view('resorts.auth.login', compact('settings'));

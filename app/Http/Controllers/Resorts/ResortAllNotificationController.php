@@ -38,7 +38,7 @@ class ResortAllNotificationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
         if (!Common::hasFullDataAccess()) {
-            return response()->json(['success' => false, 'message' => 'Only HR or the GM can send a resort-wide test push.'], 403);
+            return response()->json(['success' => false, 'message' => 'Only HR or the GM can send an organization-wide test push.'], 403);
         }
 
         return response()->json(Common::sendTestPushToResort($resort->resort_id));
@@ -541,7 +541,7 @@ class ResortAllNotificationController extends Controller
             ->where('resort_id', $resort_id)
             ->first();
         if (!$manningResponse || (int) $manningResponse->dept_id !== (int) $Department_id) {
-            return response()->json(['success' => false, 'msg' => 'Budget not found for this resort.'], 404);
+            return response()->json(['success' => false, 'msg' => 'Budget not found for this organization.'], 404);
         }
         // WP5 — was config('settings.Notifications')[4|5|9], a flat array
         // of stringified numbers ("5", "6", "10"...) never meant to be an

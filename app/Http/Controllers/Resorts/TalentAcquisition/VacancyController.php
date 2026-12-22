@@ -3026,7 +3026,7 @@ class VacancyController extends Controller
             $resort_details = Resort::find($resort_id); // Use find() instead of where()->get() for a single result.
             // dd($resort_details);
             if (!$resort_details) {
-                return response()->json(['error' => 'Resort not found'], 404);
+                return response()->json(['error' => 'Organization not found'], 404);
             }
             // End mail code
 

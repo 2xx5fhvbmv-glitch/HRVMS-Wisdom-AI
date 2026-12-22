@@ -127,6 +127,14 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::get('/billing/invoices/{id}/pdf', 'BillingController@pdf')->whereNumber('id')->name('admin.billing.pdf');
         Route::post('/billing/invoices/update-paid/{id}', 'BillingController@updatePaid')->middleware('admin.reauth')->whereNumber('id')->name('admin.billing.update_paid');
 
+        /** Industries (client CR 7) — the list the super admin keeps; an industry only suggests a starter pack **/
+        Route::get('/industries', 'IndustryController@index')->name('admin.industries.index');
+        Route::post('/industries/save/{id?}', 'IndustryController@save')->whereNumber('id')->name('admin.industries.save');
+        /** Groups of companies (client CR Part 2) — a group owns several organizations, used for cost sharing **/
+        Route::get('/company-groups', 'CompanyGroupController@index')->name('admin.company_groups.index');
+        Route::post('/company-groups/save/{id?}', 'CompanyGroupController@save')->whereNumber('id')->name('admin.company_groups.save');
+        Route::post('/company-groups/assign', 'CompanyGroupController@assign')->name('admin.company_groups.assign');
+
         /** Demo ENV (DEMO_MODE only — 404 otherwise) **/
         Route::get('/demo-env', 'DemoEnvController@index')->name('admin.demo_env.index');
         Route::post('/demo-env/reset', 'DemoEnvController@reset')->middleware('admin.reauth')->name('admin.demo_env.reset');

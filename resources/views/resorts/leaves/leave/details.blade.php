@@ -157,6 +157,10 @@
                                 <strong><i class="fa fa-exclamation-triangle"></i> Travel documents</strong>
                                 <ul class="mb-0 mt-1">
                                     @foreach($travelWarnings as $w)
+                                        @if(empty($w['expiry_date']))
+                                        <li>{{ $w['doc'] }} — no expiry date on record</li>
+                                        @continue
+                                        @endif
                                         <li>{{ $w['doc'] }} expires {{ \Carbon\Carbon::parse($w['expiry_date'])->format('d M Y') }} —
                                             {{ ['already_expired' => 'already expired', 'expires_during_leave' => 'during the leave', 'inside_buffer' => $w['days_after_return'] . ' days after return (inside the buffer)'][$w['status']] ?? $w['status'] }}</li>
                                     @endforeach

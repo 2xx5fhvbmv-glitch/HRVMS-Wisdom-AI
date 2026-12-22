@@ -373,7 +373,7 @@ class OfflineInterviewController extends Controller
             ->first();
 
         if (!$vacancy) {
-            return response()->json(['success' => false, 'message' => 'Vacancy not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Vacancy not found in this organization.'], 404);
         }
         // W2-2: only an approved vacancy; department and rank come from its position (resort-scoped).
         $placement = Common::approvedVacancyPlacement($resort_id, $vacancy->id);
@@ -755,7 +755,7 @@ class OfflineInterviewController extends Controller
                 if ($candidateEmail !== '') {
                     try {
                         $candidateName = trim((optional($applicant)->first_name ?? '') . ' ' . (optional($applicant)->last_name ?? '')) ?: 'Candidate';
-                        $resortName    = optional(\App\Models\Resort::find($resort_id))->resort_name ?? 'the Resort';
+                        $resortName    = optional(\App\Models\Resort::find($resort_id))->resort_name ?? 'the Organization';
                         $positionTitle = (string) ($oi->position_title ?: '');
 
                         \Mail::to($candidateEmail)->send(new \App\Mail\OfflineOfferLetterMail(
@@ -864,7 +864,7 @@ class OfflineInterviewController extends Controller
         // W2-2: rank and department from the position as it is in this resort now, not what the wizard row holds.
         $hirePosition = \App\Models\ResortPosition::where('id', $oi->position_id)->where('resort_id', $resort_id)->first();
         if (!$hirePosition || !$hirePosition->dept_id) {
-            return ['success' => false, 'message' => 'The position for this hire was not found in this resort.', 'status' => 422];
+            return ['success' => false, 'message' => 'The position for this hire was not found in this organization.', 'status' => 422];
         }
         // Verify-2 M3: hiring into an HR-rights position is HR head / master admin only (covers finalize()).
         if (!Common::canAssignToPosition($hirePosition)) {

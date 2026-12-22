@@ -153,7 +153,7 @@
                         <div class="row g-2 justify-content-center ">
                             <div class="col-auto">
                                 <div class="doughnut-label">
-                                    <span class="bg-theme"></span>Resort
+                                    <span class="bg-theme"></span>Organization
                                 </div>
                             </div>
                             <div class="col-auto">
