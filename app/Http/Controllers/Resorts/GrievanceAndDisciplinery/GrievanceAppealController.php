@@ -67,33 +67,23 @@ class GrievanceAppealController extends Controller
             ->orderByDesc('id')
             ->get();
 
-        return datatables()->of($rows)
-            ->addColumn('AppealNo', fn($r) => $r->appeal_no ?? '—')
-            ->addColumn('GrievanceId', fn($r) => optional($r->grievance)->Grivance_id ?? '—')
-            ->addColumn('Category', fn($r) => optional(optional($r->grievance)->category)->Category_Name ?? '—')
-            ->addColumn('Submitter', function ($r) {
-                $admin = optional(optional($r->submitter)->resortAdmin);
-                $name = trim(($admin->first_name ?? '') . ' ' . ($admin->last_name ?? ''));
-                return $name !== '' ? $name : '—';
-            })
-            ->addColumn('SubmittedAt', fn($r) => $r->submitted_at ? $r->submitted_at->format('d M Y') : ($r->created_at ? $r->created_at->format('d M Y') : '—'))
-            ->addColumn('Status', function ($r) {
-                $cls = [
-                    'Pending'    => 'badge-warning',
-                    'In_Hearing' => 'badge-info',
-                    'Resolved'   => 'badge-success',
-                    'Rejected'   => 'badge-danger',
-                    'Withdrawn'  => 'badge-secondary',
-                ];
-                $css = $cls[$r->status] ?? 'badge-secondary';
-                return '<span class="badge ' . $css . '">' . str_replace('_', ' ', $r->status) . '</span>';
-            })
-            ->addColumn('Hearings', fn($r) => $r->hearings->count())
-            ->addColumn('Decision', fn($r) => $r->decision ?? '—')
-            ->addColumn('Action', function ($r) {
-                $url = route('GrievanceAndDisciplinery.Appeals.Show', base64_encode($r->id));
-                return '<a href="' . $url . '" class="btn btn-info btn-sm" title="Open"><i class="fa fa-eye"></i></a>';
-            })
+        // C1: only the displayed fields go to the browser — the models (submitter relation, grievance with its
+        // Employee_id) were serialised into the JSON whole.
+        $badge = ['Pending' => 'badge-warning', 'In_Hearing' => 'badge-info', 'Resolved' => 'badge-success',
+                  'Rejected' => 'badge-danger', 'Withdrawn' => 'badge-secondary'];
+        $data = $rows->map(fn ($r) => [
+            'AppealNo'    => $r->appeal_no ?? '—',
+            'GrievanceId' => optional($r->grievance)->Grivance_id ?? '—',
+            'Category'    => optional(optional($r->grievance)->category)->Category_Name ?? '—',
+            'Submitter'   => $this->submitterName($r),
+            'SubmittedAt' => $r->submitted_at ? $r->submitted_at->format('d M Y') : ($r->created_at ? $r->created_at->format('d M Y') : '—'),
+            'Status'      => '<span class="badge ' . ($badge[$r->status] ?? 'badge-secondary') . '">' . e(str_replace('_', ' ', $r->status)) . '</span>',
+            'Hearings'    => $r->hearings->count(),
+            'Decision'    => $r->decision ?? '—',
+            'Action'      => '<a href="' . route('GrievanceAndDisciplinery.Appeals.Show', base64_encode($r->id)) . '" class="btn btn-info btn-sm" title="Open"><i class="fa fa-eye"></i></a>',
+        ]);
+
+        return datatables()->of($data)
             ->rawColumns(['Status', 'Action'])
             ->make(true);
     }
@@ -171,17 +161,18 @@ class GrievanceAppealController extends Controller
         if ($decoded === false || !is_numeric($decoded)) abort(404);
 
         $appeal = $this->visibleAppealsQuery()
-            ->with(['grievance.category', 'grievance.GetEmployee.resortAdmin', 'submitter.resortAdmin', 'hearings'])
+            ->with(['grievance.category', 'submitter.resortAdmin', 'hearings'])
             ->where('id', (int) $decoded)
             ->first();
         if (!$appeal) abort(404, 'Appeal not found or not accessible.');
 
         $page_title = 'Appeal ' . $appeal->appeal_no;
+        $submitterName = $this->submitterName($appeal);
         $employees = Employee::where('resort_id', $this->resort->resort_id)
             ->with('resortAdmin')
             ->get();
 
-        return view('resorts.GrievanceAndDisciplinery.appeals.show', compact('page_title', 'appeal', 'employees'));
+        return view('resorts.GrievanceAndDisciplinery.appeals.show', compact('page_title', 'appeal', 'employees', 'submitterName'));
     }
 
     public function storeHearing(Request $request, $id)
@@ -334,6 +325,24 @@ class GrievanceAppealController extends Controller
             ->first();
         if (!$appeal) abort(404, 'Appeal not found.');
         return $appeal;
+    }
+
+    /**
+     * Audit 2026-12-23 C1: an appeal on a confidential/anonymous grievance shows its submitter only to the
+     * submitter and to whoever the grievance identity was disclosed to — the grievance's own masking rule
+     * (Common::canViewGrievanceIdentity). Was printed to HR and every committee member.
+     */
+    private function submitterName(GrievanceAppeal $appeal): string
+    {
+        $viewerId = (int) optional($this->resort->GetEmployee)->id;
+        $grievance = $appeal->grievance;
+        $isSubmitter = $viewerId && (int) $appeal->submitted_by === $viewerId;
+        if ($grievance && !$isSubmitter && !Common::canViewGrievanceIdentity($grievance, $viewerId)) {
+            return 'Confidential';
+        }
+        $admin = optional(optional($appeal->submitter)->resortAdmin);
+        $name = trim(($admin->first_name ?? '') . ' ' . ($admin->last_name ?? ''));
+        return $name !== '' ? $name : '—';
     }
 
     /** Grievance HR (W2-F: HR-dept EXCOM/HOD/Manager, rank 3 / HR staff with the page, master admin) or the GM. */

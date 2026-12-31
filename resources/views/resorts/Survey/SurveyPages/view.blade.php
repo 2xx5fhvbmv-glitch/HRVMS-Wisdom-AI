@@ -153,7 +153,7 @@
                                     <select name="status" class="form-select form-select-sm dd-native-select changeStatus" id="changeStatus" style="min-width: 140px;" data-parsley-required="true" data-parsley-errors-container="#statusError">
                                         <option value="">Select Status</option>
                                         <option value="Publish" {{ $parent->Status == "Publish" ? 'selected' : '' }}>Publish</option>
-                                        @if($parent->Status != "SaveAsDraft")
+                                        @if($parent->Status != "SaveAsDraft" && empty($parent->has_answers))
                                             <option value="SaveAsDraft" {{ $parent->Status == "SaveAsDraft" ? 'selected' : '' }}>Save As Draft</option>
                                         @endif
                                     </select>
@@ -167,7 +167,7 @@
                                             <div class="dd-scroll">
                                                 <div class="dd-item{{ $parent->Status != 'Publish' && $parent->Status != 'SaveAsDraft' ? ' active' : '' }}" role="option" data-value=""><span class="dd-nm">Select Status</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 <div class="dd-item{{ $parent->Status == 'Publish' ? ' active' : '' }}" role="option" data-value="Publish"><span class="dd-nm">Publish</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                @if($parent->Status != "SaveAsDraft")
+                                                @if($parent->Status != "SaveAsDraft" && empty($parent->has_answers))
                                                 <div class="dd-item" role="option" data-value="SaveAsDraft"><span class="dd-nm">Save As Draft</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @endif
                                             </div>
@@ -244,7 +244,8 @@
                                 }
                             },
                             error: function (xhr) {
-                                toastr.error("An error occurred.", "Error", { positionClass: 'toast-bottom-right' });
+                                var msg = (xhr.responseJSON && xhr.responseJSON.message) || "An error occurred.";
+                                toastr.error(msg, "Error", { positionClass: 'toast-bottom-right' });
                             }
                         });
                     }

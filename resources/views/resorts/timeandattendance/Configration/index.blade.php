@@ -2284,6 +2284,7 @@
             const container = document.getElementById('color-theme-container');
             const addMoreButton = document.getElementById('add-more-theme');
             const submitButton = document.getElementById('submit-themes');
+            if (!addMoreButton) return; // colour themes aren't on this screen for everyone
 
             // Dynamically add new color theme inputs
             addMoreButton.addEventListener('click', function(e) {

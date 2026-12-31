@@ -110,8 +110,10 @@ class DemoTimeAndAttendanceTest extends TestCase
         $row = DB::table('parent_attendaces')->find($day->id);
         $this->assertSame('13:30', $row->CheckingOutTime);
         $this->assertSame(sprintf('%02d:%02d', intdiv($worked, 60), $worked % 60), $row->DayWiseTotalHours);
-        // Overtime is what's worked beyond the 8h shift — not the whole day.
-        $this->assertSame(sprintf('%02d:%02d', intdiv($worked - 480, 60), ($worked - 480) % 60), $row->OverTime);
+        // Overtime is the time on shift beyond the 8h shift — not the whole day. The shift includes the break
+        // (attendance.break_included_in_shift, on by default), so the break doesn't eat the overtime.
+        $overtime = $worked + $breaks - 480;
+        $this->assertSame(sprintf('%02d:%02d', intdiv($overtime, 60), $overtime % 60), $row->OverTime);
         $this->assertSame('Approved', $row->OTStatus);
         $this->assertSame($hr->id, (int) $row->OTApproved_By);
         $this->assertSame('13:30', DB::table('child_attendaces')->where('Parent_attd_id', $day->id)->value('OutTime_out'));
@@ -132,8 +134,8 @@ class DemoTimeAndAttendanceTest extends TestCase
         $this->assertSame($hr->id, (int) $row->OTApproved_By);
 
         $this->post(route('resort.timeandattendance.UpdateOvertimeStatus'), ['entries' => [['id' => $ot->id, 'status' => 'rejected']]])
-            ->assertJson(['success' => true]);
-        $this->assertSame('Rejected', DB::table('parent_attendaces')->where('id', $ot->parent_attendance_id)->value('OTStatus'));
+            ->assertJson(['success' => false]);   // a decided overtime can't be changed
+        $this->assertSame('Approved', DB::table('parent_attendaces')->where('id', $ot->parent_attendance_id)->value('OTStatus'));
     }
 
     public function test_a_new_roster_stores_one_days_hours_not_the_forms_total()

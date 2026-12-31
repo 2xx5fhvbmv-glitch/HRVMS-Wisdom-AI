@@ -84,6 +84,9 @@ class ForgotPasswordController extends Controller
           $request->only('email', 'password', 'password_confirmation', 'token'),
           function ($user, $password) {
               $user->password = Hash::make($password);
+              // A successful reset also unlocks the account (login QA rule 2).
+              $user->failed_login_attempts = 0;
+              $user->locked_until = null;
               $user->save();
 
               // The password is already changed at this point — a failure
@@ -91,14 +94,18 @@ class ForgotPasswordController extends Controller
               // PasswordBroker::reset() never reaches its own token-delete
               // step and the reset token stays valid despite the password
               // having already changed.
+              // Tokens first, so a failed email can't leave them alive (QA M2-M2); then the confirmation.
               try {
-                  // No plaintext password in this email anymore — confirmation only.
-                  $user->sendPasswordResetSuccessNotification($user, null);
                   if (method_exists($user, 'tokens')) {
                       $user->tokens()->delete();
                   }
               } catch (\Throwable $e) {
-                  \Log::error('Admin password reset: post-reset notification/token-revoke failed: ' . $e->getMessage());
+                  \Log::error('Admin password reset: token revoke failed: ' . $e->getMessage());
+              }
+              try {
+                  $user->sendPasswordResetSuccessNotification($user, null);   // no plaintext password, confirmation only
+              } catch (\Throwable $e) {
+                  \Log::error('Admin password reset: confirmation email failed: ' . $e->getMessage());
               }
           }
       );

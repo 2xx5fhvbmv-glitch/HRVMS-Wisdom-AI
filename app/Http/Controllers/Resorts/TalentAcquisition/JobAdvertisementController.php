@@ -114,13 +114,14 @@ class JobAdvertisementController extends Controller
     public function StoreJobAvd(Request $request)
     {
         $validator =  Validator::make($request->all(), [
-            'Jobadvimg' => 'required|file|mimes:jpg,jpeg,png,gif,svg,webp,heic,heif|max:2048',
+            // TA audit L5: no SVG (scriptable); the vacancy must be one of this organization's.
+            'Jobadvimg' => 'required|file|mimes:jpg,jpeg,png,gif,webp,heic,heif|max:2048',
             // Omitted/null = the resort-wide default poster (unchanged
             // behavior); a real id scopes the upload to that one vacancy.
-            'vacancy_id' => 'nullable|integer|exists:vacancies,id',
+            'vacancy_id' => ['nullable', 'integer', \Illuminate\Validation\Rule::exists('vacancies', 'id')->where('Resort_id', Auth::guard('resort-admin')->user()->resort_id)],
         ], [
             'Jobadvimg.max' => 'The file size must not exceed 2MB.',
-            'Jobadvimg.mimes' => 'The file must be an image (jpg, jpeg, png, gif, svg, webp, heic, heif)',
+            'Jobadvimg.mimes' => 'The file must be an image (jpg, jpeg, png, gif, webp, heic, heif)',
             'Jobadvimg.required' => 'Please select an image',
         ]);
         if($validator->fails())
@@ -408,10 +409,13 @@ class JobAdvertisementController extends Controller
                         ->join('vacancies as v', 'v.id', '=', 'p.V_id')
                         ->where('c.id', $request->ta_child_id)
                         ->where('v.Resort_id', $this->resort->resort_id)
+                        // TA audit H1/H2 (rules 1 and 2): links only for an Active vacancy whose budget review (if any) is Approved.
+                        ->where('v.status', 'Active')
+                        ->where(fn ($q) => $q->whereNull('v.out_of_budget_status')->orWhereIn('v.out_of_budget_status', ['', 'Approved']))
                         ->exists();
                     if (!$ownsChild) {
                         DB::rollBack();
-                        return response()->json(['success' => false, 'message' => 'Vacancy not found.'], 404);
+                        return response()->json(['success' => false, 'message' => 'Vacancy not found, not Active, or its budget review is not approved.'], 404);
                     }
                     $linkHost = parse_url((string) $request->link, PHP_URL_HOST);
                     if (!filter_var($request->link, FILTER_VALIDATE_URL) || !in_array(strtolower((string) $linkHost),

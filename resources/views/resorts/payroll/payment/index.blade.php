@@ -70,26 +70,44 @@ $(document).ready(function () {
         loadPaymentTable();
     });
 
-    $(document).on('click', '.consent-payment', function() {
+    // Shop rule 2 / QA H1: only the employee consents on the phone; HR can only record a consent given
+    // in person, with a reason, and it is marked as such.
+    $(document).on('click', '.consent-payment', function(e) {
+        e.preventDefault();
         var paymentID = $(this).data('id');
-       
-       $.ajax({
-            url: "{{ route('payroll.payment.consent-confirm') }}",
-            type: "POST",
-            data: {
-                paymentID: paymentID,
-                _token: "{{ csrf_token() }}"
-            },
-            success: function(response) {
-                if (response.success) {
-                    toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
-                } else {
-                    toastr.error(response.message, "Error", { positionClass: 'toast-bottom-right' });
-                }
-            },
-            error: function(xhr) {
-                toastr.error("An error occurred while resending consent.", "Error", { positionClass: 'toast-bottom-right' });
+        Swal.fire({
+            title: 'Record consent in person',
+            text: 'Use this only when the employee consented in person and cannot use the app. Give the reason.',
+            input: 'textarea',
+            inputPlaceholder: 'Reason (required)',
+            showCancelButton: true,
+            confirmButtonText: 'Record consent',
+            inputValidator: function (value) {
+                if (!value || $.trim(value).length < 5) return 'Please give a reason (at least 5 characters).';
             }
+        }).then(function (result) {
+            if (!result.isConfirmed) return;
+            $.ajax({
+                url: "{{ route('payroll.payment.consent-confirm') }}",
+                type: "POST",
+                data: {
+                    paymentID: paymentID,
+                    reason: result.value,
+                    _token: "{{ csrf_token() }}"
+                },
+                success: function(response) {
+                    if (response.success) {
+                        toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
+                        loadPaymentTable();
+                    } else {
+                        toastr.error(response.message, "Error", { positionClass: 'toast-bottom-right' });
+                    }
+                },
+                error: function(xhr) {
+                    var j = xhr.responseJSON || {};
+                    toastr.error(j.message || "The consent could not be recorded.", "Error", { positionClass: 'toast-bottom-right' });
+                }
+            });
         });
     });
 });

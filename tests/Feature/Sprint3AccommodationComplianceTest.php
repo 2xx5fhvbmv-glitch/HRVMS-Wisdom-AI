@@ -62,6 +62,7 @@ class Sprint3AccommodationComplianceTest extends TestCase
         $e = Employee::where('resort_id', $this->resortId)->where('status', 'Active')->whereNotIn('id', $except)
             ->whereHas('resortAdmin', fn ($q) => $q->where('email', 'not like', 'hr@%'))->orderBy('id')->firstOrFail();
         DB::table('resort_admins')->where('id', $e->Admin_Parent_id)->update(['gender' => $gender]);
+        DB::table('employees')->where('id', $e->id)->update(['rank' => 6]);   // the rooms' rank; the rank rule has its own test
         return $e;
     }
 
@@ -161,7 +162,7 @@ class Sprint3AccommodationComplianceTest extends TestCase
         $raiser = Employee::where('resort_id', $this->resortId)->where('status', 'Active')->orderBy('id')->firstOrFail();
         $req = fn ($priority, $ref) => DB::table('maintanace_requests')->insertGetId([
             'resort_id' => $this->resortId, 'building_id' => $this->buildingId, 'Request_id' => $ref, 'Raised_By' => $raiser->id,
-            'descriptionIssues' => 'Leak', 'date' => today()->subDays(2)->toDateString(), 'priority' => $priority, 'Status' => 'pending',
+            'descriptionIssues' => 'Leak', 'date' => today()->subDays(2)->toDateString(), 'priority' => $priority, 'Status' => 'Open',
             'created_at' => now()->subHours(30),
         ]);
         $high = $req('High', 'REQ-T-HIGH');   // 30h > 24h SLA

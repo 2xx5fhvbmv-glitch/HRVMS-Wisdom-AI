@@ -84,7 +84,7 @@
             serverSide: true,
             order: [[2, 'desc']],
             ajax: {
-                url: "{{ route('incident.preventive') }}",
+                url: "{{ route($dataRoute ?? 'incident.preventive') }}",
                 data: function (d) {
                     d.searchTerm = $('#searchInput').val();
                 },

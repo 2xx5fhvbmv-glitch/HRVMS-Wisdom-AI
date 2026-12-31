@@ -81,6 +81,11 @@
                             </div>
                         </div>
                     </div>
+                    @if(!empty($smallGroupHidden))
+                        <div class="alert alert-info mb-md-4 mb-3">
+                            This is an Anonymous survey. To protect the people who answered, individual answers and per-question results appear once at least 5 people have answered. Until then only the counts are shown.
+                        </div>
+                    @endif
                     <div class="row g-2 mb-md-4 mb-3">
                         <form id="ExportResult" method="get" action="{{ route('Survey.SurveyReultExport') }}">
                             @csrf

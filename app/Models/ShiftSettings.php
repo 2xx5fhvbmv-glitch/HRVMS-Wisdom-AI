@@ -13,7 +13,7 @@ class ShiftSettings extends Model
     use HasFactory;
 
     protected $table= "shift_settings";
-    public $fillable =['resort_id','ShiftName','StartTime','EndTime',"TotalHours"];
+    public $fillable =['resort_id','ShiftName','StartTime','EndTime',"TotalHours",'retired_at'];
 
     public static function boot(){
         parent::boot();

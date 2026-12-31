@@ -309,17 +309,31 @@ class TrainingScheduleController extends Controller
             return response()->json(['success' => false, 'message' => 'Only HR, GM and L&D Managers can create a learning schedule.'], 403);
         }
 
+        // L&D rule 3: end on/after start, not in the past, end time after start time on a
+        // one-day training, at least one participant.
         $request->validate([
             'learning_title' => ['required', Rule::exists('learning_programs', 'id')->where('resort_id', $this->resort->resort_id)],
-            'start_date' => 'required|date',
-            'end_date' => 'required|date',
-            'start_time' => 'required',
-            'end_time' => 'required',
+            'start_date' => 'required|date|after_or_equal:today',
+            'end_date' => 'required|date|after_or_equal:start_date',
+            'start_time' => 'required|date_format:H:i',
+            'end_time' => 'required|date_format:H:i',
             'venue' => 'required|string|max:255',
             'description' => 'nullable|string',
-            'employee_ids' => 'required|json'
+            'employee_ids' => 'required|json',
+            // Rule 4: scheduling from an approved request links it.
+            'learning_request_id' => ['nullable', 'integer', Rule::exists('learning_requests', 'id')->where('resort_id', $this->resort->resort_id)->where('status', 'Approved')],
+        ], [
+            'start_date.after_or_equal' => 'The start date cannot be in the past.',
+            'end_date.after_or_equal' => 'The end date cannot be before the start date.',
+            'learning_request_id.exists' => 'That learning request is not approved or has already been scheduled.',
         ]);
-        
+
+        $startDate = Carbon::parse($request->start_date)->format('Y-m-d');
+        $endDate = Carbon::parse($request->end_date)->format('Y-m-d');
+        if ($startDate === $endDate && $request->end_time <= $request->start_time) {
+            return response()->json(['success' => false, 'msg' => 'The end time must be after the start time.', 'errors' => ['end_time' => ['The end time must be after the start time.']]], 422);
+        }
+
         $employeeIds = json_decode($request->employee_ids, true);
         // LR-03: employee_ids was only validated as 'json' — any employee
         // id from any resort could be added as a training participant.
@@ -327,7 +341,38 @@ class TrainingScheduleController extends Controller
         $employeeIds = Employee::whereIn('id', (array) $employeeIds)
             ->where('resort_id', $this->resort->resort_id)
             ->pluck('id')
+            ->map(fn ($id) => (int) $id)
             ->all();
+        if (empty($employeeIds)) {
+            return response()->json(['success' => false, 'msg' => 'Please select at least one participant.', 'errors' => ['employee_ids' => ['Please select at least one participant.']]], 422);
+        }
+
+        // Rule 4: an identical schedule (same program, dates, times and people) is a duplicate.
+        $sameSlot = TrainingSchedule::where('resort_id', $this->resort->resort_id)
+            ->where('training_id', $request->learning_title)
+            ->whereDate('start_date', $startDate)->whereDate('end_date', $endDate)
+            ->pluck('id');
+        $sortedIds = $employeeIds; sort($sortedIds);
+        foreach ($sameSlot as $sid) {
+            $ids = TrainingParticipant::where('training_schedule_id', $sid)->pluck('employee_id')->map(fn ($id) => (int) $id)->sort()->values()->all();
+            if ($ids === $sortedIds) {
+                return response()->json(['success' => false, 'msg' => 'An identical schedule (same program, dates and participants) already exists.'], 422);
+            }
+        }
+
+        // Rule 3: a clash with approved leave or another training is only a warning — the page
+        // asks HR to confirm (confirm_clashes=1) or remove the people.
+        if (!$request->boolean('confirm_clashes')) {
+            $clashes = $this->scheduleClashes($employeeIds, $startDate, $endDate, $request->start_time, $request->end_time);
+            if (!empty($clashes)) {
+                return response()->json([
+                    'success' => false,
+                    'needs_confirmation' => true,
+                    'clashes' => $clashes,
+                    'msg' => 'Some participants have approved leave or another training at this time.',
+                ]);
+            }
+        }
 
         // Check if the training ID exists in learning_programs
         $learningProgram = LearningProgram::where('id', $request->learning_title)->where('resort_id', $this->resort->resort_id)->first();
@@ -342,8 +387,9 @@ class TrainingScheduleController extends Controller
         $training = TrainingSchedule::create([
             'resort_id' => $this->resort->resort_id,
             'training_id' => $request->learning_title,  // Ensure this matches the correct ID
-            'start_date' => Carbon::parse($request->start_date)->format('Y-m-d'),
-            'end_date' => Carbon::parse($request->end_date)->format('Y-m-d'),
+            'learning_request_id' => $request->learning_request_id ?: null,
+            'start_date' => $startDate,
+            'end_date' => $endDate,
             'start_time' => $request->start_time,
             'end_time' => $request->end_time,
             'venue' => $request->venue,
@@ -358,6 +404,11 @@ class TrainingScheduleController extends Controller
                 'employee_id' => $employee_id,
                 'status' => 'Pending'
             ]);
+        }
+
+        // Rule 4: the request it came from is now "Scheduled".
+        if ($request->learning_request_id) {
+            LearningRequest::where('resort_id', $this->resort->resort_id)->where('id', $request->learning_request_id)->update(['status' => 'Scheduled']);
         }
 
         $notificationTitle = 'Training Sceduled';
@@ -382,8 +433,42 @@ class TrainingScheduleController extends Controller
         return response()->json([
             'success' => true, 
             'msg' => 'Learning scheduled successfully.',
-            'redirect_url' => url('learning.schedule.index')
+            'redirect_url' => route('learning.schedule.index')
         ]);
+    }
+
+    /**
+     * L&D rule 3: participants who, during the new training's dates, have approved leave or are
+     * booked on another training whose hours overlap. One line per person and reason.
+     */
+    private function scheduleClashes(array $employeeIds, string $start, string $end, string $startTime, string $endTime): array
+    {
+        $names = Employee::with('resortAdmin')->whereIn('id', $employeeIds)->get()
+            ->mapWithKeys(fn ($e) => [$e->id => trim((optional($e->resortAdmin)->first_name ?? '') . ' ' . (optional($e->resortAdmin)->last_name ?? ''))]);
+        $out = [];
+
+        $leaves = \DB::table('employees_leaves')
+            ->where('resort_id', $this->resort->resort_id)
+            ->whereIn('emp_id', $employeeIds)
+            ->where('status', 'Approved')
+            ->whereDate('from_date', '<=', $end)->whereDate('to_date', '>=', $start)
+            ->get(['emp_id', 'from_date', 'to_date']);
+        foreach ($leaves as $l) {
+            $out[] = ['employee_id' => (int) $l->emp_id, 'name' => $names[$l->emp_id] ?? '', 'reason' => 'Approved leave ' . Common::formatDate($l->from_date) . ' to ' . Common::formatDate($l->to_date)];
+        }
+
+        $trainings = \DB::table('training_participants as tp')
+            ->join('training_schedules as ts', 'ts.id', '=', 'tp.training_schedule_id')
+            ->leftJoin('learning_programs as lp', 'lp.id', '=', 'ts.training_id')
+            ->where('ts.resort_id', $this->resort->resort_id)
+            ->whereIn('tp.employee_id', $employeeIds)
+            ->whereDate('ts.start_date', '<=', $end)->whereDate('ts.end_date', '>=', $start)
+            ->where('ts.start_time', '<', substr($endTime, 0, 5) . ':00')->where('ts.end_time', '>', substr($startTime, 0, 5) . ':00')
+            ->get(['tp.employee_id', 'lp.name', 'ts.start_date', 'ts.start_time', 'ts.end_time']);
+        foreach ($trainings as $t) {
+            $out[] = ['employee_id' => (int) $t->employee_id, 'name' => $names[$t->employee_id] ?? '', 'reason' => 'Training "' . ($t->name ?? 'Program') . '" from ' . Common::formatDate($t->start_date) . ', ' . substr($t->start_time, 0, 5) . '-' . substr($t->end_time, 0, 5)];
+        }
+        return $out;
     }
     
     /**
@@ -538,6 +623,12 @@ class TrainingScheduleController extends Controller
             $oldStartDate = $schedule->start_date;
             $oldEndDate = $schedule->end_date;
 
+            // L&D rule 3: a training that has already finished is history, not a plan to move.
+            $today = Carbon::today()->format('Y-m-d');
+            if ($oldEndDate && Carbon::parse($oldEndDate)->format('Y-m-d') < $today) {
+                return response()->json(['success' => false, 'message' => 'This training has already finished and can no longer be rescheduled.'], 422);
+            }
+
             // Only update fields that were provided
             if ($request->has('start_date') && $request->start_date) {
                 $startDateParts = explode('/', $request->start_date);
@@ -556,6 +647,11 @@ class TrainingScheduleController extends Controller
             }
             if ($request->filled('end_time')) {
                 $schedule->end_time = $normalizeTime($request->end_time);
+            }
+
+            // A moved date may not land in the past.
+            if (($schedule->isDirty('start_date') && $schedule->start_date < $today) || ($schedule->isDirty('end_date') && $schedule->end_date < $today)) {
+                return response()->json(['success' => false, 'message' => 'The training dates cannot be moved into the past.'], 422);
             }
 
             // Validate that the end date is after or equal to the start date
@@ -794,8 +890,8 @@ class TrainingScheduleController extends Controller
 
         $validator = Validator::make($request->all(), [
             'training_schedule_id'      => 'required',
-            'feedback_form_id'          => 'required',
-
+            // H5: the form must exist and belong to this organization — checked before any participant is touched.
+            'feedback_form_id'          => ['required', 'integer', Rule::exists('training_feedback_form', 'id')->where('resort_id', $this->resort->resort_id)],
         ]);
 
         if ($validator->fails()) {
@@ -844,6 +940,7 @@ class TrainingScheduleController extends Controller
                         $module                             =   'Learning';
                         
                         //Send mobile notification
+                        try {
                         $sendMobileNotification             =   Common::sendMobileNotification(
                                                                     $resort_id,
                                                                     2,
@@ -857,6 +954,9 @@ class TrainingScheduleController extends Controller
                                                                     false,
                                                                     'training-feedback-form-assigned',
                                                                 );
+                        } catch (\Exception $ne) {
+                            \Log::warning('Feedback form notification failed: ' . $ne->getMessage());
+                        }
                     }
                 }
                 
@@ -885,7 +985,8 @@ class TrainingScheduleController extends Controller
 
         $validator = Validator::make($request->all(), [
             'training_schedule_id'      => 'required',
-            'evaluation_form_id'        => 'required',
+            // H5: the form must exist and belong to this organization.
+            'evaluation_form_id'        => ['required', 'integer', Rule::exists('evaluation_form', 'id')->where('resort_id', $this->resort->resort_id)],
         ]);
 
         if ($validator->fails()) {
@@ -916,7 +1017,7 @@ class TrainingScheduleController extends Controller
                         $participant->train_evaluation_form_id = $evaluationFormId;
                         $participant->save();
 
-                        Common::sendMobileNotification(
+                        try { Common::sendMobileNotification(
                             $resort_id,
                             2,
                             $evaluationFormId,
@@ -928,7 +1029,9 @@ class TrainingScheduleController extends Controller
                             $participant->id,
                             false,
                             'training-evaluation-form-assigned',
-                        );
+                        ); } catch (\Exception $ne) {
+                            \Log::warning('Evaluation form notification failed: ' . $ne->getMessage());
+                        }
                     }
                 }
 

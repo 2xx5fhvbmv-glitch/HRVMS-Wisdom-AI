@@ -44,40 +44,24 @@ class CheckIncidentCompliance extends Command
      */
     public function handle()
     {
-        
-        $employees= array();
-        // Deadline per resort from compliance.ministry_notify_hours (default 48).
-        $hoursFor = fn ($resortId) => (int) \App\Services\Policy\PolicyResolver::get('compliance.ministry_notify_hours', null, null, (int) $resortId);
-        $incidents = incidents::with(['Investigation','victim.resortAdmin','victim.position','victim.department'])->where('priority', 'high')
-                            ->where('severity', 'Severe')
-                            ->whereHas( 'Investigation', function ($query) {
-                                 $query->where('Ministry_notified','No');
-                            })
-                            ->get()
-                            ->filter(fn ($incident) => Carbon::parse($incident->getRawOriginal('created_at'))->lte(Carbon::now()->subHours($hoursFor($incident->resort_id))))
-                            ->map(function ($incident) use(&$employees, $hoursFor) 
-                            {
-                                $ministryHours = $hoursFor($incident->resort_id);
-                                $incident->Fullname = $incident->victim->resortAdmin->first_name . ' ' . $incident->victim->resortAdmin->last_name;
-                                $incident->poistion = $incident->victim->position->position_title;
-                                $incident->department = $incident->victim->department->name;
-                               
+        // QA 18-H5/M8 (rule 9): one row per qualifying incident, all victims
+        // named, clock from the report, a bad incident skipped not fatal.
+        $employees = Incidents::ministryBreachRows();
 
-
-                                   $employees[] = [
-                                                    'resort_id' =>$incident->resort_id,
-                                                    'employee_id' => $incident->victims,
-                                                    'module_name' => 'Incident Compliance',
-                                                    'compliance_breached_name' => 'Ministry is not Notified yet',
-                                                    'description' => "High severity incident for {$incident->Fullname} was created more than {$ministryHours} hours ago and ministry has not been notified yet.",
-                                                    'reported_on' => Carbon::now(),
-                                                    'status' => 'Breached'
-                                                ];
-                                return $incident;
-                            });
-
-        // Ministry notified since (or the incident no longer qualifies): close the open breach.
-        Compliance::resolveMissing('Ministry is not Notified yet', array_map(fn ($r) => $r['resort_id'] . '|' . $r['employee_id'], $employees));
+        // Ministry notified since (or the incident no longer qualifies): close
+        // the open warning. Keyed on the per-incident description so two
+        // incidents for the same person are tracked separately.
+        $stillOpen = array_column($employees, 'description');
+        Compliance::where('compliance_breached_name', Incidents::MINISTRY_BREACH)
+            ->where('Dismissal_status', 'Pending')
+            ->get()
+            ->each(function (Compliance $row) use ($stillOpen) {
+                if (!in_array($row->description, $stillOpen, true)) {
+                    $row->status = 'Resolved';
+                    $row->Dismissal_status = 'Resolved';
+                    $row->save();
+                }
+            });
 
         // Cron runs daily: skip breaches already recorded (any status, so a
         // dismissed one doesn't come back) and notify HR only for new ones.
@@ -95,7 +79,11 @@ class CheckIncidentCompliance extends Command
             $created++;
 
             try {
-                $hrIds = Common::getResortHrEmployeeIds($row['resort_id']);
+                // Rule 9: HR and the GM are told when the warning is raised.
+                $hrIds = array_values(array_unique(array_merge(
+                    Common::getResortHrEmployeeIds($row['resort_id']),
+                    Common::getResortGmEmployeeIds($row['resort_id'])
+                )));
                 Common::notifyEmployees(
                     $row['resort_id'],
                     $hrIds,

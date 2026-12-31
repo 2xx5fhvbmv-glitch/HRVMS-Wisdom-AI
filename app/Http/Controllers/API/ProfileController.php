@@ -481,8 +481,7 @@ class ProfileController extends Controller
       // they suspect someone else has their account, so every other
       // device/phone must be logged out too, the same as forgot-password.
       $employee->tokens()->update(['revoked' => true]);
-
-      Auth::guard('employee')->logout();
+      // No guard('employee') exists — calling it threw after the save and reported a failure (QA M2-C2).
 
       return $reply(true, 'Password updated');
     } catch (\Exception $e) {

@@ -280,6 +280,15 @@ class BoardingPassController extends Controller
         $arrivalMode = $data['arrival_transportation'] ?? null;
         $departureMode = $data['dept_transportation'] ?? null;
 
+        // L2: no past dates on a new pass, and the return is on or after the departure.
+        $today = Carbon::today()->format('Y-m-d');
+        if (($arrivalDate && $arrivalDate < $today) || ($departureDate && $departureDate < $today)) {
+            return response()->json(['success' => false, 'msg' => 'Island Pass dates cannot be in the past.'], 422);
+        }
+        if ($arrivalDate && $departureDate && $arrivalDate < $departureDate) {
+            return response()->json(['success' => false, 'msg' => 'The return date must be on or after the departure date.'], 422);
+        }
+
         $existingPass = EmployeeTravelPass::where('employee_id', $employee->id)
             ->where('resort_id', $resort_id)
             ->whereIn('status', ['Pending', 'Approved'])
@@ -382,6 +391,16 @@ class BoardingPassController extends Controller
                 'message'                       =>  'Boarding pass not found.',
             ], 404);
         }
+        if (!in_array($action, ['Approved', 'Rejected'], true)) {
+            return response()->json(['success' => false, 'message' => 'Invalid action.'], 200);
+        }
+        // H10 / L1: a cancelled or rejected pass takes no further approvals (same as the phone).
+        if ($employeeTravelPasses->status !== 'Pending') {
+            return response()->json([
+                'success'                       =>  false,
+                'message'                       =>  'This boarding pass is ' . ($employeeTravelPasses->status === 'Cancel' ? 'cancelled' : strtolower((string) $employeeTravelPasses->status)) . ' and can no longer be actioned.',
+            ], 200); // the page's success handler shows success:false messages
+        }
         // L-02 (order half): this used to look up a Pending row filtered by
         // ->where('approver_id', $currentApproverId) straight away — i.e.
         // "do I personally have a pending step", with no check that it was
@@ -469,11 +488,11 @@ class BoardingPassController extends Controller
         if($action  == "Approved")
         {
             $pass= EmployeeTravelPass::findOrFail($employeeTravelPasses->id);
-            if ($request->has('d_time')) 
+            if ($request->filled('d_time')) // M5: an empty time never wipes the stored one
             {
                $pass->departure_time  = $request->d_time;
             }
-            if ($request->has('a_time')) 
+            if ($request->filled('a_time'))
             {
                 $pass->arrival_time = $request->a_time;
             }

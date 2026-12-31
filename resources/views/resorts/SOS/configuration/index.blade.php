@@ -263,6 +263,41 @@
                     </form>
                 </div>
             </div>
+            <div class="col-lg-6 ">
+                <div class="card">
+                    <div class="card-title">
+                        <div class="row g-3 align-items-center justify-content-between">
+                            <div class="col-auto">
+                                <h3>SOS Approvers</h3>
+                            </div>
+                        </div>
+                    </div>
+                    {{-- SOS rules 1-2: the people who approve an SOS (all are alerted, the first to act wins) and
+                         the delay before Security staff and the HR head are alerted too. --}}
+                    <form id="SOSApproversForm">
+                        @csrf
+                        <div class="row g-md-4 g-3 mb-md-4 mb-3">
+                            <div class="col-12">
+                                <label for="sos_approvers" class="form-label">Approvers</label>
+                                <select class="form-select select2t-none" multiple="multiple" name="approvers[]" id="sos_approvers">
+                                    @foreach($approverChoices as $person)
+                                        <option value="{{ $person->id }}" @selected(in_array((int) $person->id, $namedApproverIds, true))>{{ $person->first_name }} {{ $person->last_name }}{{ $person->Emp_id ? ' (' . $person->Emp_id . ')' : '' }}</option>
+                                    @endforeach
+                                </select>
+                                <small class="text-muted">Everyone named here gets each SOS alert. If nobody is named, employees whose position is Security Manager are used.</small>
+                            </div>
+                            <div class="col-12">
+                                <label for="sos_escalation_minutes" class="form-label">Escalate after (minutes)</label>
+                                <input type="number" min="1" max="60" class="form-control" id="sos_escalation_minutes" name="sos_escalation_minutes" value="{{ $siteSettings->sos_escalation_minutes ?? 2 }}" required>
+                                <small class="text-muted">If no approver acts in this time, Security staff and the HR head are alerted, and the HR head can approve.</small>
+                            </div>
+                        </div>
+                        <div class="card-footer text-end">
+                            <button type="submit" class="btn eb-btn-primary btn-sm">Submit</button>
+                        </div>
+                    </form>
+                </div>
+            </div>
         </div>
 
     </div>
@@ -673,6 +708,25 @@
 
                 });
             }
+        });
+
+        $('#SOSApproversForm').on('submit', function(e) {
+            e.preventDefault();
+            $.ajax({
+                url: "{{ route('sos.config.SOSApproversStore') }}",
+                type: 'POST',
+                data: new FormData(this),
+                processData: false,
+                contentType: false,
+                success: function(response) {
+                    toastr[response.success ? 'success' : 'error'](response.message, response.success ? "Success" : "Error", { positionClass: 'toast-bottom-right' });
+                },
+                error: function(response) {
+                    var errs = '';
+                    $.each((response.responseJSON || {}).errors || {}, function(key, error) { errs += error + '<br>'; });
+                    toastr.error(errs || 'Could not save the SOS approvers.', "Validation Error", { positionClass: 'toast-bottom-right' });
+                }
+            });
         });
 
         $('#EmergencyContactsForm').on('submit', function(e) {

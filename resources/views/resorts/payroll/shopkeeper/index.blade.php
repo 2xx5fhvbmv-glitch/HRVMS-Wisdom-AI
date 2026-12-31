@@ -83,7 +83,7 @@
 
     function skRenderName(data, type, row) {
         if (type !== 'display') return data;
-        var photo = row.profile_photo ? "{{ asset(config('settings.ShopkeeperProfile_folder')) }}/" + row.profile_photo : null;
+        var photo = row.photo_url || null;
         var img = photo ? '<img src="' + skEsc(photo) + '" alt="' + skEsc(row.name) + '" onerror="this.remove()">' : '';
         return '<div class="sk-nm"><span class="sk-av"><span class="sk-av-fallback">' + skEsc(skInitials(row.name)) + '</span>' + img + '</span><span class="sk-t">' + skEsc(row.name) + '</span></div>';
     }

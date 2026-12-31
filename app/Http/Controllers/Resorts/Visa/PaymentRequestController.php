@@ -220,6 +220,7 @@ class PaymentRequestController extends Controller
                 })
                 ->where('status','Active')
                 ->where('residency_type', 'expat')
+                ->whereIn('employment_type', Common::manningCategoryEmploymentTypes('Permanent')) // rule 9 (M1)
                 ->where('resort_id', $this->resort->resort_id)
                 ->get()
                 ->map(function ($employee) use (&$totalChecked, $isChecked, $flags, $showAll, $hasDateFilter, $filterStart, $filterEnd, &$totalVisa, &$totalInsurance, &$totalPermit, &$totalMedical, &$totalQuota) {
@@ -507,7 +508,7 @@ class PaymentRequestController extends Controller
                 $row = new $model();
                 $row->resort_id   = $resortId;
                 $row->employee_id = $employeeId;
-                $row->Month       = $cursor->format('F Y');
+                $row->Month       = $cursor->format('m'); // one Month format everywhere: two-digit month (L4)
                 $row->Currency    = 'MVR';
                 $row->Amt         = $monthly;
                 $row->Due_Date    = $cursor->copy()->day($day)->format('Y-m-d');
@@ -651,6 +652,7 @@ class PaymentRequestController extends Controller
             try
             {
                 $PaymentRequest = PaymentRequest::create(['resort_id' =>$this->resort->resort_id,'Requestd_id' => $initials,'Request_date' => Carbon::now(),'Status' => 'Pending']);
+                $childCount = 0;
                 foreach($employee_ids as $id => $data)
                 {
                     $data = json_decode($data, true);
@@ -709,12 +711,65 @@ class PaymentRequestController extends Controller
                             }
                         }
 
+                        // Insurance / medical amounts and dates come from the employee's
+                        // own records, never the posted JSON (H3: a posted premium of 1
+                        // was saved as the amount for Finance to pay). Same rows the
+                        // create screen lists: the latest policy / medical not yet Paid.
+                        $insuranceAmt = 0; $insuranceExpiry = null; $LastInsuranceExpiry = null;
+                        if (isset($value['InsuranceAmt'])) {
+                            $ins = EmployeeInsurance::where('employee_id', $employee_id)->where('resort_id', $this->resort->resort_id)
+                                ->orderBy('insurance_end_date', 'desc')->orderBy('id', 'desc')->first();
+                            if ($ins && strtolower((string) $ins->Status) !== 'paid' && (float) $ins->Premium > 0) {
+                                $insuranceAmt    = (float) $ins->Premium;
+                                $insuranceExpiry = $ins->insurance_end_date;
+                                $LastInsuranceExpiry = optional($ins->InsuranceChild()->orderBy('id', 'desc')->first())->insurance_end_date;
+                            }
+                        }
+                        $medicalAmt = 0; $medicalExpiry = null; $LastWorkPermitMedicalExpiry = null;
+                        if (isset($value['MedicalAmt'])) {
+                            $med = WorkPermitMedicalRenewal::where('employee_id', $employee_id)->where('resort_id', $this->resort->resort_id)->first();
+                            if ($med && strtolower((string) $med->Status) !== 'paid' && (float) $med->Amt > 0) {
+                                $medicalAmt    = (float) $med->Amt;
+                                $medicalExpiry = $med->end_date;
+                                $LastWorkPermitMedicalExpiry = optional($med->WorkPermitMedicalRenewalChild()->orderBy('id', 'desc')->first())->end_date;
+                            }
+                        }
+                        // The Visa fee type is switched off on the create screen; a posted
+                        // amount is not trusted.
+                        $visaAmt = 0; $VisaExpiry = null; $LastVisaExpiry = null;
+                        // Work permit / slot without a live row: nothing to request.
+                        if (empty($workPermitIds)) { $WorkpermitAmt = 0; }
+                        if (empty($quotaIds)) { $quotaAmt = 0; }
+
+                        // L3: flags decided on the amounts (was a date compared to 0).
                         $countrequest = [ $WorkpermitAmt > 0 ? 'yes' : 'no',
-                                          $quotaExpiry > 0 ? 'yes' : 'no',
-                                          $insuranceExpiry > 0 ? 'yes' : 'no',
+                                          $quotaAmt > 0 ? 'yes' : 'no',
+                                          $insuranceAmt > 0 ? 'yes' : 'no',
                                           $medicalAmt > 0 ? 'yes' : 'no',
                                           $visaAmt > 0 ? 'yes' : 'no'
                                         ];
+                        if (!in_array('yes', $countrequest, true)) {
+                            continue; // nothing outstanding for this employee
+                        }
+
+                        // M2: one open request per fee. A second request for the same
+                        // employee and fee while the first is Pending pointed at the
+                        // same fee rows.
+                        $openChildren = PaymentRequestChild::where('Employee_id', $employee_id)
+                            ->whereIn('Requested_Id', PaymentRequest::where('resort_id', $this->resort->resort_id)
+                                ->where('Status', 'Pending')->where('id', '!=', $PaymentRequest->id)->select('id'))
+                            ->get();
+                        $clash = $openChildren->first(fn ($c) =>
+                            ($WorkpermitAmt > 0 && strtolower((string) $c->WorkPermitShow) === 'yes')
+                            || ($quotaAmt > 0 && strtolower((string) $c->QuotaslotShow) === 'yes')
+                            || ($insuranceAmt > 0 && strtolower((string) $c->InsuranceShow) === 'yes')
+                            || ($medicalAmt > 0 && strtolower((string) $c->MedicalReportShow) === 'yes'));
+                        if ($clash) {
+                            DB::rollBack();
+                            $nm = optional(optional(Employee::with('resortAdmin')->find($employee_id))->resortAdmin);
+                            return response()->json(['success' => false, 'error' => trim($nm->first_name . ' ' . $nm->last_name)
+                                . ' already has a pending payment request for the same fee. Pay or reject that request first.'], 422);
+                        }
                                         
                         // Count how many 'yes' values are in the array
                         $countrequest = count(array_filter($countrequest, function($value) {
@@ -743,17 +798,22 @@ class PaymentRequestController extends Controller
                                                     'LastQuotaslotDate'=> $LastQuotaExpiry,
                                                     'LastWorkPermitDate'=>  $LastWorkPermitExpiry,
                                                     'WorkPermitShow'=> $WorkpermitAmt > 0 ? 'yes' : 'no',
-                                                    'QuotaslotShow'=> $quotaExpiry > 0 ? 'yes' : 'no',
-                                                    'InsuranceShow'=> $insuranceExpiry > 0 ? 'yes' : 'no',
+                                                    'QuotaslotShow'=> $quotaAmt > 0 ? 'yes' : 'no',
+                                                    'InsuranceShow'=> $insuranceAmt > 0 ? 'yes' : 'no',
                                                     'MedicalReportShow'=> $medicalAmt > 0 ? 'yes' : 'no',
                                                     'VisaShow'=> $visaAmt > 0 ? 'yes' : 'no',
                                                     'OverallSteps'=> $countrequest,
                                                     'ChildStatus' => 'Pending',
                                                     'OngoingSteps'=> 0,
                                                 ]);
-                    
+                        $childCount++;
                     }
 
+                }
+
+                if ($childCount === 0) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'error' => 'None of the selected employees has an unpaid fee to request.'], 422);
                 }
 
                 // Notify the Finance department — they handle the actual payments
@@ -880,9 +940,37 @@ class PaymentRequestController extends Controller
         else{
             // The enum's value is 'Rejact' (VisaReportController reads it). 'Reject' isn't in
             // the enum, so non-strict MariaDB stored it as '' and the request vanished from every list.
-            $PaymentRequest->Status = 'Rejact';
-            $PaymentRequest->Reason = $reason;
-            $PaymentRequest->save();
+            // H4: only an open request can be rejected (a paid one stays paid).
+            if ($PaymentRequest->Status !== 'Pending') {
+                return response()->json(['success' => false, 'msg' => 'Only a pending payment request can be rejected.'], 422);
+            }
+            DB::transaction(function () use ($PaymentRequest, $reason) {
+                $PaymentRequest->Status = 'Rejact';
+                $PaymentRequest->Reason = $reason;
+                $PaymentRequest->save();
+
+                // M2: drop the advance (future month) fee rows this request created on
+                // submit, when still Unpaid and not used by another request.
+                foreach (PaymentRequestChild::where('Requested_Id', $PaymentRequest->id)->get() as $child) {
+                    foreach ([[WorkPermit::class, 'WorkPermitIds'], [QuotaSlotRenewal::class, 'QuotaslotIds']] as [$model, $col]) {
+                        $ids = array_filter(array_map('intval', explode(',', (string) $child->$col)));
+                        foreach ($ids as $rowId) {
+                            $usedElsewhere = PaymentRequestChild::where('id', '!=', $child->id)
+                                ->whereRaw("FIND_IN_SET(?, REPLACE({$col}, ' ', ''))", [$rowId])->exists();
+                            if (!$usedElsewhere) {
+                                $deleted = $model::where('id', $rowId)->where('resort_id', $this->resort->resort_id)
+                                    ->where('Status', 'Unpaid')->whereNull('ReceiptNumber')
+                                    ->where('created_at', '>=', $PaymentRequest->created_at)
+                                    ->delete();
+                                if ($deleted && \Schema::hasTable('visa_liability_entries')) {
+                                    DB::table('visa_liability_entries')->where('resort_id', $this->resort->resort_id)
+                                        ->where('source_table', (new $model)->getTable())->where('source_id', $rowId)->delete();
+                                }
+                            }
+                        }
+                    }
+                }
+            });
 
             // payment_requests has no populated created_by (never set on
             // Create()), so — mirroring how Create() notifies Finance, the
@@ -1223,6 +1311,7 @@ class PaymentRequestController extends Controller
                 if (!$emp) return;
                 if (Common::isLocal($emp)) return;
                 if (!empty($emp->status) && !in_array($emp->status, ['Active', 'Probationary'], true)) return;
+                if (!in_array($emp->employment_type, Common::manningCategoryEmploymentTypes('Permanent'), true)) return; // rule 9 (M1)
 
                 $name = $emp->resortAdmin
                     ? trim($emp->resortAdmin->first_name . ' ' . $emp->resortAdmin->last_name)
@@ -1233,7 +1322,7 @@ class PaymentRequestController extends Controller
                     'emp_name' => $name,
                     'emp_id'   => $emp->Emp_id,
                     'fee_type' => $label,
-                    'month'    => $r->Month,
+                    'month'    => $r->Due_Date ? Carbon::parse($r->Due_Date)->format('M Y') : $r->Month,
                     'due_date' => $r->Due_Date ? Carbon::parse($r->Due_Date)->format('d M Y') : '-',
                     'due_ts'   => $r->Due_Date ? Carbon::parse($r->Due_Date)->timestamp : 0,
                     'amount'   => (float) $r->Amt,
@@ -1302,27 +1391,31 @@ class PaymentRequestController extends Controller
         try {
             $paidCount = 0; $paidTotal = 0.0; $byEmpWp = []; $byEmpSlot = [];
             $today = Carbon::now()->format('Y-m-d');
+            // L7: the same people the list shows (current expats), not any fee id.
+            $payable = function ($r) {
+                $emp = $r->employee;
+                return $emp && (int) $emp->resort_id === (int) $this->resort->resort_id
+                    && !Common::isLocal($emp)
+                    && (empty($emp->status) || in_array($emp->status, ['Active', 'Probationary'], true))
+                    && in_array($emp->employment_type, Common::manningCategoryEmploymentTypes('Permanent'), true);
+            };
 
-            foreach (WorkPermit::whereIn('id', $wpIds)->where('resort_id', $resortId)->get() as $r) {
-                if (strtolower((string) $r->Status) === 'paid') continue;
+            foreach (WorkPermit::with('employee')->whereIn('id', $wpIds)->where('resort_id', $resortId)->get() as $r) {
+                if (strtolower((string) $r->Status) === 'paid' || !$payable($r)) continue;
                 $r->Status = 'Paid'; $r->ReceiptNumber = $receipt; $r->Payment_Date = $today; $r->paid_by = $payerName; $r->save();
                 $byEmpWp[$r->employee_id] = ($byEmpWp[$r->employee_id] ?? 0) + (float) $r->Amt;
                 $paidCount++; $paidTotal += (float) $r->Amt;
             }
-            foreach (QuotaSlotRenewal::whereIn('id', $slotIds)->where('resort_id', $resortId)->get() as $r) {
-                if (strtolower((string) $r->Status) === 'paid') continue;
+            foreach (QuotaSlotRenewal::with('employee')->whereIn('id', $slotIds)->where('resort_id', $resortId)->get() as $r) {
+                if (strtolower((string) $r->Status) === 'paid' || !$payable($r)) continue;
                 $r->Status = 'Paid'; $r->ReceiptNumber = $receipt; $r->Payment_Date = $today; $r->paid_by = $payerName; $r->save();
                 $byEmpSlot[$r->employee_id] = ($byEmpSlot[$r->employee_id] ?? 0) + (float) $r->Amt;
                 $paidCount++; $paidTotal += (float) $r->Amt;
             }
 
-            foreach ($byEmpWp as $empId => $sum) {
-                $t = \App\Models\TotalExpensessSinceJoing::where('resort_id', $resortId)->where('employees_id', $empId)->first();
-                if ($t) { $t->Total_work_permit = $t->Total_work_permit + $sum; $t->save(); }
-            }
-            foreach ($byEmpSlot as $empId => $sum) {
-                $t = \App\Models\TotalExpensessSinceJoing::where('resort_id', $resortId)->where('employees_id', $empId)->first();
-                if ($t) { $t->Total_slot_Payment = $t->Total_slot_Payment + $sum; $t->save(); }
+            // H10: "paid since joining" recomputed from the Paid rows.
+            foreach (array_unique(array_merge(array_keys($byEmpWp), array_keys($byEmpSlot))) as $empId) {
+                \App\Models\TotalExpensessSinceJoing::syncFeeTotals((int) $resortId, (int) $empId);
             }
 
             DB::commit();

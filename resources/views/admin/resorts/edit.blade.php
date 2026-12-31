@@ -568,7 +568,8 @@
                 <div class="col-sm-6">
                   <div class="form-group">
                     <label>Wisdom AI Monthly Budget (USD)</label>
-                    <input min="0" step="0.01" type="number" name="wisdom_monthly_budget" id="wisdom_monthly_budget" class="form-control" placeholder="Blank = platform default" value="{{ $data->wisdom_monthly_budget ?? old('wisdom_monthly_budget') }}">
+                    <input min="0" step="0.01" type="number" name="wisdom_monthly_budget" id="wisdom_monthly_budget" class="form-control" placeholder="Blank = platform default (USD {{ config('services.wisdom_ai.resort_monthly_budget') }})" value="{{ $data->wisdom_monthly_budget ?? old('wisdom_monthly_budget') }}">
+                    <small class="text-muted">Cap in force: USD {{ number_format((float) ($data->wisdom_monthly_budget ?: config('services.wisdom_ai.resort_monthly_budget')), 2) }} a month. Calls stop at 100%; the owner is emailed at 80%.</small>
                   </div>
                 </div>
             </div>

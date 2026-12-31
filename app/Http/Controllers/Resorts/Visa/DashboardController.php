@@ -338,7 +338,9 @@ class DashboardController extends Controller
         catch (\Exception $e)
         {
             DB::rollback();
-            return redirect()->back()->with('error', 'Something went wrong. Please try again later.');
+            \Log::warning('Visa Xpat amount update failed: ' . $e->getMessage());
+            // AJAX caller: JSON, not a redirect (L2).
+            return response()->json(['success' => false, 'msg' => 'Something went wrong. Please try again later.'], 500);
         }
 
     }
@@ -523,7 +525,7 @@ class DashboardController extends Controller
     {
     
         $id = base64_decode($request->id);
-        $VisaNationality = VisaNationality::where('resort_id', $this->resort->resort_id)->where('id', $id)->first();
+        $VisaNationality = VisaNationality::where('resort_id', $this->resort->resort_id)->where('id', $id)->firstOrFail();
         $natioanlityWiseEmp_count = Common::applyNationalityMatch(
                                                     Employee::with(['resortAdmin', 'position', 'department',])
                                                         ->where('resort_id', $this->resort->resort_id)

@@ -158,9 +158,10 @@ class ResortInternalPermission extends Controller
             $position = $request->position;
             $Resort_page_permissions = $request->input('Resort_page_permissions', []);
 
-            if (empty($Resort_page_permissions))
+            // An empty set is allowed (rule: an admin can remove all access) only when the
+            // full page list was on screen; otherwise it is "nothing loaded yet".
+            if (empty($Resort_page_permissions) && !$request->boolean('permissions_loaded'))
             {
-                // Optionally handle the case where no permissions are submitted
                 $response['success'] = false;
                 $response['msg'] = __('Please Select Page give Poisition permission', ['name' => 'Permission']);
                 return response()->json($response);

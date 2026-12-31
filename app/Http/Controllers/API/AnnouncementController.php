@@ -40,6 +40,7 @@ class AnnouncementController extends Controller
                                                                 ->join('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
                                                                 ->where('announcement.resort_id', $this->resort_id)
                                                                 ->where('announcement.status', 'Published')
+                                                                ->where(fn ($q) => $q->whereNull('announcement.archived')->orWhere('announcement.archived', 0)) // Module 15 H2
                                                                 ->select('announcement.*', 'e.Admin_Parent_id','ra.first_name','ra.last_name','ra.profile_picture','ac.name as category_name','rp.position_title')
                                                                 ->orderBy('announcement.created_at', 'desc')
                                                                 ->get();
@@ -84,11 +85,24 @@ class AnnouncementController extends Controller
         DB::beginTransaction();
         try {
             // Was any resort's announcement by id.
-            $announcement                               =   Announcement::where('resort_id', $this->resort_id)->find($announcementId);
+            // Module 15 H2 (rule 4): only live (Published, not archived) posts, never your own, never about someone who left.
+            $announcement                               =   Announcement::where('resort_id', $this->resort_id)
+                                                                ->where('status', 'Published')
+                                                                ->where(fn ($q) => $q->whereNull('archived')->orWhere('archived', 0))
+                                                                ->find($announcementId);
 
             if (!$announcement) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Announcement not found.'], 200);
+            }
+            if ((int) $announcement->employee_id === (int) optional($employee)->id) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'You cannot congratulate yourself.'], 422);
+            }
+            $featured                                   =   \App\Models\Employee::find($announcement->employee_id);
+            if (!$featured || !in_array($featured->status, \App\Models\Employee::LOGIN_ALLOWED_STATUSES, true)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This colleague is no longer with the organization.'], 422);
             }
 
             // One congratulation per person per announcement: repeated taps used to add a row (and a push) each time.
@@ -148,6 +162,8 @@ class AnnouncementController extends Controller
                                                                 ->join('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
                                                                 ->where('announcement.resort_id', $this->resort_id)
                                                                 ->where('announcement.id', $id)
+                                                                ->where('announcement.status', 'Published') // Module 15 H2: drafts/scheduled/archived are not for staff
+                                                                ->where(fn ($q) => $q->whereNull('announcement.archived')->orWhere('announcement.archived', 0))
                                                                 ->select('announcement.*', 'e.Admin_Parent_id', 'ra.first_name', 'ra.last_name', 'ac.name as category_name', 'rp.position_title')
                                                                 ->first();
 

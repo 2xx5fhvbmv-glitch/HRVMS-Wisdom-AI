@@ -171,6 +171,14 @@ class ConfigController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
         $id = base64_decode($id);
+        // Module 15 C2: the announcement FK cascades, so deleting a used category erased every announcement in it.
+        $inUse = \App\Models\Announcement::where('title', $id)->count();
+        if ($inUse > 0) {
+            return response()->json([
+                'success' => false,
+                'message' => "This category is used by {$inUse} announcement(s) and cannot be deleted. Rename it instead.",
+            ], 422);
+        }
         DB::beginTransaction();
         try
         {

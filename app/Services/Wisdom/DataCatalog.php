@@ -89,6 +89,9 @@ class DataCatalog
         } catch (\InvalidArgumentException $e) {
             return ['error' => $e->getMessage(), 'hint' => 'Call list_datasets to see the datasets and fields you can use.'];
         }
+        if (!self::readOnlyConnectionIsSafe()) {
+            return ['error' => 'Live data is unavailable right now (the data connection is not set up as read-only). Tell the user to contact the system administrator.'];
+        }
 
         try {
             $rows = self::withTimeout($q);
@@ -106,6 +109,31 @@ class DataCatalog
             'rows'      => array_slice(array_map(fn ($r) => (array) $r, $rows), 0, $limit),
             'note'      => self::unknownDepartmentNote((int) $ctx['resort_id'], $args['filters'] ?? []),
         ], fn ($v) => $v !== null);
+    }
+
+    /**
+     * Audit H2: in production the catalog runs only on a SELECT-only account (DB_READONLY_USERNAME). The grants are
+     * read once an hour; an account that can write is refused and logged, never used.
+     */
+    public static function readOnlyConnectionIsSafe(): bool
+    {
+        if (!app()->environment('production')) {
+            return true;
+        }
+        return \Illuminate\Support\Facades\Cache::remember('wisdom:readonly-db-safe', 3600, function () {
+            try {
+                $grants = collect(DB::connection('mysql_readonly')->select('SHOW GRANTS FOR CURRENT_USER()'))
+                    ->map(fn ($r) => strtoupper((string) array_values((array) $r)[0]))->implode("\n");
+            } catch (\Throwable $e) {
+                Log::error('Wisdom AI: could not read the read-only connection grants', ['error' => $e->getMessage()]);
+                return false;
+            }
+            $writes = (bool) preg_match('/\b(ALL PRIVILEGES|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|SUPER)\b/', $grants);
+            if ($writes) {
+                Log::error('Wisdom AI: mysql_readonly can write — set DB_READONLY_USERNAME/PASSWORD to a SELECT-only user. Catalog queries refused.');
+            }
+            return !$writes;
+        });
     }
 
     /**

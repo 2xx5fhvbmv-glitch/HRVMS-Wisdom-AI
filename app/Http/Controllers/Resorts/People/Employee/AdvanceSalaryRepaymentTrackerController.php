@@ -195,17 +195,31 @@ class AdvanceSalaryRepaymentTrackerController extends Controller
                 ]);
             }
 
+            // QA M8: an instalment is a positive amount no larger than what is still owed on the advance (all its
+            // Pending instalments, this one included). Was: any value saved — a negative one would increase pay.
+            $stillOwed = (float) PayrollRecoverySchedule::where('payroll_advance_id', $recovery_schedule->payroll_advance_id)
+                ->where('status', 'Pending')->sum('amount');
+            $validator = Validator::make($request->all(), [
+                'repayment_date' => 'required|date_format:F Y',
+                'amount' => 'required|numeric|gt:0|max:' . round($stillOwed, 2),
+            ], ['amount.max' => 'The instalment cannot be more than the ' . number_format($stillOwed, 2) . ' still owed on this advance.']);
+            if ($validator->fails()) {
+                return response()->json(['success' => false, 'status' => 'error', 'message' => $validator->errors()->first()]);   // 200 like this method's other refusals: both pages read it in success()
+            }
+            // '!' — without it a month name parsed on the 29th-31st took today's day and overflowed into the next month.
+            $chosenMonth = Carbon::createFromFormat('!F Y', $request->repayment_date);
+
             $check_recovery_schedule = PayrollRecoverySchedule::where('payroll_advance_id', $recovery_schedule->payroll_advance_id)
-                ->whereYear('repayment_date', Carbon::createFromFormat('F Y', $request->repayment_date)->year)
-                ->whereMonth('repayment_date', Carbon::createFromFormat('F Y', $request->repayment_date)->month)
+                ->whereYear('repayment_date', $chosenMonth->year)
+                ->whereMonth('repayment_date', $chosenMonth->month)
                 ->where('id', '!=', $request->schedule_id)
                 ->first();
 
-            $month_date = Carbon::createFromFormat('F Y', $request->repayment_date)->startOfMonth()->format('Y-m-d');
+            $month_date = $chosenMonth->copy()->startOfMonth()->format('Y-m-d');
 
             if (!$check_recovery_schedule) {
                 $recovery_schedule->repayment_date = $month_date;
-                $recovery_schedule->amount = $request->amount;
+                $recovery_schedule->amount = round((float) $request->amount, 2);
                 $recovery_schedule->save();
 
                 try {

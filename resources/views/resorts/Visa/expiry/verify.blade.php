@@ -191,12 +191,8 @@ $(document).ready(function()
     });
 
     // --- Per-column edit (amount + expiry + status) ----------------------
-    var EXPIRY_STATUS_OPTS = {
-        visa: ['Pending', 'Paid'],
-        work_permit: ['Paid', 'Unpaid'],
-        slot: ['Paid', 'Unpaid'],
-        insurance: []
-    };
+    // Status is not set here: a fee becomes Paid only through Mark as Paid, with a receipt.
+    var EXPIRY_STATUS_OPTS = { visa: [], work_permit: [], slot: [], insurance: [] };
     var EXPIRY_TYPE_LABEL = { visa: 'Visa', work_permit: 'Work Permit', slot: 'Slot Payment', insurance: 'Insurance' };
 
     $(document).on('click', '.EditExpiry', function () {

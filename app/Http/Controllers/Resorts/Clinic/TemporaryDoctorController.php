@@ -27,9 +27,10 @@ class TemporaryDoctorController extends Controller
         $this->resort = Auth::guard('resort-admin')->user();
     }
 
+    // Clinic owner rule 9: only HR (and the platform owner / master admin) manages agency doctor accounts — not the GM.
     private function ensureAccess()
     {
-        if (!Common::hasFullDataAccess()) {
+        if (!Common::isHR()) {
             abort(403, 'Unauthorized access');
         }
     }
@@ -108,7 +109,9 @@ class TemporaryDoctorController extends Controller
             'name' => 'required|string|max:255',
             'contact_no' => 'nullable|string|max:20',
             'agency_name' => 'nullable|string|max:255',
-            'expires_at' => 'nullable|date',
+            // Audit L1: same rule as create — a changed end date can't be in the past (an unchanged one may stay as it is).
+            'expires_at' => $request->filled('expires_at') && optional($doctor->expires_at)->format('Y-m-d') !== $request->expires_at
+                ? 'nullable|date|after:today' : 'nullable|date',
             'can_view_appointments' => 'nullable|boolean',
             'can_manage_treatment' => 'nullable|boolean',
             'can_view_medical_history' => 'nullable|boolean',

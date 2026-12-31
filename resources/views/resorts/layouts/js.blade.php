@@ -1068,7 +1068,9 @@
 
 
         // End of ReviseBudget
-        $('.data-Table').dataTable({
+        // .own-data = the page loads the rows itself (server-side); set up here first, its first call would only
+        // "reload" a table with no source and the list stayed empty.
+        $('.data-Table:not(.own-data)').dataTable({
             "searching": false,
             "bLengthChange": false,
             "bFilter": true,
@@ -1208,7 +1210,7 @@
                 success: function (response) {
                     if (response.success) {
                         $(".appendManningBudgetMontly").html(response.html);
-                        $(".TotalBudget").html(response.TotalBudgetTotalBudget);
+                        $(".TotalBudget").html(response.TotalBudget); // WFP audit M1: was a typo that blanked the header
                     } else {
                         // Show error notification if response returns an error
                         toastr.error(response.msg, "Error", {

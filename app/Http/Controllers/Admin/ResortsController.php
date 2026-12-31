@@ -255,6 +255,9 @@ class ResortsController extends Controller
           $path_logo = config('settings.brand_logo_folder');
           $path_profile_image = config('settings.ResortProfile_folder');
 
+          if (!is_array($request->support_preference) || !$request->support_preference) {   // QA M3-L3: was a 500
+              return response()->json(['success' => false, 'msg' => 'Choose at least one support channel.']);
+          }
           $support_preference = implode(",", $request->support_preference);
 
           // Store resort details
@@ -305,10 +308,8 @@ class ResortsController extends Controller
           $resort->industry_id = DB::table('industries')->where('id', (int) $request->industry_id)->value('id'); // CR 7 (null when not set)
           $resort->Support_SLA = $request->Support_SLA;
           $resort->Position_access = $request->Position_access;
-          if (isset($request->logo)) {
-              $fileName = "brand_logo." . Common::imageExtension($request->logo);
-              Common::uploadFile($request->logo, $fileName, $path_logo);
-              $resort->logo = $fileName;
+          if ($request->hasFile('logo')) {
+              $resort->logo = self::storeLogo($request->file('logo'));
           }
 
           // Resort, its master admin, business hours and the Day Off
@@ -494,7 +495,11 @@ class ResortsController extends Controller
         // Find the existing Resort
         $resort = Resort::findOrFail($id);
         // Find the related ResortAdmin
-        $resortAdmin = ResortAdmin::where('resort_id', $resort->id)->first();
+        // The main admin — same query as edit(); ->first() alone could pick a staff account (QA M3-H4).
+        $resortAdmin = ResortAdmin::where('resort_id', $resort->id)->where('is_master_admin', 1)->where('type', 'super')->first();
+        if (!$resortAdmin) {
+            return response()->json(['success' => false, 'msg' => 'This organization has no main admin account.']);
+        }
         // Validate resort email for uniqueness, excluding the current resort
         $resort_email_validator = Validator::make($request->all(), [
             'resort_email' => 'email:rfc,dns|unique:resorts,resort_email,' . $resort->id
@@ -540,6 +545,9 @@ class ResortsController extends Controller
         // Proceed with storing the file if validation passes
         $path_logo = config('settings.brand_logo_folder');
         $path_profile_image = config('settings.ResortProfile_folder');
+        if (!is_array($request->support_preference) || !$request->support_preference) {   // QA M3-L3: was a 500
+            return response()->json(['success' => false, 'msg' => 'Choose at least one support channel.']);
+        }
         $support_preference = implode(",", $request->support_preference);
 
         // Update resort details
@@ -592,7 +600,8 @@ class ResortsController extends Controller
         $resort->contract_end_date = $request->contract_end_date;
         $resort->no_of_users = $request->no_of_users;
         $resort->wisdom_daily_limit = $request->filled('wisdom_daily_limit') ? max(1, (int) $request->wisdom_daily_limit) : null;
-        $resort->wisdom_monthly_budget = $request->filled('wisdom_monthly_budget') ? max(0, (float) $request->wisdom_monthly_budget) : null;
+        // Blank or 0 = the platform default cap (USD 10); there is no "no cap" value.
+        $resort->wisdom_monthly_budget = (float) $request->wisdom_monthly_budget > 0 ? (float) $request->wisdom_monthly_budget : null;
         $resort->support_preference = $support_preference;
         if ($request->has('is_hospitality')) {
             $resort->is_hospitality = $request->boolean('is_hospitality'); // CR 1
@@ -602,10 +611,8 @@ class ResortsController extends Controller
         }
         $resort->Support_SLA = $request->Support_SLA;
         $resort->Position_access = $request->Position_access;
-        if (isset($request->logo)) {
-            $fileName = "brand_logo." . Common::imageExtension($request->logo);
-            Common::uploadFile($request->logo, $fileName, $path_logo);
-            $resort->logo = $fileName;
+        if ($request->hasFile('logo')) {
+            $resort->logo = self::storeLogo($request->file('logo'));
         }
 
         $saveResort = $resort->save();
@@ -682,6 +689,7 @@ class ResortsController extends Controller
         $data = Resort::findOrFail($id);
         // Soft delete the resort
         $data->delete();
+        self::revokeOrganizationTokens([$data->id]);   // archived = no sign-in on the phone either (QA M3-C1)
         $response['success'] = true;
         $response['msg'] = __('messages.archiveSuccess', ['name' => 'Organization']);
     } catch (\Exception $e) {
@@ -692,6 +700,33 @@ class ResortsController extends Controller
         $response['msg'] = $e->getMessage();
     }
     return response()->json($response);
+  }
+
+  /**
+   * Stores an organization logo where Common::GetResortLogo reads it (same as the organization's own site settings):
+   * a unique name per upload, so two organizations never share one file, and the app's file disk (Wasabi on prod)
+   * through StorageHelper — not the local folder (QA M3-M1).
+   */
+  private static function storeLogo(\Illuminate\Http\UploadedFile $file): string
+  {
+    $fileName = 'brand_logo_' . Str::lower(Str::random(10)) . '_' . time() . '.' . Common::imageExtension($file);
+    $basePath = config('settings.brand_logo_folder');
+    if (config('settings.storage_driver') === 'local') {
+      Common::uploadFile($file, $fileName, $basePath);
+    } elseif (!\App\Helpers\StorageHelper::put($basePath . '/' . $fileName, file_get_contents($file->getRealPath()))) {
+      throw new \RuntimeException('The logo could not be stored.');
+    }
+    return $fileName;
+  }
+
+  /** Revokes every mobile token of the given organizations' logins; never fails the archive. */
+  private static function revokeOrganizationTokens(array $resortIds): void
+  {
+    try {
+      ResortAdmin::whereIn('resort_id', $resortIds)->each(fn ($admin) => Common::revokeAllApiTokens($admin));
+    } catch (\Throwable $e) {
+      \Log::warning('revokeOrganizationTokens failed: ' . $e->getMessage());
+    }
   }
 
   public function restore($id)
@@ -723,6 +758,7 @@ class ResortsController extends Controller
       foreach ($data as $key => $value) {
         $value->delete();
       }
+      self::revokeOrganizationTokens($data->pluck('id')->all());
       if($ignored == 0) {
         $response['success'] = true;
         $response['msg'] = __('messages.deleteSuccess', ['name' => 'Organization']);

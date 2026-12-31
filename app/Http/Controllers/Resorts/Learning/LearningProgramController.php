@@ -224,7 +224,8 @@ class LearningProgramController extends Controller
             // (new repeating "Add More" UI). Accept both.
             'objectives' => 'required',
             'objectives.*' => 'nullable|string|max:1000',
-            'category' => 'required|exists:learning_categories,id',
+            // H5: category and trainer must be this organization's.
+            'category' => ['required', Rule::exists('learning_categories', 'id')->where('resort_id', $resort_id)],
             'audience_type' => 'required|in:departments,grades,positions,employees',
             'target_audiance' => 'required|array',
             // Hours / Days are mutually optional — at least one must be filled.
@@ -237,7 +238,7 @@ class LearningProgramController extends Controller
             'delivery_mode' => 'required|string|in:face-to-face,online,hybrid',
             // Trainer is either internal (employee FK) or external (company name).
             // At least one is required. If both provided, both are saved.
-            'trainer' => 'nullable|required_without:external_trainer_company|exists:employees,id',
+            'trainer' => ['nullable', 'required_without:external_trainer_company', Rule::exists('employees', 'id')->where('resort_id', $resort_id)],
             'external_training' => 'nullable|string|max:255',
             'external_trainer_company' => 'nullable|required_without:trainer|string|max:255',
             // SVG excluded — served inline via Storage::response(), so an SVG with an
@@ -246,6 +247,16 @@ class LearningProgramController extends Controller
             'prior_qualification' => 'nullable|string',
             'learning_material.*' => 'nullable|mimes:pdf,ppt,pptx|max:2048',
         ]);
+
+        // H5: the audience ids must be this organization's departments / positions / employees.
+        $audienceTable = ['departments' => 'resort_departments', 'positions' => 'resort_positions', 'employees' => 'employees'][$request->audience_type] ?? null;
+        if ($audienceTable) {
+            $ids = array_values(array_unique(array_filter((array) $request->target_audiance, 'is_numeric')));
+            $own = \DB::table($audienceTable)->where('resort_id', $resort_id)->whereIn('id', $ids)->count();
+            if (count($ids) !== count(array_unique((array) $request->target_audiance)) || $own !== count($ids)) {
+                return response()->json(['success' => false, 'msg' => 'The target audience contains entries that do not belong to this organization.'], 422);
+            }
+        }
 
         // Normalize objectives — array of bullet lines or a single string.
         $objectivesText = $this->normalizeObjectives($request->input('objectives'));

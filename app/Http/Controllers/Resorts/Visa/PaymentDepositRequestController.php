@@ -84,47 +84,85 @@ class PaymentDepositRequestController extends Controller
 
                 $insufficientWallets = [];
                 $updates = [];
+                // One locked copy per wallet, so two employees refunded from the same
+                // wallet both come off its balance (separate copies overwrote each other).
+                $wallets = [];
 
                 foreach ($wallet_option as $EmployeeId => $walletId)
                 {
-                    $from_wallet_Amt = VisaWallets::where('resort_id', $this->resort->resort_id)
-                        ->where('id', $walletId)
-                        ->lockForUpdate()
-                        ->first();
+                    $EmployeeId = (int) $EmployeeId;
+                    $emp = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)->find($EmployeeId);
+                    $nm  = ($emp && $emp->resortAdmin)
+                        ? trim($emp->resortAdmin->first_name . ' ' . $emp->resortAdmin->last_name)
+                        : "Employee #{$EmployeeId}";
+
+                    if (!isset($wallets[$walletId])) {
+                        $wallets[$walletId] = VisaWallets::where('resort_id', $this->resort->resort_id)
+                            ->where('id', $walletId)
+                            ->lockForUpdate()
+                            ->first();
+                    }
+                    $from_wallet_Amt = $wallets[$walletId];
 
                     if (!$from_wallet_Amt) {
                         $insufficientWallets[] = "Wallet ID {$walletId} not found.";
                         continue;
                     }
 
+                    // Rule 3: refund only for an approved resignation whose last working
+                    // day has passed, and only once. The list screen filtered this; the
+                    // action trusted any posted employee id.
+                    $resignation = EmployeeResignation::where('resort_id', $this->resort->resort_id)
+                        ->where('employee_id', $EmployeeId)
+                        ->where('hr_status', 'Approved')
+                        ->whereIn('status', ['Approved', 'Completed'])
+                        ->orderByDesc('id')
+                        ->lockForUpdate()
+                        ->first();
+                    if (!$resignation) {
+                        $insufficientWallets[] = "{$nm} has no approved resignation, so the deposit cannot be refunded.";
+                        continue;
+                    }
+                    $alreadyRefunded = EmployeeResignation::where('resort_id', $this->resort->resort_id)
+                        ->where('employee_id', $EmployeeId)
+                        ->where('Deposit_withdraw', 'Yes')
+                        ->exists();
+                    if ($alreadyRefunded) {
+                        $insufficientWallets[] = "The deposit for {$nm} has already been refunded.";
+                        continue;
+                    }
+                    if (empty($resignation->last_working_day)
+                        || !Carbon::parse($resignation->last_working_day)->startOfDay()->lt(Carbon::today())) {
+                        $insufficientWallets[] = "The last working day of {$nm} has not passed yet.";
+                        continue;
+                    }
+
                     $TotalExpensessSinceJoing = TotalExpensessSinceJoing::where('resort_id', $this->resort->resort_id)
                         ->where('employees_id', $EmployeeId)
+                        ->lockForUpdate()
                         ->first();
 
-                    if(!$TotalExpensessSinceJoing)
+                    if (!$TotalExpensessSinceJoing || (float) $TotalExpensessSinceJoing->Deposit_Amt <= 0)
                     {
-                        $emp = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)->find($EmployeeId);
-                        $nm  = ($emp && $emp->resortAdmin)
-                            ? trim($emp->resortAdmin->first_name . ' ' . $emp->resortAdmin->last_name)
-                            : "Employee #{$EmployeeId}";
                         $insufficientWallets[] = "No deposit on record for {$nm} to refund.";
                         continue;
                     }
 
-                    $Employee_Deposite = $TotalExpensessSinceJoing->Deposit_Amt;
+                    $Employee_Deposite = (float) $TotalExpensessSinceJoing->Deposit_Amt;
 
                     if ($from_wallet_Amt->Amt < $Employee_Deposite) {
-
-                        $employeeDetails= Employee::with(['resortAdmin'])->where('id', $EmployeeId)->first();
-                        $insufficientWallets[] = "Insufficient balance in the " . $from_wallet_Amt->WalletName.'Wallet for employee  ' . $employeeDetails->resortAdmin->first_name .' '. $employeeDetails->resortAdmin->last_name. '. Available: ' . $from_wallet_Amt->Amt . ', Required: ' . $Employee_Deposite - $from_wallet_Amt->Amt;
-                    } 
-                    else 
+                        $insufficientWallets[] = "Insufficient balance in the " . $from_wallet_Amt->WalletName . ' wallet for ' . $nm . '. Available: ' . $from_wallet_Amt->Amt . ', Required: ' . $Employee_Deposite;
+                    }
+                    else
                     {
-                          
+                        // Reserve it now so the next employee on this wallet is checked
+                        // against what is left.
+                        $from_wallet_Amt->Amt -= $Employee_Deposite;
                         $updates[] = [
                             'wallet' => $from_wallet_Amt,
                             'employee_id' => $EmployeeId,
-                            'employee_deposit' => $Employee_Deposite
+                            'employee_deposit' => $Employee_Deposite,
+                            'resignation' => $resignation,
                         ];
                     }
                 }
@@ -139,28 +177,38 @@ class PaymentDepositRequestController extends Controller
                     ], 422);
                 }
 
+                // Balance before this request, so each history row shows the
+                // balance right after its own refund.
+                $runningBalance = [];
+                foreach ($wallets as $w) {
+                    if ($w) {
+                        $runningBalance[$w->id] = (float) $w->getOriginal('Amt');
+                        $w->save();
+                    }
+                }
+
                 // Process the valid updates
-                foreach ($updates as $update) 
+                foreach ($updates as $update)
                 {
                     $wallet = $update['wallet'];
                     $EmployeeId = $update['employee_id'];
                     $Employee_Deposite = $update['employee_deposit'];
-
-                    $wallet->Amt -= $Employee_Deposite;
-                    $wallet->save();
+                    $runningBalance[$wallet->id] -= $Employee_Deposite;
 
                     VisaTransectionHistory::create([
                         'resort_id' => $this->resort->resort_id,
                         'Amt' => $Employee_Deposite,
                         'from_wallet' => $wallet->id,
                         'to_wallet_realAmt' => 0.00,
-                        'from_wallet_realAmt' => $wallet->Amt,
+                        'from_wallet_realAmt' => $runningBalance[$wallet->id],
                         'Payment_Date' => Carbon::now(),
                         'comments' => "Deposit Refund",
                         'Employee_id' => $EmployeeId
                     ]);
 
-                    EmployeeResignation::where('employee_id', $EmployeeId)->update([
+                    // Only the approved resignation being refunded (was every resignation
+                    // of the employee, in any organization and any status).
+                    $update['resignation']->update([
                         'Deposit_withdraw' => 'Yes',
                         'Deposit_Amt' => $Employee_Deposite
                     ]);

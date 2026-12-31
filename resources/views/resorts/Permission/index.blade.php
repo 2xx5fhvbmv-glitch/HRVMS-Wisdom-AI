@@ -260,47 +260,19 @@ $(document).ready(function() {
 
 
     });
+    // Filter in the browser: every checkbox stays in the form, so Save never drops hidden pages.
     $(document).on('keyup', '.searchPermission', function() {
-
-        let divisionId = $("#ResortDivision").val();
-        let department = $("#department").val();
-        let position = $("#position").val();
-
-
-        $.ajax({
-                    url: "{{ route('resorts.searchPermissions') }}", // Ensure route is correct
-                    type: "POST",
-                    data: {"_token":"{{ csrf_token() }}",SearchValue:$(this).val(),divisionId:divisionId,department:department,position:position},
-                    success: function(data) {
-                        if (data.success) {
-                            if(data.success== true )
-                            {
-                                $("#accordionExample").html(data.html);
-                            }
-                            else
-                            {
-                                $("#accordionExample").html(data.html);
-                            }
-
-                        } else {
-                            toastr.error(data.msg, "Error", {
-                                positionClass: 'toast-bottom-right'
-                            });
-                        }
-                    },
-                    error: function(response) {
-                        var errors = response.responseJSON;
-                        var errs = '';
-
-                        $.each(errors.errors, function(key, error) { // Adjust according to your response format
-                            errs += error + '<br>';
-                        });
-                        toastr.error(errs, { positionClass: 'toast-bottom-right' });
-                    }
-                });
-
-
-
+        var q = $(this).val().trim().toLowerCase();
+        $('#accordionExample .accordion-item').each(function() {
+            var $item = $(this), moduleName = $item.find('.accordion-button').text().toLowerCase(), any = false;
+            $item.find('tbody tr').each(function() {
+                var show = !q || moduleName.indexOf(q) !== -1 || $(this).find('td:first').text().toLowerCase().indexOf(q) !== -1;
+                $(this).toggle(show);
+                any = any || show;
+            });
+            $item.toggle(any || !$item.find('tbody tr').length && !q);
+            if (q && any) { $item.find('.accordion-collapse').addClass('show'); }
+        });
     });
         $(document).on('change', '.Resort_parent_checkbox', function() {
             var moduleId = $(this).data('id');
@@ -329,6 +301,7 @@ $(document).on('change', '#position', function() {
                 if(data.success== true )
                 {
                     $("#accordionExample").html(data.html);
+                    $('.searchPermission').trigger('keyup');
                 }
                 else
                 {

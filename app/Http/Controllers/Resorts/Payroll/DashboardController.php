@@ -383,22 +383,19 @@ class DashboardController extends Controller
         $rosterContext = Common::payrollRosterContext($resortId, $employeesWithAttendance, $periodStart, $periodEnd, $attendanceByEmp->flatten()->pluck('id'));
 
         // Third-party / staff-shop outstanding (approved, not yet fully paid).
+        // Shop QA C1: the purchase's own currency (snapshot at sale), not today's product row.
         $outstandingByEmp = DB::table('payments as pay')
-            ->join('products as prod', 'prod.id', '=', 'pay.product_id')
             ->whereIn('pay.emp_id', $employeesWithAttendance)
             ->whereIn('pay.status', ['Consented', 'Partial Paid'])
-            ->select('pay.emp_id', 'pay.price', 'pay.cash_paid', 'pay.payroll_deducted', 'prod.currency_type')
+            ->select('pay.emp_id', 'pay.price', 'pay.cash_paid', 'pay.payroll_deducted', 'pay.currency as currency_type')
             ->get()
             ->groupBy('emp_id');
 
-        // Loan recovery installments due within this cutoff period.
-        $loanDueByEmp = DB::table('payroll_recovery_schedule')
-            ->whereIn('employee_id', $employeesWithAttendance)
-            ->where('status', 'Pending')
-            ->whereBetween('repayment_date', [$periodStart->format('Y-m-d'), $periodEnd->format('Y-m-d')])
-            ->select('employee_id', DB::raw('SUM(amount) as due'))
+        // Loan recovery the run will take: same rows as PayrollController::fetchAdvanceRecovery (fully approved
+        // advances, every Pending instalment due by the period end), each converted from its advance's currency (USD).
+        $loanDueByEmp = Common::recoverableInstalments($employeesWithAttendance->all(), $periodEnd->format('Y-m-d'))
             ->groupBy('employee_id')
-            ->pluck('due', 'employee_id');
+            ->map(fn ($rows) => $rows->sum(fn ($r) => $r->currency === 'MVR' ? (float) $r->amount / $rate : (float) $r->amount));
 
         $lines = collect();
 
@@ -411,7 +408,8 @@ class DashboardController extends Controller
             $dayMarks = Common::payrollDayMarks($records->all(), $rosterContext, $empId);
             $dayOffCount = $dayMarks['day_off_dates']->count();
             // A half day pays 50% (founder, 2026-10-15) — same as the Permanent run.
-            $presentCount = $records->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'FullDayLeave'])->count()
+            $presentCount = $records->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'FullDayLeave'])
+                    ->unique(fn ($r) => Carbon::parse($r->date)->toDateString())->count()   // QA M5-C1: a date counts once
                 + 0.5 * $records->where('Status', 'HalfDayLeave')->count();
             $absentRecords = $records->where('Status', 'Absent')->concat($dayMarks['no_shows']);
             $unpaidCount = $absentRecords->filter(fn($r) => stripos($r->note ?? '', 'Unpaid Leave') !== false)->count();
@@ -430,15 +428,33 @@ class DashboardController extends Controller
             $perHour = $basicUSD / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
             $regularOT = $fridayOT = $holidayOT = 0.0;
             $otHoursTotal = 0.0;
+            $fridayPremium = $holidayPremium = 0.0;
+            // Same rules as the run (QA C5/H1/H2): grid / exempt-rank overtime, +0.5x on a worked Friday or holiday shift.
+            $entitlement = Common::payrollOtEntitlement($employee);
             foreach ($records as $rec) {
-                if (empty($rec->OverTime) || in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)) continue;
-                if (strtolower(trim($rec->OTStatus ?? '')) !== 'approved') continue;
-                $otParts = explode(':', $rec->OverTime);
-                $hours = (int) ($otParts[0] ?? 0) + ((int) ($otParts[1] ?? 0) / 60);
+                $premiumDay = Common::payrollPremiumDay($resortId, $rec->date);
+                $recordedOt = 0.0;
+                if (!empty($rec->OverTime) && !in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)) {
+                    $otParts = explode(':', $rec->OverTime);
+                    $recordedOt = (int) ($otParts[0] ?? 0) + ((int) ($otParts[1] ?? 0) / 60);
+                }
+                if ($premiumDay && $entitlement['premium_day'] && in_array($rec->Status, ['Present', 'On-Time', 'Late'], true)
+                    && !empty($rec->DayWiseTotalHours) && !in_array($rec->DayWiseTotalHours, ['0', '0:0', '0:00', '00:00'], true)) {
+                    [$dh, $dm] = array_pad(explode(':', (string) $rec->DayWiseTotalHours), 2, 0);
+                    $shiftHours = min(max(0, (int) $dh + (int) $dm / 60 - $recordedOt), ($rosterContext['shift_minutes'][$rec->Shift_id ?? null] ?? 480) / 60);
+                    if ($premiumDay === 'friday') {
+                        $fridayPremium += $shiftHours;
+                    } else {
+                        $holidayPremium += $shiftHours;
+                    }
+                }
+                if ($recordedOt <= 0 || !$entitlement['overtime'] || strtolower(trim($rec->OTStatus ?? '')) !== 'approved'
+                    || in_array($rec->Status, Common::ATTENDANCE_NOT_WORKED, true)) continue;   // QA M5-C2
+                $hours = $recordedOt;
                 $otHoursTotal += $hours;
-                if (Carbon::parse($rec->date)->isFriday()) {
+                if ($premiumDay === 'friday' && $entitlement['premium_rates']) {
                     $fridayOT += $hours;
-                } elseif ($rec->Status === 'DayOff') {
+                } elseif (($premiumDay === 'holiday' && $entitlement['premium_rates']) || $rec->Status === 'DayOff') {
                     $holidayOT += $hours;
                 } else {
                     $regularOT += $hours;
@@ -451,7 +467,8 @@ class DashboardController extends Controller
             $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
             $otPay = round((Common::otPayFormula($employee, $perHour, $regularOT, $mNormal, $otVars) ?? $perHour * $mNormal * $regularOT)
                 + (Common::otPayFormula($employee, $perHour, $fridayOT, $mFriday, $otVars) ?? $perHour * $mFriday * $fridayOT)
-                + (Common::otPayFormula($employee, $perHour, $holidayOT, $mHoliday, $otVars) ?? $perHour * $mHoliday * $holidayOT), 2);
+                + (Common::otPayFormula($employee, $perHour, $holidayOT, $mHoliday, $otVars) ?? $perHour * $mHoliday * $holidayOT)
+                + $perHour * (max(0, $mFriday - 1) * $fridayPremium + max(0, $mHoliday - 1) * $holidayPremium), 2);
 
             // Allowances prorated by elapsed payable days (Daily Allowance = Monthly / Total Days).
             $totalAllowance = 0.0;
@@ -488,6 +505,11 @@ class DashboardController extends Controller
             }
 
             $loanDue = (float) ($loanDueByEmp[$empId] ?? 0);
+
+            // Rule 4 (QA H10), as the run: loan first, then shop, are cut so net pay never goes below zero.
+            $room = max(0, $totalEarnings - $absentDeduction - $pension - $ewt);
+            $loanDue = min($loanDue, max(0, $room - $thirdParty));
+            $thirdParty = min($thirdParty, $room);
 
             $totalDeductions = round($absentDeduction + $thirdParty + $pension + $ewt + $loanDue, 2);
 
@@ -664,13 +686,16 @@ class DashboardController extends Controller
             }
 
             if (!empty($rec->OverTime) && !in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)
-                && strtolower(trim($rec->OTStatus ?? '')) === 'approved') {
+                && strtolower(trim($rec->OTStatus ?? '')) === 'approved'
+                && !in_array($rec->Status, Common::ATTENDANCE_NOT_WORKED, true)   // QA M5-C2
+                && ($entitlement = Common::payrollOtEntitlement($employee))['overtime']) {   // QA H1: grid / exempt ranks
                 $otParts = explode(':', $rec->OverTime);
                 $hours = (int) ($otParts[0] ?? 0) + ((int) ($otParts[1] ?? 0) / 60);
                 $perHour = $perDay / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
+                $premiumDay = $entitlement['premium_rates'] ? Common::payrollPremiumDay((int) $employee->resort_id, $rec->date) : null;
                 $multiplier = PolicyResolver::get(match (true) {
-                    Carbon::parse($rec->date)->isFriday() => 'payroll.ot_multiplier_friday',
-                    $rec->Status === 'DayOff' => 'payroll.ot_multiplier_holiday',
+                    $premiumDay === 'friday' => 'payroll.ot_multiplier_friday',
+                    $premiumDay === 'holiday' || $rec->Status === 'DayOff' => 'payroll.ot_multiplier_holiday',
                     default => 'payroll.ot_multiplier_normal',
                 }, $employee);
                 $rows->push($base + ['status' => 'OT', 'note' => round($hours, 2) . ' hrs approved overtime', 'amount' => round(Common::otPayFormula($employee, $perHour, $hours, $multiplier, ['basic' => $basicUSD, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)]) ?? $perHour * $multiplier * $hours, 2), 'type' => 'earn']);

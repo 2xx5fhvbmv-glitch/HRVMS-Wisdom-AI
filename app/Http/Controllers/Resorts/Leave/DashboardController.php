@@ -1204,38 +1204,19 @@ class DashboardController extends Controller
             ], 404);
         }
 
-        $resortId = $this->resort->resort_id;
-        $senderId = $this->resort->getEmployee->id;
-        $birthdayPersonName = $employee->resortAdmin->first_name." ".$employee->resortAdmin->last_name;
-        $birthdayPersonID = $employee->id;
-        
-        $notificationMessage = "🎉 Today is the birthday of: $birthdayPersonName! 🎂 Wish them a great day!";
-        $notificationTitle = "Birthday Notification";
-        
-        // Get all employee IDs except the birthday person
-        $receivers = Employee::where('resort_id', $resortId)
-            ->where('id', '!=', $employee->id)
-            ->pluck('id')
-            ->toArray();
-
-        // Send notifications
-        foreach ($receivers as $receiverId) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                    $resortId, 
-                    10, // Use config with fallback
-                    $notificationTitle, 
-                    $notificationMessage,
-                    $birthdayPersonID, // Assuming this is priority
-                    $receiverId,
-                    'Birthday', // More specific type
-                )
-            ));
-        }
+        // Module 15 M6 (rule 8): the same once-a-day send as the morning job (people:birthday-notices) — only on the
+        // real birthday, only to working colleagues, never twice a day. Was: any day, everyone, every press.
+        $result = \App\Console\Commands\BirthdayNotices::send($employee);
+        $messages = [
+            'sent'          => 'Birthday notifications sent to all employees!',
+            'not_birthday'  => 'Birthday notices can only be sent on the employee\'s birthday.',
+            'already_sent'  => 'The birthday notice for today has already been sent.',
+            'not_working'   => 'This employee is no longer with the organization.',
+        ];
 
         return response()->json([
-            'status' => 'success',
-            'message' => 'Birthday notifications sent to all employees!',
-            'receivers_count' => count($receivers)
-        ]);
+            'status' => $result === 'sent' ? 'success' : 'error',
+            'message' => $messages[$result],
+        ], $result === 'sent' ? 200 : 422);
     }
 }

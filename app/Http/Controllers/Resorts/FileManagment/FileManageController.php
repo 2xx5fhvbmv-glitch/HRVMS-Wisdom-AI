@@ -22,6 +22,7 @@ use App\Models\FileVersion;
 use App\Models\ResortDepartment;
 use App\Models\FileShare;
 use App\Services\Wisdom\PolicyLibrary;
+use App\Services\Files\FileAccess;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Log;
 use Aws\S3\Exception\S3Exception;
@@ -46,6 +47,13 @@ class FileManageController extends Controller
             $id          = isset($request->id) ?  base64_decode($request->id) : 0; 
             $resortId    = $this->resort->resort_id;
 
+            // FM M3 (rule 8): only the HR head (and master admin) creates or edits admin-area folders.
+            if (!Common::isFileManagementPrivileged()) {
+                return response()->json(['success' => false, 'message' => 'Only HR can create or change admin folders.'], 403);
+            }
+            // FM M7 (rule 11): a folder name is unique only within its own parent.
+            $parentForUnique = $request->flag == 'Main' ? 0 : (int) base64_decode((string) $request->flag);
+
             // $id is always assigned above (defaults to 0), so isset($id) was
             // always true and this branch — meant for a genuinely new folder,
             // where Folder_Name shouldn't ignore any existing row — never ran.
@@ -58,16 +66,17 @@ class FileManageController extends Controller
                                             'required',
                                             'string',
                                             'max:255',
-                                            Rule::unique('filemangement_systems')->where(function ($query) {
+                                            Rule::unique('filemangement_systems')->where(function ($query) use ($parentForUnique) {
                                                 return $query->where('resort_id', $this->resort->resort_id)
-                                                            ->where('Folder_Type', 'uncategorized');
+                                                            ->where('Folder_Type', 'uncategorized')
+                                                            ->where('UnderON', $parentForUnique);
                                             }),
                                         ],
                                     ], [
                                         'Folder_Name.required' => 'The folder name is required.',
                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
+                                        'Folder_Name.unique' => 'A folder with this name already exists here.',
                                    
                                     ]);
                                 }
@@ -78,16 +87,17 @@ class FileManageController extends Controller
                                                             'required',
                                                             'string',
                                                             'max:255',
-                                                            Rule::unique('filemangement_systems')->ignore($id)->where(function ($query) {
+                                                            Rule::unique('filemangement_systems')->ignore($id)->where(function ($query) use ($parentForUnique) {
                                                                 return $query->where('resort_id', $this->resort->resort_id)
-                                                                            ->where('Folder_Type', 'uncategorized');
+                                                                            ->where('Folder_Type', 'uncategorized')
+                                                                            ->where('UnderON', $parentForUnique);
                                                             }),
                                                         ],
                                                     ], [
                                                         'Folder_Name.required' => 'The folder name is required.',
                                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
+                                                        'Folder_Name.unique' => 'A folder with this name already exists here.',
                                                         'Folder_Type.in' => 'The folder type must be "uncategorized".',
                                                     ]);
                 
@@ -360,7 +370,12 @@ class FileManageController extends Controller
             ini_set('memory_limit', '-1');
         
                 $id = $request->id;
-                $FolderFiles = $request->FolderFiles;
+                $FolderFiles = $request->file('FolderFiles');
+                // FM L2: no file posted used to 500 on foreach(null).
+                if (empty($FolderFiles)) {
+                    return response()->json(['success' => false, 'message' => 'Please choose at least one file to upload.'], 422);
+                }
+                $FolderFiles = is_array($FolderFiles) ? $FolderFiles : [$FolderFiles];
                 $FolderName = base64_decode($request->FolderName);
                 $File_structure = FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $FolderName)->first();
                 if (!$File_structure) {
@@ -388,6 +403,9 @@ class FileManageController extends Controller
                     if (!$isOwner && !$isPrivileged) {
                         return response()->json(['success' => false, 'message' => 'You do not have permission to upload into this folder.'], 403);
                     }
+                } elseif (!Common::isFileManagementPrivileged()) {
+                    // FM M3 (rule 8): only the HR head (and master admin) uploads into the admin area.
+                    return response()->json(['success' => false, 'message' => 'Only HR can upload into admin folders.'], 403);
                 }
 
                 $main_folder = $this->resort->resort->resort_id;
@@ -398,6 +416,13 @@ class FileManageController extends Controller
                     }
                     if (preg_match('/[<>]/', $file->getClientOriginalName())) { // R11-M2
                         return response()->json(['success' => false, 'message' => 'File names may not contain < or >.'], 422);
+                    }
+                    // FM M6 (rule 9): same 20 MB limit as the mobile app, and no empty files.
+                    if (!$file->isValid() || $file->getSize() <= 0) {
+                        return response()->json(['success' => false, 'message' => 'This file is empty or did not upload: ' . e($file->getClientOriginalName())], 422);
+                    }
+                    if ($file->getSize() > Common::UPLOAD_MAX_KB * 1024) {
+                        return response()->json(['success' => false, 'message' => 'Files may be at most ' . (Common::UPLOAD_MAX_KB / 1024) . ' MB: ' . e($file->getClientOriginalName())], 422);
                     }
                 }
                 foreach ($FolderFiles as $file) 
@@ -454,7 +479,7 @@ class FileManageController extends Controller
                         // Upload to S3 with proper metadata
                         StorageHelper::disk()->put($path, $encrypted, [
                             'ContentType' => 'application/octet-stream',
-                            'ContentDisposition' => 'attachment; filename="' . $originalName . '"'
+                            'ContentDisposition' => 'attachment; filename="' . str_replace(['"', "\r", "\n", '\\'], '', $originalName) . '"' // FM L3
                         ]);
         
                         $existingFile = ChildFileManagement::where('resort_id', $this->resort->resort_id)
@@ -670,12 +695,14 @@ class FileManageController extends Controller
                                 ->where('Folder_Type',$flag)
                                 ->first();
 
-            if (!$File_structure) {
+            // FM C1: a folder the user may not see answers exactly like a missing one.
+            if (!$File_structure || !$this->canSeeFolder($File_structure)) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Folder not found or no longer accessible.',
                 ], 404);
             }
+            $hideSystem = $this->visibleFolderIdsForCurrentUser() !== null; // FM C1: system folders are the HR head's
 
             $parent_unique_id = $File_structure->Folder_unique_id;
             $mergedFiles = collect();
@@ -684,6 +711,7 @@ class FileManageController extends Controller
             $File_structure1 = FilemangementSystem::where('resort_id', $this->resort->resort_id)
                                 ->where('UnderON', $File_structure->id)
                                 ->where('Folder_Type',$flag)
+                                ->when($hideSystem, fn ($q) => $q->where('is_system_generated', false))
                                 ->withSum(['children as children_size_sum' => function ($q) {
                                     $q->where('resort_id', $this->resort->resort_id);
                                 }], 'File_Size')
@@ -715,14 +743,10 @@ class FileManageController extends Controller
                                 ]);
                             });
                                 
-                // Folder-level share short-circuit: when the user reached
-                // this folder via a share (folder id is in their allowed
-                // set), grant access to every file in the folder without
-                // running the per-file FilePermissions check — otherwise
-                // recipients see an empty "shared" folder.
-                $allowedFolderIds = $this->visibleFolderIdsForCurrentUser();
-                $folderGrantedByShare = is_array($allowedFolderIds)
-                    && in_array($File_structure->id, $allowedFolderIds, true);
+                // FM H3 (rule 3): a folder reached through the user's own tree or a share of ANY folder above it
+                // shows every file in it (canSeeFolder walked the chain); was only the exact shared folder id.
+                $folderGrantedByShare = $File_structure->Folder_Type === 'categorized'
+                    && $this->visibleFolderIdsForCurrentUser() !== null;
 
                 // FiL Structure FilePermissions
                 $ChildFiles = ChildFileManagement::where("Parent_File_ID"   , $File_structure->id)
@@ -777,10 +801,7 @@ class FileManageController extends Controller
                                 })
                                 ->each(function ($file) use ($mergedFiles,$parent_unique_id,$flag,$folderGrantedByShare )
                                 {
-                                        $resort =  $this->resort;
-                                        $filePermission = $folderGrantedByShare
-                                            ? ['type' => true, 'emp' => []]
-                                            : Common::FilePermissions($file->unique_id, $resort, $flag);
+                                        $filePermission = $this->fileListingPermission($file, $flag, $folderGrantedByShare);
                                         if(isset($filePermission['type']) && $filePermission['type'] == true)
                                         {
                                             $emp='<div class="user-ovImg user-ovImgTable">';
@@ -892,6 +913,7 @@ class FileManageController extends Controller
                     return $deny;
                 }
                 $File->File_Name = $renameFile;
+                $File->NewFileName = null; // FM M1: the listing shows NewFileName first, so a rename has to clear it
                 $File->save();
 
                 $id = AuditLogs::create([
@@ -993,6 +1015,10 @@ class FileManageController extends Controller
             if ($deny = $this->policyFolderGuard([$File->Parent_File_ID])) {
                 return $deny;
             }
+            // FM M10: the announcement link would vanish silently (ON DELETE CASCADE).
+            if (DB::table('announcement_attachments')->where('child_file_id', $File->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'This file is attached to an announcement. Remove it from the announcement first.'], 422);
+            }
             try {
                 $sharedWith = $this->sharedEmployeeIdsFor('file', $File->id);
                 $fileName = $File->File_Name;
@@ -1080,6 +1106,13 @@ class FileManageController extends Controller
                 $tempFilePath = 'temp/share_' . time() . '_' . $decryptedFileName;
                 StorageHelper::disk()->put($tempFilePath, $decryptedData);
                 $url = StorageHelper::temporaryUrl($tempFilePath, 30);
+                // FM H2 (rule 6): a download link handed out by the server is logged by the server.
+                AuditLogs::create([
+                    'resort_id'    => $this->resort->resort_id,
+                    'file_id'      => $File->id,
+                    'TypeofAction' => 'Share Link',
+                    'file_path'    => $File->File_Path,
+                ]);
                 return response()->json([
                     'success'    => true,
                     'url'        => $url,
@@ -1099,7 +1132,17 @@ class FileManageController extends Controller
          * only their own categorized folder (named after their Emp_id)
          * plus any folders explicitly shared with them.
          */
+        private $visibleFolderIdsCache = false;
+
         protected function visibleFolderIdsForCurrentUser(): ?array
+        {
+            if ($this->visibleFolderIdsCache !== false) {
+                return $this->visibleFolderIdsCache;
+            }
+            return $this->visibleFolderIdsCache = $this->computeVisibleFolderIds();
+        }
+
+        private function computeVisibleFolderIds(): ?array
         {
             $user = $this->resort;
             if (!$user) return [];
@@ -1159,7 +1202,63 @@ class FileManageController extends Controller
                 ->first(['Folder_Type']);
             $accessFlag = $parentFolder->Folder_Type ?? 'categorized';
             $accessCheck = Common::FilePermissions($file->unique_id, $this->resort, $accessFlag);
-            return is_array($accessCheck) && !empty($accessCheck['type']) && $accessCheck['type'] === true;
+            if (!is_array($accessCheck) || empty($accessCheck['type']) || $accessCheck['type'] !== true) {
+                return false;
+            }
+            if (FileAccess::isPrivileged($this->resort)) {
+                return true;
+            }
+            // FM C2 (rule 4) / M3 (rule 8): everyone else changes only files they uploaded themselves, in their own
+            // employee folder, outside system folders; admin-area files are HR's.
+            if ($accessFlag !== 'categorized' || (int) $file->File_Upload_By !== (int) $this->resort->id) {
+                return false;
+            }
+            foreach (FileAccess::folderChain((int) $file->resort_id, (int) $file->Parent_File_ID) as $folder) {
+                if ($folder->is_system_generated) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /**
+         * FM C1 (rules 1-3): may the current user see this folder and its sub-folder names? The HR head sees all;
+         * admin (uncategorized) folders follow the page tick (their files are gated one by one); anyone else only
+         * their own employee folder and folders shared with them, at any depth, never inside a system folder.
+         */
+        protected function canSeeFolder(FilemangementSystem $folder): bool
+        {
+            if ($folder->Folder_Type !== 'categorized') {
+                return true;
+            }
+            $allowed = $this->visibleFolderIdsForCurrentUser();
+            if ($allowed === null) {
+                return true;
+            }
+            $chainIds = [];
+            foreach (FileAccess::folderChain((int) $folder->resort_id, (int) $folder->id) as $f) {
+                if ($f->is_system_generated) {
+                    return false;
+                }
+                $chainIds[] = (int) $f->id;
+            }
+            return (bool) array_intersect($chainIds, array_map('intval', $allowed));
+        }
+
+        /**
+         * One file row in a folder listing: the FilePermissions grant (with its avatars), or — FM H3 — the file is
+         * readable because the folder itself was reached through the user's own tree or a share. Null = hide.
+         */
+        private function fileListingPermission(ChildFileManagement $file, $flag, bool $folderGranted): ?array
+        {
+            $perm = Common::FilePermissions($file->unique_id, $this->resort, $flag);
+            if (is_array($perm) && ($perm['type'] ?? null) === true) {
+                return $perm;
+            }
+            if ($folderGranted || FileAccess::sharedOrOwned($this->resort, $file)) {
+                return ['type' => true, 'emp' => []];
+            }
+            return null;
         }
 
         /**
@@ -1174,13 +1273,14 @@ class FileManageController extends Controller
          */
         protected function canManageFolder(FilemangementSystem $folder): bool
         {
-            if ($folder->Folder_Type !== 'categorized') {
+            if (FileAccess::isPrivileged($this->resort)) {
                 return true;
+            }
+            // FM M3 (rule 8): the admin (uncategorized) area is the HR head's.
+            if ($folder->Folder_Type !== 'categorized') {
+                return false;
             }
             $actor = $this->resort->GetEmployee;
-            if (Common::isFileManagementPrivileged($actor)) {
-                return true;
-            }
             if (!$actor) {
                 return false;
             }
@@ -1188,6 +1288,9 @@ class FileManageController extends Controller
             // (resort-scoped, bounded so a cycle in bad data cannot loop). Renaming the root itself is
             // refused separately (isEmployeeRootFolder).
             for ($depth = 0; $folder && $depth < 20; $depth++) {
+                if ($folder->is_system_generated) {
+                    return false; // FM C2 (rule 4): system folders are locked for the employee
+                }
                 if ((int) $folder->UnderON === 0) {
                     return $folder->Folder_Type === 'categorized' && $folder->Folder_Name === $actor->Emp_id;
                 }
@@ -1245,10 +1348,11 @@ class FileManageController extends Controller
                 || strcasecmp($name, Common::nextEmployeeId($resortId)) === 0;
         }
 
-        /** Categorized top-level folder = one employee's personal root (Folder_Name = Emp_id). */
+        /** Categorized top-level folder named after an employee code = that employee's personal root (FM M8: other top-level folders are ordinary folders). */
         private function isEmployeeRootFolder(FilemangementSystem $folder): bool
         {
-            return $folder->Folder_Type === 'categorized' && (int) $folder->UnderON === 0;
+            return $folder->Folder_Type === 'categorized' && (int) $folder->UnderON === 0
+                && Employee::withTrashed()->where('resort_id', $folder->resort_id)->where('Emp_id', $folder->Folder_Name)->exists();
         }
 
         /**
@@ -1287,10 +1391,17 @@ class FileManageController extends Controller
                 $File_structure = FilemangementSystem::where('resort_id', $this->resort->resort_id)
                                                         ->where('Folder_unique_id', $unique_id)
                                                         ->first();
+                // FM L1 (unknown id used to 500) + C1 (someone else's folder answers like a missing one).
+                if (!$File_structure || !$this->canSeeFolder($File_structure)) {
+                    return response()->json(['success' => false, 'message' => 'Folder not found or no longer accessible.'], 404);
+                }
+                $hideSystem = $this->visibleFolderIdsForCurrentUser() !== null;
+                $folderGranted = $File_structure->Folder_Type === 'categorized' && $hideSystem; // FM H3
                 $flag = $File_structure->Folder_Type;                          
                 $mergedFiles = collect();
                 $File_structure1 = FilemangementSystem::where('resort_id', $this->resort->resort_id)
                             ->where('UnderON', $File_structure->id)
+                            ->when($hideSystem, fn ($q) => $q->where('is_system_generated', false))
                             ->orderByDesc('Folder_Name')
                             ->get()
                             ->map(function($ak){
@@ -1373,10 +1484,9 @@ class FileManageController extends Controller
                             $i->File_img = $img;
                             return $i;    
                         })
-                        ->each(function ($file) use ($mergedFiles, $flag) {
+                        ->each(function ($file) use ($mergedFiles, $flag, $folderGranted) {
 
-                            $resort =  $this->resort;
-                            $filePermission = Common::FilePermissions($file->unique_id, $resort, $flag);              
+                            $filePermission = $this->fileListingPermission($file, $flag, $folderGranted);
                             if(isset($filePermission['type']) && $filePermission['type'] == true)
                             {
                                     $emp='<div class="user-ovImg user-ovImgTable">';
@@ -1439,7 +1549,8 @@ class FileManageController extends Controller
                         if ($File_structure) {
                             $current_folder = $File_structure;
                             
-                            while ($current_folder) 
+                            // FM C1: the trail stops at the top of what this user may see (no names above a shared folder).
+                            while ($current_folder && $this->canSeeFolder($current_folder))
                             {
                                 $breadcrumbs[] = "<li class='breadcrumb-item '><a class='OpenFileorFolder' data-url='FolderFile' data-unique_id='{$current_folder->Folder_unique_id}' href='javascript:void(0)'>{$current_folder->Folder_Name}</a></li>";
                                 $current_folder = FilemangementSystem::where('id', $current_folder->UnderON)
@@ -1490,21 +1601,13 @@ class FileManageController extends Controller
                 // Look up the parent folder to derive the folder type
                 // (categorized vs uncategorized) — FilePermissions branches
                 // on it.
-                $parentFolder = FilemangementSystem::where('id', $ChildFiles->Parent_File_ID)
-                    ->where('resort_id', $this->resort->resort_id)
-                    ->first(['Folder_Type']);
-                $accessFlag = $parentFolder->Folder_Type ?? 'categorized';
-                $accessCheck = Common::FilePermissions($ChildFiles->unique_id, $this->resort, $accessFlag);
-                if (!is_array($accessCheck) || empty($accessCheck['type']) || $accessCheck['type'] !== true) {
-                    // Also accept access if this file/folder has been
-                    // explicitly shared with the current user via the new
-                    // FileShare feature (phase 1). Otherwise hard-deny.
-                    if (!$this->userHasReceivedShareForFile($ChildFiles->id)) {
-                        return response()->json([
-                            'success' => false,
-                            'message' => 'You do not have permission to view this file.'
-                        ], 403);
-                    }
+                // FM H3/C1: the same rule as the download route — FilePermissions, a share of the file or of any
+                // folder above it, own tree; system folders for the HR head only.
+                if (!FileAccess::canAccessFile($this->resort, $ChildFiles)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'You do not have permission to view this file.'
+                    ], 403);
                 }
 
                 if (StorageHelper::disk()->exists($ChildFiles->File_Path)) {
@@ -1785,6 +1888,8 @@ class FileManageController extends Controller
             $Folder_Name = $request->Folder_Name;
             $id          = isset($request->id) ?  base64_decode($request->id) : 0; 
             $resortId = $this->resort->resort_id;
+            // FM M7 (rule 11): a folder name is unique only within its own parent.
+            $parentForUnique = $request->flag == 'Main' ? 0 : (int) base64_decode((string) $request->flag);
             // Same always-true isset($id) condition fixed in CreateFolder() above.
             if($id == 0)
             {
@@ -1793,16 +1898,17 @@ class FileManageController extends Controller
                                             'required',
                                             'string',
                                             'max:255',
-                                            Rule::unique('filemangement_systems')->where(function ($query) {
+                                            Rule::unique('filemangement_systems')->where(function ($query) use ($parentForUnique) {
                                                 return $query->where('resort_id', $this->resort->resort_id)
-                                                            ->where('Folder_Type', 'categorized');
+                                                            ->where('Folder_Type', 'categorized')
+                                                            ->where('UnderON', $parentForUnique);
                                             }),
                                         ],
                                     ], [
                                         'Folder_Name.required' => 'The folder name is required.',
                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
+                                        'Folder_Name.unique' => 'A folder with this name already exists here.',
                                    
                                     ]);
                                 }
@@ -1813,16 +1919,17 @@ class FileManageController extends Controller
                                                             'required',
                                                             'string',
                                                             'max:255',
-                                                            Rule::unique('filemangement_systems')->ignore($id)->where(function ($query) {
+                                                            Rule::unique('filemangement_systems')->ignore($id)->where(function ($query) use ($parentForUnique) {
                                                                 return $query->where('resort_id', $this->resort->resort_id)
-                                                                            ->where('Folder_Type', 'categorized');
+                                                                            ->where('Folder_Type', 'categorized')
+                                                                            ->where('UnderON', $parentForUnique);
                                                             }),
                                                         ],
                                                     ], [
                                                         'Folder_Name.required' => 'The folder name is required.',
                                                         'Folder_Name.string' => 'The folder name must be a valid string.',
                                                         'Folder_Name.max' => 'The folder name must not exceed 255 characters.',
-                                                        'Folder_Name.unique' => 'The folder name already exists for this organization and folder type.',
+                                                        'Folder_Name.unique' => 'A folder with this name already exists here.',
                                                         'Folder_Type.in' => 'The folder type must be "categorized".',
                                                     ]);
                 
@@ -2198,79 +2305,28 @@ class FileManageController extends Controller
                     : FilemangementSystem::where('resort_id', $this->resort->resort_id)->where('id', $cursor->UnderON)->first();
             }
 
-            $oldParentFolder = FilemangementSystem::where("resort_id", $this->resort->resort_id)
-                ->where('id', $folder->UnderON)
-                ->first();
-
-            if (!$oldParentFolder) {
-                return response()->json(['success' => false, 'message' => 'Folder has no valid parent, cannot move.'], 404);
+            // FM H4 (rule 11): moving a folder takes everything inside along. Only the folder's own parent changes —
+            // its sub-folders keep pointing at it (they used to be re-parented out of it) and every file keeps its
+            // stored File_Path (blobs are found by path, not by folder), so storage is not touched. A top-level
+            // folder may move too; an employee's own root folder never does.
+            if ($this->isEmployeeRootFolder($folder)) {
+                return response()->json(['success' => false, 'message' => "An employee's own folder cannot be moved."], 403);
             }
-
-            $oldFolderPath = "{$main_folder}/public/{$oldParentFolder->Folder_unique_id}/{$folder->Folder_unique_id}/";
-            $newFolderPath = "{$main_folder}/public/{$parent->Folder_unique_id}/{$folder->Folder_unique_id}/";
-
-            $moved = []; // storage moves actually performed, oldest first, for rollback
+            if ($folder->Folder_Type !== $parent->Folder_Type) {
+                return response()->json(['success' => false, 'message' => 'A folder cannot be moved between employee documents and admin documents.'], 422);
+            }
 
             DB::beginTransaction();
             try {
-                // Get all files inside the folder and move them
-                $files = StorageHelper::disk()->allFiles($oldFolderPath);
-                foreach ($files as $file) {
-                    $newFilePath = str_replace($oldFolderPath, $newFolderPath, $file);
-                    if (!StorageHelper::disk()->move($file, $newFilePath)) {
-                        throw new \RuntimeException("could not move '{$file}' in storage");
-                    }
-                    $moved[] = ['from' => $file, 'to' => $newFilePath];
-
-                    // Update file paths in database
-                    ChildFileManagement::where("resort_id", $this->resort->resort_id)
-                        ->where("File_Path", $file)
-                        ->update(["File_Path" => $newFilePath]);
-                }
-
-                // Move subfolders
-                $subfolders = StorageHelper::disk()->allDirectories($oldFolderPath);
-                foreach ($subfolders as $subfolder) {
-                    $newSubfolderPath = str_replace($oldFolderPath, $newFolderPath, $subfolder);
-                    if (!StorageHelper::disk()->move($subfolder, $newSubfolderPath)) {
-                        throw new \RuntimeException("could not move '{$subfolder}' in storage");
-                    }
-                    $moved[] = ['from' => $subfolder, 'to' => $newSubfolderPath];
-                }
-
-                // Update child folders' `UnderON`
-                FilemangementSystem::where("resort_id", $this->resort->resort_id)
-                    ->where("UnderON", $folder->id)
-                    ->update(["UnderON" => $parent->id]);
-
-                // Update moved folder reference
                 $folder->UnderON = $parent->id;
                 $folder->save();
-
+                // FM L7: like editing a folder's parent (W2-A), a share made in the old place does not follow it.
+                FileShare::where('resort_id', $this->resort->resort_id)->where('shareable_type', 'folder')->where('shareable_id', $folder->id)->delete();
                 DB::commit();
             } catch (\Exception $e) {
                 DB::rollBack();
-
-                // Compensate: move everything already moved on storage back, most recent first.
-                $unrolled = [];
-                foreach (array_reverse($moved) as $m) {
-                    try {
-                        if (!StorageHelper::disk()->move($m['to'], $m['from'])) {
-                            throw new \RuntimeException('move back returned false');
-                        }
-                        $unrolled[] = $m;
-                    } catch (\Exception $rollbackException) {
-                        Log::emergency("Folder move rollback failed for '{$folderUniqueId}': could not move '{$m['to']}' back to '{$m['from']}'. DB was rolled back but storage is now inconsistent. Error: " . $rollbackException->getMessage());
-                    }
-                }
-
-                if (count($unrolled) === count($moved)) {
-                    Log::error("Folder move for '{$folderUniqueId}' failed and was fully rolled back. Error: " . $e->getMessage());
-                    return response()->json(['success' => false, 'message' => 'Error moving folder, no changes were made: ' . $e->getMessage()], 500);
-                }
-
-                Log::emergency("Folder move for '{$folderUniqueId}' failed partway and rollback was INCOMPLETE, folder is split across old and new location. Error: " . $e->getMessage());
-                return response()->json(['success' => false, 'message' => 'Error moving folder, and automatic recovery was incomplete — contact support immediately: ' . $e->getMessage()], 500);
+                Log::error("Folder move for '{$folderUniqueId}' failed, nothing changed: " . $e->getMessage());
+                return response()->json(['success' => false, 'message' => 'Error moving folder, no changes were made.'], 500);
             }
 
             return null;
@@ -2290,9 +2346,11 @@ class FileManageController extends Controller
                             ->where("Folder_unique_id", $Folder_id)
                             ->first();
             
-                if (!$parent) {
+                if (!$parent || !$this->canSeeFolder($parent)) { // FM C1
                     return response()->json(['success' => false, 'message' => 'Folder not found.'], 404);
                 }
+                $hideSystem = $this->visibleFolderIdsForCurrentUser() !== null;
+                $folderGranted = $parent->Folder_Type === 'categorized' && $hideSystem; // FM H3
 
               $parent_unique_id = $parent->Folder_unique_id;
               $mergedFiles = collect();
@@ -2300,6 +2358,7 @@ class FileManageController extends Controller
                 $File_structure1 = FilemangementSystem::where('resort_id', $this->resort->resort_id)
                                 ->where('UnderON', $parent->id)
                                 ->where('Folder_Type',$flag)
+                                ->when($hideSystem, fn ($q) => $q->where('is_system_generated', false))
                                 ->orderByDesc('Folder_Name')
 
                                 ->get()
@@ -2353,8 +2412,8 @@ class FileManageController extends Controller
                     
                     if (!empty($date_modified)) 
                     {
-                        $previousDate = Carbon::now()->subDays($date_modified)->toDateString(); 
-                        $childQuery->whereDate("updated_at", "=", $previousDate);
+                        $previousDate = Carbon::now()->subDays((int) $date_modified)->toDateString();
+                        $childQuery->whereDate("updated_at", ">=", $previousDate); // FM L4: within the last N days
                     }
                     $childQuery = $childQuery->get()
                     ->map(function($i) {
@@ -2395,12 +2454,9 @@ class FileManageController extends Controller
                         $i->File_img = $img;
                         return $i;    
                     })
-                    ->each(function ($file) use ($mergedFiles,$parent_unique_id ,$flag)
+                    ->each(function ($file) use ($mergedFiles,$parent_unique_id ,$flag, $folderGranted)
                     {
-                
-                    
-                        $resort =  $this->resort;
-                        $filePermission = Common::FilePermissions($file->unique_id, $resort, $flag);
+                        $filePermission = $this->fileListingPermission($file, $flag, $folderGranted);
                         
                         if(isset($filePermission['type']) && $filePermission['type'] == true)
                         {
@@ -2462,22 +2518,6 @@ class FileManageController extends Controller
         }
 
 
-        public function  AuditlogStore(Request $request)
-        {
-
-            $unqiue_id =  $request->unqiue_id;
-            $child = ChildFileManagement::where("resort_id", $this->resort->resort_id)
-                                ->where('unique_id', $unqiue_id)
-                                ->first();
-             $id = AuditLogs::create([
-                'resort_id' => $this->resort->resort_id,
-                "file_id"   => $child->id,
-                "TypeofAction" => "Download",
-                "file_path" => $child->File_Path,
-                ]);
-        }
-
-
         public function AuditLogsList(Request $request)
         {
             abort_unless(Common::isFileManagementPrivileged(), 403); // R11-D3: HR (and master admin) only
@@ -2485,13 +2525,14 @@ class FileManageController extends Controller
             // resort_admins, so the column rendered just an avatar img and
             // the name never showed up. Join resort_admins to pull the name
             // and render avatar + name together.
-            $ChildFiles = AuditLogs::join('child_file_management as t1', 't1.id', '=', 'audit_logs.file_id')
+            // FM H1 (rule 5): left join + the name stored on the row, so a deleted file keeps its history.
+            $ChildFiles = AuditLogs::leftJoin('child_file_management as t1', 't1.id', '=', 'audit_logs.file_id')
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'audit_logs.created_by')
             ->where('audit_logs.resort_id', $this->resort->resort_id)
             ->orderByDesc('audit_logs.id')
             ->groupBy('audit_logs.id')
             ->get([
-                't1.File_Name as FileName',
+                DB::raw("COALESCE(t1.File_Name, audit_logs.file_name) as FileName"),
                 'ra.first_name as ModifierFirstName',
                 'ra.last_name  as ModifierLastName',
                 'audit_logs.*'
@@ -2546,8 +2587,8 @@ class FileManageController extends Controller
             $existingVersion = FileVersion::join('child_file_management as t1', 't1.id', '=', 'file_versions.file_id')
                                             ->join('resort_admins as t2', 't2.id', '=', 'file_versions.created_by')
                                             ->where('file_versions.resort_id', $this->resort->resort_id)
-                                            ->whereDate('file_versions.created_at', Carbon::today())
-                                            ->orderBy('file_versions.version_number', 'desc')
+                                            // FM M2: was today only; the DataTable pages the full history.
+                                            ->orderByDesc('file_versions.id')
                                             ->get(['t2.first_name','t2.last_name',
                                             't1.Parent_File_ID',
                                             't1.File_Name',

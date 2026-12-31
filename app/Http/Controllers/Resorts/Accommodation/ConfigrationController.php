@@ -391,10 +391,20 @@ class ConfigrationController extends Controller
     public function Accommodationdestory($id)
     {
         $id = base64_decode($id);
+        $resortId = $this->resort->resort_id;
+        // Rule 6: a type that rooms still use can't be deleted (the FK used to cascade through rooms, beds and people).
+        $rooms = AvailableAccommodationModel::where('available_accommodation_models.resort_id', $resortId)->where('Accommodation_type_id', $id)
+            ->leftJoin('building_models as b', 'b.id', '=', 'available_accommodation_models.BuildingName')
+            ->get(['b.BuildingName', 'available_accommodation_models.RoomNo']);
+        if ($rooms->isNotEmpty()) {
+            $list = $rooms->take(10)->map(fn ($r) => trim(($r->BuildingName ?? '') . ' room ' . $r->RoomNo))->implode(', ');
+            return response()->json(['success' => false, 'message' => "This type is used by {$rooms->count()} room(s) ({$list}). Change those rooms' type, or move their occupants and delete the rooms first."], 422);
+        }
         DB::beginTransaction();
         try
         {
-            AccommodationType::where("id",$id)->where('resort_id', $this->resort->resort_id)->delete();
+            $this->trash('accommodation_type', $id, ['accommodation_types' => DB::table('accommodation_types')->where('id', $id)->where('resort_id', $resortId)->get()]);
+            AccommodationType::where("id",$id)->where('resort_id', $resortId)->delete();
 
             DB::commit();
             return response()->json([
@@ -490,6 +500,9 @@ class ConfigrationController extends Controller
         $accommodation = AvailableAccommodationModel::where('id', $id)->where('resort_id', $resort_id)->first();
         if (!$accommodation) {
             return response()->json(['success' => false, 'message' => 'Not found'], 404);
+        }
+        if ($why = $this->inUseRefusal($resort_id, $accommodation->BuildingName, $accommodation->Floor, $accommodation->RoomNo)) {
+            return response()->json(['success' => false, 'message' => "Room {$accommodation->RoomNo} can't be deleted: {$why}"], 422);
         }
 
         DB::beginTransaction();
@@ -714,9 +727,8 @@ class ConfigrationController extends Controller
             }
         } else {
             $beds = AssingAccommodation::where('available_a_id', $room->id)->where('resort_id', $resortId)->orderBy('id')->get();
-            $occupied = $beds->filter(fn ($b) => !empty($b->emp_id))->count();
-            if ($fields['Capacity'] < $occupied) {
-                return "Room {$r['room']} has {$occupied} staff assigned, so it needs at least {$occupied} beds.";
+            if ($why = $this->occupiedRoomChangeRefusal($room, $fields['Capacity'], $fields['RoomType'], $fields['blockFor'])) {
+                return $why;
             }
             $room->update($fields);
             for ($b = $beds->count() + 1; $b <= $fields['Capacity']; $b++) {
@@ -735,6 +747,57 @@ class ConfigrationController extends Controller
     }
 
     /** Give a room's linked items back to stock and unlink them (room deleted or its items replaced). */
+    /**
+     * Rule 6: why a building / floor / room (or a room setup) can't be deleted or changed: people living there or an open
+     * maintenance / housekeeping request pointing at it. Null when it is free. The message names who to move first.
+     */
+    private function inUseRefusal($resortId, $buildingId, $floor = null, $roomNo = null): ?string
+    {
+        $occupants = DB::table('assing_accommodations as s')
+            ->join('available_accommodation_models as a', 'a.id', '=', 's.available_a_id')
+            ->leftJoin('employees as e', 'e.id', '=', 's.emp_id')
+            ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->where('s.resort_id', $resortId)->where('a.BuildingName', $buildingId)->where('s.emp_id', '!=', 0)->whereNotNull('s.emp_id')
+            ->when($floor !== null, fn ($q) => $q->where('a.Floor', $floor))
+            ->when($roomNo !== null, fn ($q) => $q->where('a.RoomNo', $roomNo))
+            ->get(['ra.first_name', 'ra.last_name', 'e.Emp_id', 'a.RoomNo']);
+        if ($occupants->isNotEmpty()) {
+            $names = $occupants->take(10)->map(fn ($o) => trim("{$o->first_name} {$o->last_name}") . " ({$o->Emp_id}, room {$o->RoomNo})")->implode(', ');
+            return "{$occupants->count()} staff still live here: {$names}. Move them first.";
+        }
+        $maint = DB::table('maintanace_requests')->where('resort_id', $resortId)->where('building_id', $buildingId)
+            ->whereNotIn('Status', ['Closed', 'Rejected'])
+            ->when($floor !== null, fn ($q) => $q->where('FloorNo', $floor))
+            ->when($roomNo !== null, fn ($q) => $q->where('RoomNo', $roomNo))
+            ->count();
+        $hk = DB::table('housekeeping_requests')->where('resort_id', $resortId)->where('BuildingName', $buildingId)
+            ->whereNotIn('status', ['Completed', 'Cancelled'])
+            ->when($floor !== null, fn ($q) => $q->where('FloorNo', $floor))
+            ->when($roomNo !== null, fn ($q) => $q->where('RoomNo', $roomNo))
+            ->count();
+        if ($maint || $hk) {
+            return "Open requests still point here ({$maint} maintenance, {$hk} housekeeping). Close them first.";
+        }
+        return null;
+    }
+
+    /** Rule 6 (M1): an occupied room keeps at least its occupants' beds, and its gender / rank only changes once it is empty. */
+    private function occupiedRoomChangeRefusal($room, int $capacity, $rankFor, $gender): ?string
+    {
+        $occupied = AssingAccommodation::where('available_a_id', $room->id)->where('resort_id', $room->resort_id)
+            ->whereNotNull('emp_id')->where('emp_id', '!=', 0)->count();
+        if (!$occupied) {
+            return null;
+        }
+        if ($capacity < $occupied) {
+            return "Room {$room->RoomNo} has {$occupied} staff assigned, so it needs at least {$occupied} beds.";
+        }
+        if ((string) $gender !== (string) $room->blockFor || (string) $rankFor !== (string) $room->RoomType) {
+            return "Room {$room->RoomNo} has {$occupied} staff living in it: move them out before changing its gender or rank.";
+        }
+        return null;
+    }
+
     /** Keep a deleted record's rows (by table) so it can be restored on the same ids. Returns the trash id. */
     private function trash(string $kind, $recordId, array $rowsByTable): int
     {
@@ -760,6 +823,11 @@ class ConfigrationController extends Controller
         }
         $rows = json_decode($trash->payload, true);
 
+        foreach ($rows['accommodation_types'] ?? [] as $t) {
+            if (AccommodationType::where('resort_id', $resort_id)->where('AccommodationName', $t['AccommodationName'])->exists()) {
+                return response()->json(['success' => false, 'message' => "An accommodation type called {$t['AccommodationName']} exists again, so this one can't come back."], 409);
+            }
+        }
         foreach ($rows['building_models'] ?? [] as $b) {
             if (BuildingModel::where('resort_id', $resort_id)->whereRaw('LOWER(TRIM(BuildingName)) = ?', [mb_strtolower(trim($b['BuildingName']))])->exists()) {
                 return response()->json(['success' => false, 'message' => "A building called {$b['BuildingName']} exists again, so this one can't come back."], 409);
@@ -777,10 +845,13 @@ class ConfigrationController extends Controller
             if (AvailableAccommodationModel::where('resort_id', $resort_id)->where('BuildingName', $r['BuildingName'])->where('Floor', $r['Floor'])->where('RoomNo', $r['RoomNo'])->exists()) {
                 return response()->json(['success' => false, 'message' => "Room {$r['RoomNo']} has been set up again, so this setup can't come back."], 409);
             }
+            if (empty($rows['building_models']) && !BuildingModel::where('id', $r['BuildingName'])->where('resort_id', $resort_id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Its building was deleted; restore the building first.'], 409);
+            }
         }
 
         return DB::transaction(function () use ($rows, $trash, $resort_id) {
-            foreach (['building_models', 'bulidng_and_floor_and_rooms', 'building_floors', 'available_accommodation_models'] as $table) {
+            foreach (['accommodation_types', 'building_models', 'bulidng_and_floor_and_rooms', 'building_floors', 'available_accommodation_models'] as $table) {
                 foreach ($rows[$table] ?? [] as $r) {
                     DB::table($table)->insert($r);   // same id
                 }
@@ -851,6 +922,20 @@ class ConfigrationController extends Controller
         $accommodation = AvailableAccommodationModel::where('id', $id)->where('resort_id', $resort_id)->first();
         if (!$accommodation) {
             return response()->json(['success' => false, 'message' => 'Not found'], 404);
+        }
+        // M1 / rule 6: validate every field; an occupied room can't shrink below its occupants or change gender / rank.
+        $v = Validator::make($request->all(), [
+            'Accommodation_type_id' => ['required', Rule::exists('accommodation_types', 'id')->where('resort_id', $resort_id)],
+            'Capacity' => ['required', 'integer', 'min:1', 'max:100'],
+            'RoomType' => ['nullable', 'integer'],
+            'blockFor' => ['nullable', 'in:Male,Female'],
+            'Occupancytheresold' => ['nullable', 'integer', 'min:0', 'max:100'],
+        ]);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'errors' => $v->errors()], 422);
+        }
+        if ($why = $this->occupiedRoomChangeRefusal($accommodation, (int) $request->Capacity, $request->RoomType, $request->blockFor)) {
+            return response()->json(['success' => false, 'message' => $why], 422);
         }
         // Optional items section, {item id: quantity}; when sent it replaces the room's items (absent = items untouched).
         if ($request->has('items')) {
@@ -1213,11 +1298,18 @@ class ConfigrationController extends Controller
     public function BuildingDestory($id)
     {
         $id = base64_decode($id);
+        $rid = $this->resort->resort_id;
+        if ($why = $this->inUseRefusal($rid, $id)) {
+            return response()->json(['success' => false, 'message' => "This building can't be deleted: {$why}"], 422);
+        }
+        // Its set-up rooms would stay behind invisible (audit H1): remove their setup first, like the floor screen asks.
+        if ($n = AvailableAccommodationModel::where('resort_id', $rid)->where('BuildingName', $id)->count()) {
+            return response()->json(['success' => false, 'message' => "This building has {$n} set-up room(s). Remove their setup from the Room setup list first."], 422);
+        }
 
         DB::beginTransaction();
         try
         {
-            $rid = $this->resort->resort_id;
             $trashId = $this->trash('building', $id, [
                 'building_models' => DB::table('building_models')->where('id', $id)->where('resort_id', $rid)->get(),
                 'bulidng_and_floor_and_rooms' => DB::table('bulidng_and_floor_and_rooms')->where('building_id', $id)->where('resort_id', $rid)->get(),
@@ -1380,6 +1472,17 @@ class ConfigrationController extends Controller
     public function FloorAndRoomDestroy($id)
     {
         $id = base64_decode($id);
+
+        $row = BulidngAndFloorAndRoom::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
+        if (!$row) {
+            return response()->json(['success' => false, 'message' => 'Not found'], 404);
+        }
+        if ($why = $this->inUseRefusal($this->resort->resort_id, $row->building_id, $row->Floor, $row->Room)) {
+            return response()->json(['success' => false, 'message' => "Room {$row->Room} can't be deleted: {$why}"], 422);
+        }
+        if (AvailableAccommodationModel::where('resort_id', $this->resort->resort_id)->where('BuildingName', $row->building_id)->where('Floor', $row->Floor)->where('RoomNo', $row->Room)->exists()) {
+            return response()->json(['success' => false, 'message' => "Room {$row->Room} is set up. Remove its setup from the Room setup list first."], 422);
+        }
 
         DB::beginTransaction();
         try {

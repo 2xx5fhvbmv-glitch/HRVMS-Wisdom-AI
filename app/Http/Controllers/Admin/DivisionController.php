@@ -196,6 +196,9 @@ class DivisionController extends Controller
     public function destroy($id)
     {
         try {
+            if ($blocked = self::inUse([$id])) {
+                return response()->json(['success' => false, 'msg' => $blocked]);
+            }
             $data = Division::where( 'id', $id )->first();
 
             $data->delete();
@@ -214,10 +217,20 @@ class DivisionController extends Controller
         }
     }
 
+    /** Same rule as departments (QA M3-M4): a division that still has departments cannot be deleted. */
+    private static function inUse(array $ids): ?string
+    {
+        $departments = \Illuminate\Support\Facades\DB::table('department')->whereIn('division_id', $ids)->count();
+        return $departments ? "This division still has {$departments} department(s). Move or delete them first." : null;
+    }
+
     public function massremove(Request $request)
     {
         try {
-            $ids = $request->input('id');
+            $ids = (array) $request->input('id');
+            if ($blocked = self::inUse($ids)) {
+                return response()->json(['success' => false, 'msg' => $blocked]);
+            }
             $data = Division::whereIn('id', $ids)->get();
 
             foreach ($data as $key => $value) {

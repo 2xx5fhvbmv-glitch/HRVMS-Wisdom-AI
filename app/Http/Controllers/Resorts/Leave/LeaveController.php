@@ -341,36 +341,18 @@ class LeaveController extends Controller
             return in_array((string) $emp_grade_for_eligibility, $allowed, true);
         })->values();
 
-        // Compute available_days (allocated - used + carry forward) so apply page allows using extended/carry forward leave
-        $leaveCatIds = $leave_categories->pluck('leave_cat_id')->unique()->filter()->values()->all();
-        $lcCarry = $leaveCatIds ? DB::table('leave_categories')->whereIn('id', $leaveCatIds)->get()->keyBy('id') : collect();
-        $lastYearStart = Carbon::now()->subYear()->startOfYear()->format('Y-m-d');
-        $lastYearEnd = Carbon::now()->subYear()->endOfYear()->format('Y-m-d');
-        $lastYearUsedByCat = DB::table('employees_leaves')
-            ->select('leave_category_id', DB::raw('SUM(total_days) as used_days'))
-            ->where('emp_id', $emp_id)
-            ->where('status', 'Approved')
-            ->where(function ($q) use ($lastYearStart, $lastYearEnd) {
-                $q->whereBetween('from_date', [$lastYearStart, $lastYearEnd])
-                    ->orWhereBetween('to_date', [$lastYearStart, $lastYearEnd]);
-            })
-            ->groupBy('leave_category_id')
-            ->get()
-            ->keyBy('leave_category_id');
-        $leave_categories = $leave_categories->map(function ($item) use ($lcCarry, $lastYearUsedByCat) {
-            $allocated = (int) ($item->allocated_days ?? 0);
-            $usedThisYear = (int) ($item->total_leave_days ?? 0);
-            $available = max(0, $allocated - $usedThisYear);
-            $lc = $lcCarry->get($item->leave_cat_id);
-            $carryForwardEnabled = $lc && !empty($lc->carry_forward) && $lc->carry_forward != '0';
-            if ($carryForwardEnabled) {
-                $lastYearUsed = (int) ($lastYearUsedByCat->get($item->leave_cat_id)->used_days ?? 0);
-                $unused = max($allocated - $lastYearUsed, 0);
-                $carryMax = isset($lc->carry_max) && $lc->carry_max !== null && $lc->carry_max !== '' ? (int) $lc->carry_max : null;
-                $carryForward = $carryMax !== null ? min($unused, $carryMax) : $unused;
-                $available += $carryForward;
+        // available_days from the shared balance engine (work-year buckets, last
+        // year's unused days, Pending requests counted) — the same figure store()
+        // checks, so the form never offers days the server then refuses.
+        $sharedBalances = $emp_id ? Common::getEmployeeLeaveBalance($emp_id, $resort_id, null, ['include_pending' => true]) : [];
+        $leave_categories = $leave_categories->map(function ($item) use ($sharedBalances) {
+            $bal = $sharedBalances[$item->leave_cat_id] ?? null;
+            if ($bal) {
+                $item->total_leave_days = $bal['used'];
+                $item->available_days = max(0, $bal['balance']);
+            } else {
+                $item->available_days = max(0, (int) ($item->allocated_days ?? 0) - (int) ($item->total_leave_days ?? 0));
             }
-            $item->available_days = max(0, $available);
             return $item;
         });
 
@@ -389,27 +371,9 @@ class LeaveController extends Controller
         // earlier version returned zero rows because of that, which is
         // why only Fridays were excluded). Pull every active row and
         // normalise in PHP using createFromFormat with explicit fallbacks.
-        $holidayDates = PublicHoliday::where('status', 'active')
-            ->pluck('holiday_date')
-            ->map(function ($d) {
-                $d = trim((string) $d);
-                if ($d === '') return null;
-                foreach (['d-m-Y', 'd/m/Y', 'Y-m-d', 'Y/m/d', 'd-m-y', 'd/m/y'] as $fmt) {
-                    try {
-                        $c = \Carbon\Carbon::createFromFormat($fmt, $d);
-                        if ($c) return $c->format('Y-m-d');
-                    } catch (\Exception $e) {
-                        // try next
-                    }
-                }
-                // Last resort — Carbon::parse for ISO-ish strings.
-                try { return \Carbon\Carbon::parse($d)->format('Y-m-d'); }
-                catch (\Exception $e) { return null; }
-            })
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
+        // Rule 6: the organization's own holiday list wins; the Super-admin list only
+        // fills a year it has none for — same list the server counts with.
+        $holidayDates = array_keys(Common::leaveHolidayDates($resort_id));
         // Paid/unpaid is a per-application override only for Casual/Intern
         // (the same leave category can be paid for one Casual/Intern and
         // unpaid for another) — Permanent always follows the leave
@@ -655,7 +619,7 @@ class LeaveController extends Controller
                     $leaveAllocation = $benefit_grid->allocated_days ?? 0;
                     // Prorate allocation based on joining date
                     $leaveAllocation = Common::prorateLeaveByJoiningDate($leaveAllocation, $leaveRequest->joining_date ?? null, $leaveRequest->leave_category_id);
-                    $leaveRequest->available_balance = $leaveAllocation - $leavesTaken;
+                    $leaveRequest->available_balance = Common::getEmployeeLeaveBalance($leaveRequest->emp_id, $resort_id, $leaveRequest->leave_category_id)[$leaveRequest->leave_category_id]['balance'] ?? ($leaveAllocation - $leavesTaken); // shared engine; old figure for types outside the grid
 
                     // Can approve: only when it is the current user's turn (W1 — same rule as handleLeaveAction)
                     $statusVal = $leaveRequest->status ?? $leaveRequest->leave_status ?? '';
@@ -901,7 +865,7 @@ class LeaveController extends Controller
                 $leaveAllocation = $benefit_grid->allocated_days ?? 0;
                 // Prorate allocation based on joining date
                 $leaveAllocation = Common::prorateLeaveByJoiningDate($leaveAllocation, $leaveRequest->joining_date ?? null, $leaveRequest->leave_category_id);
-                $leaveRequest->available_balance = $leaveAllocation - $leavesTaken;
+                $leaveRequest->available_balance = Common::getEmployeeLeaveBalance($leaveRequest->emp_id, $resort_id, $leaveRequest->leave_category_id)[$leaveRequest->leave_category_id]['balance'] ?? ($leaveAllocation - $leavesTaken); // shared engine; old figure for types outside the grid
 
                 return $leaveRequest;
             });
@@ -1199,7 +1163,15 @@ class LeaveController extends Controller
         $empJoiningDate = DB::table('employees')->where('id', $leaveDetail->emp_id)->value('joining_date');
 
         // Combine leave balances and usage (carry forward when leave is eligible and not used by employee)
-        $leaveBalances = $benefit_grids->map(function ($grid) use ($leaveUsage, $leaveDetail, $lastYearStart, $lastYearEnd, $empJoiningDate) {
+        // Shared balance engine (work-year buckets, last year's unused days) — same figure the apply check uses.
+        $sharedBalances = Common::getEmployeeLeaveBalance($leaveDetail->emp_id, $resort_id);
+        $leaveBalances = $benefit_grids->map(function ($grid) use ($sharedBalances, $leaveUsage, $leaveDetail, $lastYearStart, $lastYearEnd, $empJoiningDate) {
+            if ($shared = $sharedBalances[$grid->leave_category_id] ?? null) {
+                $grid->used_days = $shared['used'];
+                $grid->allocated_days = $shared['prorated'] + $shared['carry_forward'];
+                $grid->available_days = max(0, $shared['balance']);
+                return $grid;
+            }
             $usageRow = $leaveUsage->get($grid->leave_category_id);
             $usedDays = $usageRow ? (int) $usageRow->used_days : 0;
             $grid->used_days = $usedDays;
@@ -1692,7 +1664,7 @@ class LeaveController extends Controller
                 $requestedDayOffQty = (int) $request->day_off_quantity;
                 $primaryFromDate = \Carbon\Carbon::createFromFormat('d/m/Y', $request->from_date[0]);
                 $primaryToDate = \Carbon\Carbon::createFromFormat('d/m/Y', $request->to_date[0]);
-                $primaryWorkingDays = Common::calculateLeaveWorkingDays($primaryFromDate, $primaryToDate);
+                $primaryWorkingDays = Common::calculateLeaveWorkingDays($primaryFromDate, $primaryToDate, $resort_id);
                 $dayOffSplitQty = max(0, min($requestedDayOffQty, (int) $dayOffBalanceBefore, $primaryWorkingDays));
             }
 
@@ -1730,7 +1702,7 @@ class LeaveController extends Controller
                 // total_days and balance debit. Shared with the mobile API
                 // via Common::calculateLeaveWorkingDays() so both platforms
                 // always agree on a given date range.
-                $totalDays = Common::calculateLeaveWorkingDays($fromDate, $toDate);
+                $totalDays = Common::calculateLeaveWorkingDays($fromDate, $toDate, $resort_id);
                 // Day Off opt-in: the days charged to Day Off aren't charged
                 // to this category too — reduce what's persisted/checked
                 // against this category's own balance.
@@ -1757,28 +1729,6 @@ class LeaveController extends Controller
                     ]);
                 }
 
-                // Check if employee is already marked Present on any of the requested leave dates
-                $presentOnDates = ParentAttendace::where('Emp_id', $emp_id)
-                    ->where('resort_id', $resort_id)
-                    ->whereIn('Status', ['Present', 'On-Time', 'Late', 'HalfDay', 'ShortLeave'])
-                    ->whereDate('date', '>=', $fromDate->format('Y-m-d'))
-                    ->whereDate('date', '<=', $toDate->format('Y-m-d'))
-                    ->where(function ($q) {
-                        $q->whereNotNull('CheckingTime')
-                          ->where('CheckingTime', '!=', '')
-                          ->where('CheckingTime', '!=', '00:00:00');
-                    })
-                    ->pluck('date')
-                    ->map(fn($d) => Carbon::parse($d)->format('d/m/Y'))
-                    ->implode(', ');
-
-                if ($presentOnDates) {
-                    return response()->json([
-                        'status' => 'error',
-                        'message' => "Cannot apply leave. Employee is already marked present on: {$presentOnDates}",
-                    ]);
-                }
-
                 // Get the leave category details for the current category ID
                 $leaveCategory = DB::table('leave_categories')->where('id', $categoryId)->first();
                 if (!$leaveCategory) {
@@ -1786,48 +1736,6 @@ class LeaveController extends Controller
                         'status' => 'error',
                         'message' => "Leave category with ID $categoryId does not exist.",
                     ]);
-                }
-
-                // If category has a "number of times" limit, enforce it per period (frequency)
-                $numberOfTimesLimit = $leaveCategory->number_of_times ?? null;
-                if ($numberOfTimesLimit !== null && (int) $numberOfTimesLimit > 0) {
-                    $frequency = $leaveCategory->frequency ?? 'Yearly';
-                    $now = Carbon::now();
-                    switch ($frequency) {
-                        case 'Weekly':
-                            $periodStart = $now->copy()->startOfWeek()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfWeek()->format('Y-m-d');
-                            break;
-                        case 'Monthly':
-                            $periodStart = $now->copy()->startOfMonth()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfMonth()->format('Y-m-d');
-                            break;
-                        case 'Quarterly':
-                            $periodStart = $now->copy()->startOfQuarter()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfQuarter()->format('Y-m-d');
-                            break;
-                        default:
-                            $periodStart = $now->copy()->startOfYear()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfYear()->format('Y-m-d');
-                    }
-                    $applicationsInPeriod = DB::table('employees_leaves')
-                        ->where('emp_id', $emp_id)
-                        ->where('leave_category_id', $categoryId)
-                        ->whereIn('status', ['Pending', 'Approved'])
-                        ->where(function ($q) use ($periodStart, $periodEnd) {
-                            $q->whereBetween('from_date', [$periodStart, $periodEnd])
-                                ->orWhereBetween('to_date', [$periodStart, $periodEnd])
-                                ->orWhere(function ($q2) use ($periodStart, $periodEnd) {
-                                    $q2->where('from_date', '<=', $periodStart)->where('to_date', '>=', $periodEnd);
-                                });
-                        })
-                        ->count();
-                    if ($applicationsInPeriod >= (int) $numberOfTimesLimit) {
-                        return response()->json([
-                            'status' => 'error',
-                            'message' => "You have reached the maximum number of applications ({$numberOfTimesLimit}) for {$leaveCategory->leave_type} per {$frequency}. You cannot apply again in this period.",
-                        ], 422);
-                    }
                 }
 
                 // Get the employee grade and leave balances
@@ -1859,62 +1767,15 @@ class LeaveController extends Controller
                     ]);
                 }
 
-                $allocatedDays = $benefit_grid->allocated_days;
-
-                // Prorate allocation based on employee's joining date
-                $employeeRecord = DB::table('employees')->where('id', $emp_id)->first();
-                $joiningDate = $employeeRecord->joining_date ?? null;
-                $allocatedDays = Common::prorateLeaveByJoiningDate($allocatedDays, $joiningDate, $categoryId);
-
-                // Get the total used days for the current leave category within the current year
-                $currentYearStart = Carbon::now()->startOfYear()->format('Y-m-d');
-                $currentYearEnd = Carbon::now()->endOfYear()->format('Y-m-d');
-
-                $leaveUsage = DB::table('employees_leaves')
-                    ->select(DB::raw('SUM(total_days) as used_days'))
-                    ->where('emp_id', $emp_id)
-                    ->where('status', 'Approved')
-                    ->where('leave_category_id', $categoryId)
-                    ->where(function ($query) use ($currentYearStart, $currentYearEnd) {
-                        $query->whereBetween('from_date', [$currentYearStart, $currentYearEnd])
-                            ->orWhereBetween('to_date', [$currentYearStart, $currentYearEnd]);
-                    })
-                    ->groupBy('leave_category_id')
-                    ->first();
-
-                $usedDays = $leaveUsage->used_days ?? 0;
-                $availableDays = $allocatedDays - $usedDays;
-
-                // Add carry forward when leave is eligible and not used by employee (unused from last year)
-                $carryForwardEnabled = !empty($leaveCategory->carry_forward) && $leaveCategory->carry_forward != '0';
-                if ($carryForwardEnabled) {
-                    $lastYearStart = Carbon::now()->subYear()->startOfYear()->format('Y-m-d');
-                    $lastYearEnd = Carbon::now()->subYear()->endOfYear()->format('Y-m-d');
-                    $lastYearUsed = DB::table('employees_leaves')
-                        ->select(DB::raw('SUM(total_days) as used_days'))
-                        ->where('emp_id', $emp_id)
-                        ->where('leave_category_id', $categoryId)
-                        ->where('status', 'Approved')
-                        ->where(function ($query) use ($lastYearStart, $lastYearEnd) {
-                            $query->whereBetween('from_date', [$lastYearStart, $lastYearEnd])
-                                ->orWhereBetween('to_date', [$lastYearStart, $lastYearEnd]);
-                        })
-                        ->value('used_days') ?? 0;
-                    $unused = max($allocatedDays - $lastYearUsed, 0);
-                    $carryMax = isset($leaveCategory->carry_max) && $leaveCategory->carry_max !== null && $leaveCategory->carry_max !== '' ? (int) $leaveCategory->carry_max : null;
-                    $carryForward = $carryMax !== null ? min($unused, $carryMax) : $unused;
-                    $availableDays += $carryForward;
-                }
-
-                // Check if the requested leave exceeds the available days for the category
-                if ($totalDays > $availableDays) {
+                // Annual Leave 6-month rule, "number of times" limit, days already
+                // marked present and the balance (work-year buckets, Pending
+                // counted) — one shared check with the phone (Common::leaveApplyError).
+                if ($applyError = Common::leaveApplyError($applicantEmployeeRecord, $resort_id, $leaveCategory, $fromDate, $toDate, $totalDays)) {
                     return response()->json([
                         'status' => 'error',
-                        'message' => "You cannot apply for more days than your remaining balance in the {$leaveCategory->leave_type} category! Available: $availableDays days.",
-                    ]);
+                        'message' => $applyError,
+                    ], 422);
                 }
-
-                
 
                 $leave = EmployeeLeave::create([
                     'resort_id' => $resort_id,
@@ -2047,7 +1908,7 @@ class LeaveController extends Controller
                         ->where('Dept_id', $applicantEmployee->Dept_id)
                         ->where('id', '!=', $emp_id)
                         ->whereIn('rank', ['5', '4'])
-                        ->orderByRaw("FIELD(rank, '5', '4')")
+                        ->orderByRaw("FIELD(`rank`, '5', '4')")
                         ->first();
                     if ($deptSupervisorOrManager) {
                         $directReportingManager = $deptSupervisorOrManager;
@@ -2057,34 +1918,20 @@ class LeaveController extends Controller
                 $approvalFlow = collect(); // Store the approval flow dynamically
 
 
-                $findSickLeaveCategory                  =   LeaveCategory::where('leave_type', 'LIKE', '%Sick%')
-                                                                ->where('resort_id',$resort_id)
-                                                                ->first();
-
-                // If the resort has no Sick leave category, this whole block
-                // is irrelevant — leaveCount stays 0 so the > 15 guard below
-                // never trips. Previously this threw "Attempt to read property
-                // 'id' on null" and broke every leave submission.
-                $leaveCount = $findSickLeaveCategory
-                    ? EmployeeLeave::where('emp_id', $emp_id)
-                        ->where('leave_category_id', $findSickLeaveCategory->id)
-                        ->where('total_days', '1')
-                        ->whereYear('from_date', Carbon::now()->year)
-                        ->count()
-                    : 0;
-
-                // Get the clinic staff if the leave type is sick
+                // Sick leave (rules 7-8): a certificate is needed from the 3rd day of a
+                // spell or once the 15 certificate-free days are used — same shared
+                // rule as the phone. With a clinic the clinic step issues it; without
+                // one the employee must attach it.
                 $getClinicStaff                         =   Common::findClinicStaff($resort_id);
-
-                if (stripos($leaveDetails->leave_type, 'sick') !== false && $totalDays > 2) {
+                if (Common::sickLeaveNeedsCertificate($applicantEmployeeRecord, $resort_id, $leaveDetails, $fromDate, $toDate, $totalDays, $leave->id)) {
                     if ($getClinicStaff) {
-                        $approvalFlow->push($getClinicStaff); // Clinic staff approves
-                    }
-                }
-
-                if($leaveCount > 15) {
-                    if ($getClinicStaff) {
-                        $approvalFlow->push($getClinicStaff); // Clinic staff approves
+                        $approvalFlow->push($getClinicStaff); // Clinic staff step
+                    } elseif (!$filePath) {
+                        DB::rollBack();
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => 'A medical certificate is needed for this sick leave (3 days in a row, or more than 15 days without one this year). Please attach it.',
+                        ], 422);
                     }
                 }
 
@@ -2681,7 +2528,15 @@ class LeaveController extends Controller
         // Get employee joining date for proration
         $pdfEmpJoiningDate = $employee->joining_date ?? null;
 
-        $leaveBalances = $benefit_grids->map(function ($grid) use ($usedPerCategory, $empIdInt, $lastYearStartPdf, $lastYearEndPdf, $pdfEmpJoiningDate) {
+        // Shared balance engine (work-year buckets, last year's unused days) — same figure the apply check uses.
+        $sharedBalances = Common::getEmployeeLeaveBalance($empIdInt, $resort_id);
+        $leaveBalances = $benefit_grids->map(function ($grid) use ($sharedBalances, $usedPerCategory, $empIdInt, $lastYearStartPdf, $lastYearEndPdf, $pdfEmpJoiningDate) {
+            if ($shared = $sharedBalances[$grid->leave_category_id] ?? null) {
+                $grid->used_days = $shared['used'];
+                $grid->allocated_days = $shared['prorated'] + $shared['carry_forward'];
+                $grid->available_days = max(0, $shared['balance']);
+                return $grid;
+            }
             $usedDays = (int) ($usedPerCategory->get($grid->leave_category_id) ?? 0);
             $grid->used_days = $usedDays;
             // Prorate allocation based on joining date
@@ -2919,6 +2774,17 @@ class LeaveController extends Controller
 
         $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : ($isClinicOverride ? ' (Acted by HR: clinic staff unavailable)' : '');
 
+        $usesSteps = ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave');
+
+        // H5: the balance is re-checked when this approval would finish the leave.
+        if ($action === 'Approved') {
+            $finalizes = (!$usesSteps && in_array((int) $currentStep->approver_rank, [3, 8], true))
+                || !EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->where('id', '!=', $currentStep->id)->exists();
+            if ($finalizes && ($balanceError = Common::leaveFinalBalanceError($leave))) {
+                return response()->json(['status' => 'error', 'message' => $balanceError], 200);
+            }
+        }
+
         // Update approval chain records — only the current step's row
         EmployeeLeaveStatus::where('id', $currentStep->id)
             ->update([
@@ -2926,8 +2792,6 @@ class LeaveController extends Controller
                 'comments'   => ($comments ?? '') . $delegateComment,
                 'approved_at'=> now(),
             ]);
-
-        $usesSteps = ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave');
 
         if ($action == 'Approved') {
             $pendingCount = EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->count();

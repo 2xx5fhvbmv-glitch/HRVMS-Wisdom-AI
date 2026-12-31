@@ -15,4 +15,19 @@ class QuotaSlotRenewal extends Model
     {
         return $this->belongsTo(Employee::class, 'employee_id');
     }
+
+    /**
+     * Visa audit H6: the one split of a yearly slot deposit into $months
+     * instalments, used by the renewal and by the Xpat Sync. Whole-MVR months,
+     * the last month takes the remainder, so the months add up to the deposit
+     * (e.g. 2000 / 12 -> 11 x 166 + 174). Caller refuses a deposit <= 0.
+     */
+    public static function splitDeposit(float $deposit, int $months = 12): array
+    {
+        $months = max(1, $months);
+        $base   = floor($deposit / $months);
+        $split  = array_fill(0, $months, (float) $base);
+        $split[$months - 1] = round($deposit - $base * ($months - 1), 2);
+        return $split;
+    }
 }

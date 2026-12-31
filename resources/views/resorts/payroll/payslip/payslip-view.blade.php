@@ -80,16 +80,18 @@
             <h3>Earnings</h3>
             <table>
                 <thead>
-                    <tr><th>Description</th><th>USD</th></tr>
+                    <tr><th>Description</th><th>{{ $currencyCode ?? 'USD' }}</th></tr>
                 </thead>
                 <tbody>
                     <tr><td>Earned Salary</td><td>{{ number_format($earnedSalary, 2) }}</td></tr>
 
                     @foreach($review->allowances ?? [] as $allowance)
                         @php
-                            $amount = $allowance->amount;
-                            if ($allowance->amount_unit == "MVR") {
-                                $amount = Common::RateConversion("MVRtoDoller", $amount, $payroll->resort_id);
+                            // Stored in the run's currency (amount_unit); convert only if it differs from it.
+                            $amount = (float) $allowance->amount;
+                            $cur = $currencyCode ?? 'USD';
+                            if ($allowance->amount_unit && $allowance->amount_unit !== $cur) {
+                                $amount = $cur === 'MVR' ? $amount * ($usdToMvr ?? 15.42) : $amount / ($usdToMvr ?? 15.42);
                             }
                         @endphp
                         <tr><td>{{ $allowance->allowance_type }}</td><td>{{ number_format($amount, 2) }}</td></tr>
@@ -112,7 +114,7 @@
             <h3>Deductions</h3>
             <table>
                 <thead>
-                    <tr><th>Description</th><th>USD</th></tr>
+                    <tr><th>Description</th><th>{{ $currencyCode ?? 'USD' }}</th></tr>
                 </thead>
                 <tbody>
                     <tr><td>Monthly Tax Deduction</td><td>{{ number_format($deductions->ewt, 2) }}</td></tr>
@@ -120,7 +122,7 @@
                     <tr><td>MRPS Employee Mandatory Contribution</td><td>{{ number_format($deductions->pension, 2) }}</td></tr>
                     <tr><td>Attendance Deduction</td><td>{{ number_format($deductions->attendance_deduction, 2) }}</td></tr>
                     <tr><td>City Ledger</td><td>{{ number_format($deductions->city_ledger, 2) }}</td></tr>
-                    <tr><td>Advance Loan / Salary Repayment</td><td>{{ number_format($deductions->city_ledger, 2) }}</td></tr>
+                    <tr><td>Advance Loan / Salary Repayment</td><td>{{ number_format($deductions->advance_loan, 2) }}</td></tr>
                     <tr><td>Other</td><td>{{ number_format($deductions->other, 2) }}</td></tr>
                 </tbody>
                 <tfoot>

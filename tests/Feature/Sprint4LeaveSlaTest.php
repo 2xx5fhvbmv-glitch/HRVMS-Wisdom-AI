@@ -50,6 +50,7 @@ class Sprint4LeaveSlaTest extends TestCase
         $this->worker = Employee::where('resort_id', $this->resortId)->where('Dept_id', $this->manager->Dept_id)->where('rank', 6)
             ->where('status', 'Active')->orderBy('id')->firstOrFail();
         $this->worker->reporting_to = $this->manager->id;
+        $this->worker->joining_date = now()->subYears(2)->subMonths(8)->toDateString();   // 8 months earned, no anniversary before the leave
         $this->worker->saveQuietly();
 
         $hrDepts = Common::hrDepartmentIds($this->resortId);

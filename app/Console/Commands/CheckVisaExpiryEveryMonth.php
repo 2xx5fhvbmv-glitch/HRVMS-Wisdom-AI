@@ -46,15 +46,17 @@ class CheckVisaExpiryEveryMonth extends Command
                $filterStart = Carbon::now()->startOfMonth();
                $filterEnd = Carbon::now()->endOfMonth();
                $overworkedEmployeesVisa = [];
-               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->where('residency_type', 'expat')->get()
+               // M4: only permanent-type expats who have not left (rules 7, 9); a leaver's open
+               // breach is closed by resolveMissing below. Null-safe, so one employee with no
+               // department / position / login no longer stops the run for everyone.
+               $Employee = Employee::with(['resortAdmin','position', 'department','VisaRenewal.VisaChild','WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild','WorkPermit','EmployeeInsurance.InsuranceChild','QuotaSlotRenewal'])->visaCovered()->get()
                ->map(function ($employee) use (&$overworkedEmployeesVisa) 
                {
 
-                    $employee->Emp_name        = $employee->resortAdmin->first_name . ' ' . $employee->resortAdmin->last_name;
+                    $employee->Emp_name        = trim(optional($employee->resortAdmin)->first_name . ' ' . optional($employee->resortAdmin)->last_name) ?: ('Employee #' . $employee->id);
                     $employee->Emp_id          = $employee->Emp_id;
-                    $employee->Department_name = $employee->department->name;
-                    $employee->Position_name   = $employee->position->position_title;
-                    $employee->ProfilePic      = Common::getResortUserPicture($employee->resortAdmin->id);
+                    $employee->Department_name = optional($employee->department)->name;
+                    $employee->Position_name   = optional($employee->position)->position_title;
 
                     $newVisaMArray = [];
                     $ExpiryDocument = [];
@@ -65,7 +67,7 @@ class CheckVisaExpiryEveryMonth extends Command
                          $employee->VisaExpiryExpiryAmt = $visa->Amt;
                          $newVisaMArray[] = [
                               'type' => 'Visa',
-                              'ExpiryDate' => $this->getFormattedExpiryStatus($visa->end_date),
+                              'ExpiryDate' => $this->expiredOn($visa->end_date),
                               'amount' => $visa->Amt
                          ];
                     }
@@ -82,7 +84,7 @@ class CheckVisaExpiryEveryMonth extends Command
                          $employee->Premium = $insurance->Premium;
                          $newVisaMArray[] = [
                               'type' => 'Medical International Insurance',
-                              'ExpiryDate' => $this->getFormattedExpiryStatus($insurance->insurance_end_date),
+                              'ExpiryDate' => $this->expiredOn($insurance->insurance_end_date),
                               'amount' => $insurance->Premium
                          ];
                     }
@@ -93,7 +95,7 @@ class CheckVisaExpiryEveryMonth extends Command
                     {
                          $employee->WorkPermitExpiryDate = $this->getFormattedExpiryStatus($currentWP->Due_Date);
                          $employee->WorkPermitAmt = number_format($currentWP->Amt, 2);
-                         $newVisaMArray[] = [ 'type' => 'Work Permit','ExpiryDate' => $this->getFormattedExpiryStatus($currentWP->Due_Date),'amount' => number_format($currentWP->Amt, 2)];
+                         $newVisaMArray[] = [ 'type' => 'Work Permit','ExpiryDate' => $this->expiredOn($currentWP->Due_Date),'amount' => number_format($currentWP->Amt, 2)];
                     }
                     // Medical Test
                     $med = $employee->WorkPermitMedicalRenewal;
@@ -103,7 +105,7 @@ class CheckVisaExpiryEveryMonth extends Command
                          $employee->WorkPermitMedicalPermitAmt = number_format($med->Amt, 2);
                          $newVisaMArray[] =  [
                                                   'type' => 'Work Permit Medical Test Fee',
-                                                  'ExpiryDate' => $this->getFormattedExpiryStatus($med->end_date),
+                                                  'ExpiryDate' => $this->expiredOn($med->end_date),
                                                   'amount' => number_format($med->Amt,2)
                                              ];
                     }
@@ -115,7 +117,7 @@ class CheckVisaExpiryEveryMonth extends Command
                               $employee->QuotaSlotAmtForThisMonthAmt = $currentQuota->Amt;
                               $newVisaMArray[] = [
                                    'type' => 'Quota Slot',
-                                   'ExpiryDate' => $this->getFormattedExpiryStatus($currentQuota->Due_Date),
+                                   'ExpiryDate' => $this->expiredOn($currentQuota->Due_Date),
                                    'amount' => number_format($currentQuota->Amt, 2)
                               ];
                          }
@@ -142,6 +144,13 @@ class CheckVisaExpiryEveryMonth extends Command
                 $stillBreached = array_map(fn ($r) => $r['resort_id'] . '|' . $r['employee_id'], $overworkedEmployeesVisa);
                 $resolved = Compliance::resolveMissing('Expired Visa Documents', $stillBreached);
                 $this->info("{$resolved} visa breach(es) resolved");
+                // Rule 8: one open breach per employee, kept up to date with the documents still expired.
+                foreach ($overworkedEmployeesVisa as $r) {
+                    Compliance::where('resort_id', $r['resort_id'])->where('employee_id', $r['employee_id'])
+                        ->where('compliance_breached_name', 'Expired Visa Documents')->where('Dismissal_status', 'Pending')
+                        ->where('description', '!=', $r['description'])
+                        ->update(['description' => $r['description']]);
+                }
                 $overworkedEmployeesVisa = array_values(array_filter($overworkedEmployeesVisa, fn ($r) => !Compliance::where('resort_id', $r['resort_id'])
                     ->where('employee_id', $r['employee_id'])->where('compliance_breached_name', 'Expired Visa Documents')
                     ->where(fn ($q) => $q->where('Dismissal_status', 'Pending')
@@ -157,6 +166,12 @@ class CheckVisaExpiryEveryMonth extends Command
                     $this->info('No Visa Expiry Compliance Created');
                 }
           // VisaEnd
+    }
+
+    /** Stable text for a breach description (no day count, so it doesn't change every day). */
+    private function expiredOn($date): string
+    {
+        return 'expired ' . Carbon::parse($date)->format('d M Y');
     }
 
     public function isExpired($date)

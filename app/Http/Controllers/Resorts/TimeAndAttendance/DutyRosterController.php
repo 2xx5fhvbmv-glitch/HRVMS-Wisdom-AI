@@ -192,7 +192,7 @@ class DutyRosterController extends Controller
             "FullDayLeave"=>0,
 
         ];
-        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->get(['id','ShiftName','TotalHours','StartTime','EndTime']);
+        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->whereNull('retired_at')->get(['id','ShiftName','TotalHours','StartTime','EndTime']);
 
         // Get public holidays (including Fridays) - use month range to include all Fridays in the month
         $publicHolidays = $this->getPublicHolidays($resort_id, $startOfMonth->format('Y-m-d'), $endOfMonth->format('Y-m-d'));
@@ -376,6 +376,9 @@ class DutyRosterController extends Controller
                 'required',
                 Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id),
             ],
+            // QA M5-L3: same check UpdateDutyRosterGeofence makes — only this organization's zones.
+            'geofence_zone_ids' => 'nullable|array',
+            'geofence_zone_ids.*' => ['integer', Rule::exists('resort_geofences', 'id')->where('resort_id', $this->resort->resort_id)],
         ]);
 
         if ($validator->fails()) {
@@ -401,7 +404,7 @@ class DutyRosterController extends Controller
 
         DB::beginTransaction();
         try {
-            $shitTime = ShiftSettings::where('id', $Shift)->where('resort_id', $resort_id)->first();
+            $shitTime = ShiftSettings::where('id', $Shift)->where('resort_id', $resort_id)->whereNull('retired_at')->first(); // QA M5-H7: no new days on a retired shift
 
             if(!$shitTime) {
                 return response()->json([
@@ -527,35 +530,38 @@ class DutyRosterController extends Controller
                 }
             }
 
-            // Filter out employees who already have a shift during the specified date range
-            $employeesToProcess = [];
-            $skippedEmployees = [];
-
-            foreach ($Employees as $empId) {
-                $conflictingDates = DutyRoster::where('Emp_id', $empId)
-                    ->where('ShiftDate', $hiddenInput)
-                    ->exists();
-
-                if ($conflictingDates) {
-                    $employee = Employee::join('resort_admins as t1', 't1.id', '=', 'employees.Admin_Parent_id')
-                        ->where('employees.id', $empId)
-                        ->first(['t1.first_name', 't1.last_name']);
-                    $empName = $employee ? trim(($employee->first_name ?? '') . ' ' . ($employee->last_name ?? '')) : 'Employee';
-                    $skippedEmployees[] = $empName ?: 'Employee';
-                } else {
-                    $employeesToProcess[] = $empId;
+            // QA M5-H9 (rule 10): an overlapping roster is refused, naming the clashing days. The old test matched
+            // only an identical range string, so a shifted week saved twice and the overlap had two entries a day.
+            $newDates = [];
+            if ($DefaultShiftTime == "All") {
+                if (!$startingDate || !$endingDate) {
+                    DB::rollBack();
+                    return response()->json(['status' => 'error', 'message' => 'Choose the roster dates.'], 422);
                 }
+                for ($d = Carbon::instance($startingDate)->startOfDay(); $d->lte(Carbon::instance($endingDate)); $d->addDay()) {
+                    $newDates[] = $d->format('Y-m-d');
+                }
+            } else {
+                $newDates[] = date('Y-m-d', strtotime($MakeShift));
             }
-
-            // If all employees have conflicts, return an error
-            if (empty($employeesToProcess)) {
+            $clashes = DutyRosterEntry::join('employees as e', 'e.id', '=', 'duty_roster_entries.Emp_id')
+                ->join('resort_admins as t1', 't1.id', '=', 'e.Admin_Parent_id')
+                ->where('duty_roster_entries.resort_id', $resort_id)
+                ->whereIn('duty_roster_entries.Emp_id', $Employees)
+                ->whereIn(DB::raw('DATE(duty_roster_entries.date)'), $newDates)
+                ->orderBy('duty_roster_entries.date')
+                ->get(['duty_roster_entries.date', 't1.first_name', 't1.last_name'])
+                ->groupBy(fn ($r) => trim($r->first_name . ' ' . $r->last_name) ?: 'Employee');
+            if ($clashes->isNotEmpty()) {
                 DB::rollBack();
-                $employeeNames = implode(', ', $skippedEmployees);
+                $list = $clashes->map(fn ($rows, $name) => $name . ': ' . $rows->map(fn ($r) => Carbon::parse($r->date)->format('d M Y'))->unique()->implode(', '))->implode('; ');
                 return response()->json([
                     'status' => 'error',
-                    'message' => "All selected employees ({$employeeNames}) already have a shift during the specified date range.",
+                    'message' => 'These days are already on a roster: ' . $list . '. Edit the existing roster instead.',
                 ], 422);
             }
+            $employeesToProcess = $Employees;
+            $skippedEmployees = [];
 
             // Create duty roster only for employees without conflicts
             foreach ($employeesToProcess as $Employee) {
@@ -813,12 +819,21 @@ class DutyRosterController extends Controller
         if ($targetEmpIdForGate && !Common::canManageAttendanceFor($targetEmpIdForGate, $callerEmployee)) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to roster this employee.'], 403);
         }
+        // QA M5-M8 / L3: the posted shift and (for a new cell) roster must be this organization's, and the roster this employee's.
+        if (!ShiftSettings::where('id', $Shift)->where('resort_id', $this->resort->resort_id)
+                ->where(fn ($q) => $q->whereNull('retired_at')->orWhere('id', $ownedEntry->Shift_id ?? 0))->exists()) {
+            return response()->json(['success' => false, 'message' => 'Shift not found.'], 422);
+        }
+        if (empty($Attd_id) && !DutyRoster::where('id', $request->roster_id)->where('resort_id', $this->resort->resort_id)
+                ->where('Emp_id', $request->emp_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Duty roster not found for this employee.'], 422);
+        }
 
         try{
 
             $shift_Date = Carbon::createFromFormat('d/m/Y', $shiftdate)->startOfDay();
-            // The overtime part below rewrites that day's employee_overtimes rows (mass delete, no model guard).
-            if ($Overtime && ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $shift_Date))) {
+            // QA M5-H8 (rule 5): no roster edit for a day whose payroll cycle is closed (not only overtime edits).
+            if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $shift_Date)) {
                 return response()->json(['success' => false, 'message' => $lockReason], 422);
             }
                 DB::beginTransaction();
@@ -889,16 +904,18 @@ class DutyRosterController extends Controller
                             $overtimeHours = (int)$overtimeParts[0];
                             $overtimeMinutes = (int)$overtimeParts[1];
 
-                            // Delete all existing overtime entries for this date and employee to ensure consistency
+                            // Replace the day's planned overtime. QA M5-C2: entries a punch created (parent_attendance_id set)
+                            // are worked time with their own decision and what payroll pays — never wiped by a roster edit.
                             EmployeeOvertime::where('Emp_id', $Emp_id)
                                 ->where('resort_id', $resort_id)
                                 ->whereDate('date', $dateFormatted)
+                                ->whereNull('parent_attendance_id')
                                 ->delete();
 
                             // Only create overtime if it's greater than 00:00
                             if ($overtimeHours > 0 || $overtimeMinutes > 0) {
                                 // Get shift end time to calculate overtime start/end
-                                $shiftSettings = \App\Models\ShiftSettings::find($Shift);
+                                $shiftSettings = \App\Models\ShiftSettings::where('resort_id', $resort_id)->find($Shift);
                                 $shiftEndTime = $shiftSettings ? $shiftSettings->EndTime : '18:00';
 
                                 // Calculate overtime end time (overtime starts right after shift ends)
@@ -1284,7 +1301,7 @@ class DutyRosterController extends Controller
                                             ->where('status', 'active')
                                             ->orderBy('name', 'asc')
                                             ->get(['id', 'name', 'code']);
-        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->get(['id','ShiftName','TotalHours']);
+        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->whereNull('retired_at')->get(['id','ShiftName','TotalHours']);
 
         // Get public holidays (including Fridays)
         $publicHolidays = $this->getPublicHolidays($resort_id, $startOfMonth->format('Y-m-d'), $endOfMonth->format('Y-m-d'));
@@ -1309,18 +1326,14 @@ class DutyRosterController extends Controller
 
         $Rosterdata1 = Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
         ->join('resort_positions as t2', "t2.id", "=", "employees.Position_id")
-        ->join('duty_rosters as t3', "t3.Emp_id", "=", "employees.id")
         ->join('resort_departments as t4', "t4.id", "=", "t2.dept_id")
-        ->Join('duty_roster_entries as t6', function ($join) {
-            $join->on('t6.roster_id', '=', 't3.id')
-                 ->whereNotNull('t6.CheckingTime')
-                 ->whereNotNull('t6.CheckingOutTime');
-        })
+        // the punches themselves: child_attendaces (the location) hangs on parent_attendaces, not on the roster row
+        ->join('parent_attendaces as t6', "t6.Emp_id", "=", "employees.id")
+        ->where('t6.CheckingTime', '!=', '')
 
         ->leftJoin('child_attendaces as t7', "t7.Parent_attd_id", "=", "t6.id")
         ->select('t6.date',
-                 't3.id as duty_roster_id',
-                 't3.DayOfDate',
+                 't6.created_at',
                  't1.id as Parentid',
                  't1.first_name',
                  't1.last_name',
@@ -1336,7 +1349,7 @@ class DutyRosterController extends Controller
                  't4.name as DepartmentName',
                  't4.code as DepartmentCode'
                 )
-                ->groupBy('employees.id')
+                ->groupBy('t6.id')
         ->where("employees.Dept_id", $Dept_id)
         ->where("t1.resort_id", $this->resort->resort_id)
         ->where("employees.rank", "!=", $Rank)
@@ -1360,18 +1373,14 @@ class DutyRosterController extends Controller
             $Rosterdata1 = $Rosterdata1->where('t2.id', $position);
         }
 
-        if (isset($date) && !empty($date))
-        {
-            $parsedDate = Carbon::createFromFormat('d/m/Y', $date);
-            $Rosterdata1 = $Rosterdata1->whereDate('t6.date', $parsedDate);
+        // Yesterday until a date is picked
+        $day = !empty($date) ? Carbon::createFromFormat('d/m/Y', $date) : Carbon::yesterday();
 
-        }
-
-        $Rosterdata = $Rosterdata1->whereDate('t6.date',  Carbon::today()->subday()) // Use Carbon for the date
+        $Rosterdata = $Rosterdata1->whereDate('t6.date', $day)
         ->get()
         ->map(function ($item) {
-            $item->CheckIn = Carbon::createFromFormat('H:i', $item->CheckIn)->format('h:i A');
-            $item->CheckOut = Carbon::createFromFormat('H:i', $item->CheckOut)->format('h:i A');
+            $item->CheckIn = Carbon::parse($item->CheckIn)->format('h:i A');
+            $item->CheckOut = $item->CheckOut ? Carbon::parse($item->CheckOut)->format('h:i A') : '-';
             $item->date = Carbon::parse($item->date)->format('d/m/Y');
             return $item;
         });
@@ -1422,7 +1431,7 @@ class DutyRosterController extends Controller
 
             $ResortPosition = ResortPosition::where("dept_id", $Dept_id)
                                                  ->where("resort_id",$this->resort->resort_id)->get();
-        return view('Resorts.TimeAndAttendance.dutyroster.LocationHistory',compact('page_title','ResortPosition'));
+        return view('resorts.timeandattendance.dutyroster.LocationHistory',compact('page_title','ResortPosition'));
     }
 
     public function OverTime()
@@ -1489,7 +1498,7 @@ class DutyRosterController extends Controller
         }
 
         $employees = $employees->get(['t1.first_name','t1.last_name','t1.profile_picture','employees.*']);
-        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->get(['id','ShiftName','TotalHours']);
+        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->whereNull('retired_at')->get(['id','ShiftName','TotalHours']);
 
         // Get public holidays (including Fridays)
         $publicHolidays = $this->getPublicHolidays($resort_id, $startOfMonth->format('Y-m-d'), $endOfMonth->format('Y-m-d'));
@@ -1619,7 +1628,7 @@ class DutyRosterController extends Controller
                                                 ->where("t1.resort_id",$this->resort->resort_id)
                                                 ->where("employees.rank","!=",$Rank)
                                                 ->get(['t1.first_name','t1.last_name','t1.profile_picture','employees.*']);
-                        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->get(['id','ShiftName','TotalHours']);
+                        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->whereNull('retired_at')->get(['id','ShiftName','TotalHours']);
 
                         $page_title = 'Over Time';
                         return view('resorts.timeandattendance.dutyroster.Overtime',compact('monthwiseheaders','Rosterdata','resort_id','ResortPosition','employees','ShiftSettings','startOfMonth','endOfMonth','page_title','publicHolidays'));
@@ -1695,6 +1704,27 @@ class DutyRosterController extends Controller
 
         if ($DutyRosterEntry->Status == 'DayOff' && !$isRejectingOnlyExistingEntries) {
             return response()->json(['success' => false, 'message' => 'There is a day off on this date.']);
+        }
+
+        // QA M5-M1: a decision is final (same rule as the phone) and only pending / approved / rejected exist.
+        $postedIds = [];
+        foreach ($entries as $entry) {
+            $entryId = $entry['id'] ?? null;
+            if (!in_array($entry['status'] ?? 'pending', ['pending', 'approved', 'rejected'], true)) {
+                return response()->json(['success' => false, 'message' => 'Unknown overtime status.'], 422);
+            }
+            if ($entryId && $existingEntries->has($entryId)) {
+                $postedIds[] = (int) $entryId;
+                $old = $existingEntries[$entryId];
+                if ($old->status !== 'pending' && (($entry['status'] ?? $old->status) !== $old->status
+                        || substr((string) ($entry['start_time'] ?? ''), 0, 5) !== substr((string) $old->start_time, 0, 5)
+                        || substr((string) ($entry['end_time'] ?? ''), 0, 5) !== substr((string) $old->end_time, 0, 5))) {
+                    return response()->json(['success' => false, 'message' => 'An overtime entry that is already ' . $old->status . ' cannot be changed.'], 422);
+                }
+            }
+        }
+        if ($existingEntries->contains(fn ($e) => $e->status !== 'pending' && !in_array((int) $e->id, $postedIds, true))) {
+            return response()->json(['success' => false, 'message' => 'An overtime entry that is already approved or rejected cannot be removed.'], 422);
         }
 
         $shiftId = $DutyRosterEntry->Shift_id ?? null;
@@ -1773,7 +1803,7 @@ class DutyRosterController extends Controller
         });
         // Reviewed punch OT has to reach the attendance row payroll pays from.
         foreach ($existingEntries->pluck('parent_attendance_id')->filter()->unique() as $parentAttendanceId) {
-            Common::syncAttendanceOvertime($parentAttendanceId, $this->resort->id);
+            Common::syncAttendanceOvertime($parentAttendanceId, $this->resort->id, true); // QA M5-C2: removed entries take their total with them
         }
 
         // View Duty Roster's per-day "OT: X hr" label reads
@@ -2114,7 +2144,7 @@ class DutyRosterController extends Controller
             "FullDayLeave"=>0,
 
         ];
-        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->get(['id','ShiftName','TotalHours']);
+        $ShiftSettings = ShiftSettings::where("resort_id", $this->resort->resort_id)->whereNull('retired_at')->get(['id','ShiftName','TotalHours']);
         $ResortDepartment = ResortDepartment::where("resort_id", $this->resort->resort_id)
                                             ->where('status', 'active')
                                             ->orderBy('name', 'asc')

@@ -302,7 +302,8 @@ class AssignAccommodationController extends Controller
         try
         {
                     // Inside the transaction: the guard locks the bed row, so two users can't both take it.
-                    if ($refusal = \App\Services\BedAssignmentGuard::refusal($bed->id, $emp_id, $this->resort->resort_id)) {
+                    $rankReason = trim((string) $request->input('rank_reason', ''));
+                    if ($refusal = \App\Services\BedAssignmentGuard::refusal($bed->id, $emp_id, $this->resort->resort_id, $rankReason)) {
                         DB::rollBack();
                         return response()->json(['success' => false, 'message' => $refusal, 'errors' => ['bed' => [$refusal]]], 422);
                     }
@@ -329,7 +330,7 @@ class AssignAccommodationController extends Controller
                         $bed->id,
                         $previousEffectedDate,
                         date('Y-m-d'),
-                        $previousBedId ? 'Reassigned via Assign screen' : 'Initial Assignment'
+                        ($previousBedId ? 'Reassigned via Assign screen' : 'Initial Assignment') . ($rankReason !== '' ? ' (rank exception: ' . $rankReason . ')' : '')
                     );
 
                     $Employeelist = Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
@@ -362,7 +363,6 @@ class AssignAccommodationController extends Controller
                                     foreach ($availableAccommodation->availableAccommodationInvItem as $item)
                                     {
                                         $inventoryItem = $item->inventoryModule ? ucfirst($item->inventoryModule->ItemName) : 'Unknown';
-                                        $item_id[] = $item->inventoryModule->id;
                                         $itemData[] = $inventoryItem;
                                     }
                                     $data = [
@@ -384,13 +384,7 @@ class AssignAccommodationController extends Controller
                                         ],
                                     ];
                                 }
-                                $InventoryModule = InventoryModule::whereIn('id', $item_id)->get();
-
-                                foreach ($InventoryModule as $module)
-                                {
-                                    $module->Occupied = ($module->Occupied ?? 0) + 1;
-                                    $module->save();
-                                }
+                                // Inventory "In use" = units placed in rooms (rule 7); housing someone never changes it.
                             }
                             else
                             {
@@ -512,7 +506,9 @@ class AssignAccommodationController extends Controller
             DB::beginTransaction();
             try{
             // Inside the transaction: the guard locks the bed row, so two users can't both take it.
-            if ($refusal = \App\Services\BedAssignmentGuard::refusal($newBed->id, $emp_id, $this->resort->resort_id)) {
+            // A rank exception needs HR's written reason (rule 4); the move reason is stored in the history row below.
+            $rankReason = trim((string) ($request->input('rank_reason') ?: $Reason));
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($newBed->id, $emp_id, $this->resort->resort_id, $rankReason)) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => $refusal, 'errors' => ['bed' => [$refusal]]], 422);
             }
@@ -564,7 +560,6 @@ class AssignAccommodationController extends Controller
                         foreach ($newAccommodation->availableAccommodationInvItem as $item)
                         {
                             $inventoryItem = $item->inventoryModule ? ucfirst($item->inventoryModule->ItemName) : 'Unknown';
-                            $item_id[] = $item->inventoryModule->id;
                             $itemData[] = $inventoryItem;
                         }
                         $buildingModel = BuildingModel::find($newAccommodation->BuildingName);
@@ -590,31 +585,13 @@ class AssignAccommodationController extends Controller
                         ];
                     }
 
-                    // Decrement old room inventory occupied count
-                    $oldAvailableAccommodation = AvailableAccommodationModel::where("id", $Employeelist->available_a_id)
-                                                                        ->where('resort_id', $this->resort->resort_id)
-                                                                        ->with('availableAccommodationInvItem.inventoryModule')
-                                                                        ->first();
-                    if ($oldAvailableAccommodation) {
-                        foreach ($oldAvailableAccommodation->availableAccommodationInvItem as $item) {
-                            if ($item->inventoryModule) {
-                                $item_id[] = $item->inventoryModule->id;
-                            }
-                        }
-                    }
-                    $InventoryModule = InventoryModule::whereIn('id', $item_id)->get();
-
-                    foreach ($InventoryModule as $module)
-                    {
-                        $module->Occupied = $module->Occupied - 1;
-                        $module->save();
-                    }
+                    // Inventory "In use" = units placed in rooms (rule 7); moving people never changes it.
                     // AssingAccommodation::where("id",$OldAssingedId)->where(['emp_id'=>$emp_id])
                     // ->update(["effected_date"=>null]);
                 }
                 // $oldBed/$newBed were already resolved and resort-verified
                 // above — reuse them instead of re-querying unscoped.
-                TransferAccommodation::create(['Emp_id'=>$emp_id,'resort_id'=>$this->resort->resort_id,'OldDate'=> $oldBed->effected_date, 'NewdDate'=>Date('Y-m-d'),'NewAccommodation_id'=>$assignId,"OldAccommodation_id"=>$ChildBedId,"Reason"=>$Reason]);
+                TransferAccommodation::create(['Emp_id'=>$emp_id,'resort_id'=>$this->resort->resort_id,'OldDate'=> $oldBed->effected_date, 'NewdDate'=>Date('Y-m-d'),'NewAccommodation_id'=>$assignId,"OldAccommodation_id"=>$ChildBedId,"Reason"=>$rankReason !== '' ? $rankReason : $Reason]);
                 $oldBed->emp_id=0;
                 $oldBed->effected_date=null;
                 $oldBed->save();

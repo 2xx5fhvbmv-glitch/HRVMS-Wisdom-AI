@@ -403,6 +403,11 @@ class XpactEmployeeController extends Controller
         if (!$employee) {
             return response()->json(['status' => false, 'message' => 'Employee not found.'], 404);
         }
+        // H11 / rule 9: visa details and fee schedules are for expats on a permanent
+        // employment type only (a Maldivian got up to 120 overdue fee rows).
+        if (Common::isLocal($employee) || !in_array($employee->employment_type, Common::manningCategoryEmploymentTypes('Permanent'), true)) {
+            return response()->json(['status' => false, 'message' => 'Visa details are kept only for expat employees on a permanent employment type.'], 422);
+        }
 
         // Upsert one extracted field into a given OCR document blob.
         $upsert = function (string $docName, string $field, $value) use ($eid, $rid) {
@@ -515,15 +520,25 @@ class XpactEmployeeController extends Controller
             $cursor = \Carbon\Carbon::parse($start)->startOfDay();
             $stop   = \Carbon\Carbon::parse($end)->startOfDay();
             $guard  = 0; // hard cap to avoid runaway loops on bad input
+            $thisMonth = \Carbon\Carbon::today()->startOfMonth();
             while ($cursor->lte($stop) && $guard < 120) {
                 $due = $cursor->toDateString();
+                // Rule 10 (H11): months before the current month were paid before the
+                // system and must not become overdue Unpaid fees (no liability, no
+                // reminder). They are not created; only this month onward is Unpaid.
+                // ponytail: no 'Paid before system' status yet (N2), so those months are skipped, not shown.
+                if ($cursor->lt($thisMonth)) {
+                    $cursor->addMonthNoOverflow();
+                    $guard++;
+                    continue;
+                }
                 $exists = $modelClass::where('employee_id', $eid)->where('resort_id', $rid)
                     ->whereDate('Due_Date', $due)->exists();
                 if (!$exists) {
                     $modelClass::create([
                         'resort_id'   => $rid,
                         'employee_id' => $eid,
-                        'Month'       => $cursor->month,
+                        'Month'       => $cursor->format('m'), // two-digit month, as everywhere (L4)
                         'Amt'         => $fee,
                         'Currency'    => 'MVR',
                         'Due_Date'    => $due,
@@ -720,101 +735,71 @@ class XpactEmployeeController extends Controller
             }
         };
 
-        // Advance the payment-request child one step (a fee type is one step,
-        // regardless of how many months it covered) and complete it when done.
-        $advanceChild = function ($child, string $showField, string $stepField) {
-            if (!$child) {
-                return;
+        // H5 / M3: a payment always carries a receipt number, and the fee type is
+        // one of the two this endpoint handles (anything else used to be treated
+        // as a slot).
+        $receipt = trim((string) $request->Receipt_number);
+        if ($receipt === '') {
+            return response()->json(['status' => false, 'message' => 'Please enter the receipt number.']);
+        }
+        if (!in_array($request->TypeofModel, ['WorkPermit', 'QuotaSlot'], true)) {
+            return response()->json(['status' => false, 'message' => 'Unknown fee type.']);
+        }
+        // H4: a fee on a request that is no longer Pending (rejected, or already
+        // paid) cannot be paid through that request.
+        if ($child) {
+            $parentStatus = PaymentRequest::where('id', $child->Requested_Id)->where('resort_id', $this->resort->resort_id)->value('Status');
+            if ($parentStatus !== 'Pending') {
+                return response()->json(['status' => false, 'message' => 'This payment request is not pending, so it cannot be paid.']);
             }
-            $child->OngoingSteps = $child->OngoingSteps + 1;
-            if ($child->OverallSteps == $child->OngoingSteps) {
-                $child->ChildStatus = 'Complete';
-            }
-            $child->{$showField} = 'No';
-            $child->{$stepField} = 'Yes';
-            $child->save();
+        } elseif ($request->filled('child_id')) {
+            return response()->json(['status' => false, 'message' => 'Payment request not found.']);
+        }
 
-            // Mark the WHOLE request Paid (Approved) only once EVERY child/employee
-            // in it is complete — not when just one employee's fees are settled.
-            $hasIncomplete = PaymentRequestChild::where('Requested_Id', $child->Requested_Id)
-                ->where(function ($q) {
-                    $q->whereNull('ChildStatus')->orWhere('ChildStatus', '!=', 'Complete');
-                })->exists();
-            if (!$hasIncomplete) {
-                PaymentRequest::where('id', $child->Requested_Id)->update(['Status' => 'Approved']);
-            }
-        };
+        $isWp     = $request->TypeofModel === 'WorkPermit';
+        $model    = $isWp ? WorkPermit::class : QuotaSlotRenewal::class;
+        $idsCol   = $isWp ? 'WorkPermitIds' : 'QuotaslotIds';
+        // Settle every month included in this request at once: the stored
+        // multi-month ids, else the single row picked on the employee's schedule.
+        $ids = ($child && !empty($child->{$idsCol}))
+            ? array_filter(array_map('intval', explode(',', $child->{$idsCol})))
+            : [ (int) base64_decode($request->Mark_id) ];
 
-        if($request->TypeofModel =="WorkPermit")
-        {
-            // Settle every month included in this request at once: the stored
-            // multi-month ids, else the single Mark_id for legacy requests.
-            $ids = ($child && !empty($child->WorkPermitIds))
-                ? array_filter(array_map('intval', explode(',', $child->WorkPermitIds)))
-                : [ (int) base64_decode($request->Mark_id) ];
+        $rows = $model::whereIn('id', $ids)->where('resort_id', $this->resort->resort_id)->get();
+        if ($rows->isEmpty()) {
+            return response()->json(['status' => false, 'message' => ($isWp ? 'Work Permit' : 'Quota Slot') . ' fee not found']);
+        }
+        // L7-style check: only fees of a current employee (leavers stop, rule 7).
+        if (!Employee::where('id', $rows->first()->employee_id)->where('resort_id', $this->resort->resort_id)
+            ->where(fn ($q) => $q->whereNull('status')->orWhereNotIn('status', Employee::LEAVER_STATUSES))->exists()) {
+            return response()->json(['status' => false, 'message' => 'This employee has left, so the fee cannot be paid here.']);
+        }
 
-            $rows = WorkPermit::whereIn('id', $ids)->where('resort_id', $this->resort->resort_id)->get();
-            if ($rows->isEmpty()) {
-                return response()->json(['status' => false, 'message' => 'Work Permit Slot Renewal not found']);
-            }
-
-            $paidSum = 0.0;
-            foreach ($rows as $WorkPermit) {
-                if (strtolower((string) $WorkPermit->Status) === 'paid') {
+        $paidSum = 0.0;
+        DB::transaction(function () use ($rows, $receipt, $payerName, &$paidSum, $child, $isWp) {
+            foreach ($rows as $row) {
+                if (strtolower((string) $row->Status) === 'paid') {
                     continue;
                 }
-                $WorkPermit->Status        = "Paid";
-                $WorkPermit->ReceiptNumber = $request->Receipt_number;
-                $WorkPermit->Payment_Date  = Carbon::now()->format('Y-m-d');
-                $WorkPermit->paid_by       = $payerName;
-                $WorkPermit->save();
-                $paidSum += (float) $WorkPermit->Amt;
+                $row->Status        = "Paid";
+                $row->ReceiptNumber = $receipt;
+                $row->Payment_Date  = Carbon::now()->format('Y-m-d');
+                $row->paid_by       = $payerName;
+                $row->save();
+                $paidSum += (float) $row->Amt;
             }
-
-            $TotalExpensessSinceJoing = TotalExpensessSinceJoing::where('resort_id', $this->resort->resort_id)->where('employees_id', $rows->first()->employee_id)->first();
-            if ($TotalExpensessSinceJoing) {
-                $TotalExpensessSinceJoing->Total_work_permit = $TotalExpensessSinceJoing->Total_work_permit + $paidSum;
-                $TotalExpensessSinceJoing->save();
+            // H10: "paid since joining" is the Paid rows, not a running sum.
+            TotalExpensessSinceJoing::syncFeeTotals((int) $this->resort->resort_id, (int) $rows->first()->employee_id);
+            if ($child) {
+                $isWp ? $child->markStepDone('WorkPermitShow', 'WorkPermitStep')
+                      : $child->markStepDone('QuotaslotShow', 'QuotaslotStep');
             }
+        });
 
-            $notifyHr($rows->first()->employee_id, 'Work Permit fee', $paidSum);
-            $advanceChild($child, 'WorkPermitShow', 'WorkPermitStep');
-            return response()->json(['status' => true, 'message' => 'Marked as Paid successfully']);
+        if ($paidSum > 0) {
+            $notifyHr($rows->first()->employee_id, $isWp ? 'Work Permit fee' : 'Slot fee', $paidSum);
         }
-        else
-        {
-            $ids = ($child && !empty($child->QuotaslotIds))
-                ? array_filter(array_map('intval', explode(',', $child->QuotaslotIds)))
-                : [ (int) base64_decode($request->Mark_id) ];
-
-            $rows = QuotaSlotRenewal::whereIn('id', $ids)->where('resort_id', $this->resort->resort_id)->get();
-            if ($rows->isEmpty()) {
-                return response()->json(['status' => false, 'message' => 'Quota Slot Renewal not found']);
-            }
-
-            $paidSum = 0.0;
-            foreach ($rows as $QuotaSlotRenewal) {
-                if (strtolower((string) $QuotaSlotRenewal->Status) === 'paid') {
-                    continue;
-                }
-                $QuotaSlotRenewal->Status        = "Paid";
-                $QuotaSlotRenewal->ReceiptNumber = $request->Receipt_number;
-                $QuotaSlotRenewal->Payment_Date  = Carbon::now()->format('Y-m-d');
-                $QuotaSlotRenewal->paid_by       = $payerName;
-                $QuotaSlotRenewal->save();
-                $paidSum += (float) $QuotaSlotRenewal->Amt;
-            }
-
-            $TotalExpensessSinceJoing = TotalExpensessSinceJoing::where('resort_id', $this->resort->resort_id)->where('employees_id', $rows->first()->employee_id)->first();
-            if ($TotalExpensessSinceJoing) {
-                $TotalExpensessSinceJoing->Total_slot_Payment = $TotalExpensessSinceJoing->Total_slot_Payment + $paidSum;
-                $TotalExpensessSinceJoing->save();
-            }
-
-            $notifyHr($rows->first()->employee_id, 'Slot fee', $paidSum);
-            $advanceChild($child, 'QuotaslotShow', 'QuotaslotStep');
-            return response()->json(['status' => true, 'message' => 'Marked as Paid successfully']);
-        }
+        return response()->json(['status' => true, 'message' => 'Marked as Paid successfully']);
 
     }
     public function PastTransectionHistory(Request $request)
@@ -953,6 +938,15 @@ class XpactEmployeeController extends Controller
         $file         = $request->file('DocumentFile');
 
         $employee    = Employee::where('resort_id',$this->resort->resort_id)->where("id",$employee_id)->first();
+        // L5: check the employee and the document type before anything is stored or
+        // sent (a missing employee crashed; an unknown type sent an empty doc_type
+        // and replaced the earlier record of that name).
+        if (!$employee) {
+            return response()->json(['status' => false, 'message' => 'Employee not found.'], 200);
+        }
+        if ($flag === '') {
+            return response()->json(['status' => false, 'message' => 'Please choose a document type.'], 200);
+        }
        
         $aws =  Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, 1); // L5: stored encrypted 
         
@@ -1255,13 +1249,7 @@ class XpactEmployeeController extends Controller
             $emp    = Employee::where('id', $id)->where('resort_id', $rid)->first(['nationality']);
             $natRaw = $emp ? strtolower(trim((string) $emp->nationality)) : '';
             if ($natRaw !== '') {
-                $rate = \App\Models\VisaNationality::where('resort_id', $rid)
-                    ->where(function ($q) use ($natRaw) {
-                        $q->whereRaw('LOWER(TRIM(nationality)) = ?', [$natRaw])
-                          ->orWhereRaw("? LIKE CONCAT(LOWER(TRIM(nationality)), '%')", [$natRaw])
-                          ->orWhereRaw("LOWER(TRIM(nationality)) LIKE CONCAT(?, '%')", [$natRaw]);
-                    })
-                    ->first(['amt']);
+                $rate = \App\Models\VisaNationality::rateFor((int) $rid, $natRaw);
                 if ($rate) {
                     $depositAmount = (float) $rate->amt;
                 }

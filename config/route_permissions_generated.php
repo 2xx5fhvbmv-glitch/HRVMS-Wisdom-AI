@@ -7,7 +7,6 @@ return [
     'FileManage.AdvanceSearch' => ['Employees.Documents', 'view'], // controller
     'FileManage.AuditLogsDashboardList' => ['FileManagment.hr.dashboard', 'view'], // controller
     'FileManage.AuditLogsList' => ['Employees.Documents', 'view'], // controller
-    'FileManage.AuditlogStore' => ['Employees.Documents', 'create'], // controller
     'FileManage.CreateEmployeeFolder' => ['Employees.Documents', 'create'], // controller
     'FileManage.CreateFolder' => ['Employees.Documents', 'create'], // controller
     'FileManage.DeleteFile' => ['Employees.Documents', 'delete'], // controller
@@ -295,8 +294,6 @@ return [
     'feedback-form.index' => ['learning.hr.dashboard', 'view'], // controller-folder
     'feedback-form.list' => ['learning.hr.dashboard', 'view'], // controller-folder
     'feedback-form.preview' => ['learning.hr.dashboard', 'view'], // controller-folder
-    'feedback-form.saveResponse' => ['learning.hr.dashboard', 'edit'], // controller-folder
-    'feedback-form.show' => ['learning.hr.dashboard', 'view'], // controller-folder
     'feedback-form.store' => ['learning.hr.dashboard', 'create'], // controller-folder
     'feedback-form.update' => ['learning.hr.dashboard', 'edit'], // controller-folder
     'feedback-form.viewResponse' => ['learning.hr.dashboard', 'view'], // controller-folder
@@ -632,7 +629,7 @@ return [
     'people.exit-clearance.index' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.list' => ['people.exit-clearance', 'view'], // name-prefix
     'people.exit-clearance.markAsComplete' => ['people.exit-clearance', 'edit'], // name-prefix
-    'people.exit-clearance.sendReminder' => ['people.exit-clearance', 'view'], // name-prefix
+    'people.exit-clearance.sendReminder' => ['people.exit-clearance', 'edit'], // name-prefix
     'people.exit-clearance.store' => ['people.exit-clearance', 'create'], // name-prefix
     'people.exit-clearance.update' => ['people.exit-clearance', 'edit'], // name-prefix
     'people.exit-clearance.viewDetails' => ['people.exit-clearance', 'view'], // name-prefix

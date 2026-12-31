@@ -7,87 +7,48 @@ use App\Models\Events;
 use App\Models\ChildEvents;
 use App\Helpers\Common;
 use Carbon\Carbon;
-use DB;
 
+/**
+ * Module 15 H4 (rule 3): event reminders — 1 hour, 1 day or 1 week before (events.reminder), to every invited
+ * person and the creator, once (events.reminder_sent_at, cleared when the event moves), never for a cancelled event.
+ * Was unfinished debug code (print_r + exit), unscheduled, and matched a value format the column could not hold.
+ */
 class CalenderPushNotification extends Command
 {
-    /**
-     * The name and signature of the console command.
-     *
-     * @var string
-     */
     protected $signature = 'links:calendar-push-notification';
 
-    /**
-     * The console command description.
-     *
-     * @var string
-     */
-    protected $description = 'Send push notification for calendar events';
+    protected $description = 'Send the 1-hour / 1-day / 1-week reminders of calendar events';
 
-    /**
-     * Create a new command instance.
-     *
-     * @return void
-     */
-    public function __construct()
-    {
-        parent::__construct();
-    }
+    const OFFSETS = ['1h' => 60, '1d' => 1440, '1w' => 10080]; // minutes before the event
 
     public function handle()
     {
-        $now    =   Carbon::now();
-        $emp    =   Events::where('status', 'accept')
-                            ->where('reminder_days', 'LIKE', '%-H%') // Filter only for reminder_days containing -H (1-H, 2-H, 3-H, etc.)
-                            // ->where('date', '>=', Carbon::today()->toDateString())
-                            ->where('date', '=', Carbon::today()->toDateString())
-                            // ->where('time', '>=', Carbon::now())
-                            ->get()
-                             ->map(function ($event) use ($now) {
-                            // Combine date and time to a Carbon instance
-                            $eventDateTime          =   Carbon::parse($event->date . ' ' . $event->time);
+        $now = Carbon::now();
+        $sent = 0;
 
-                            // Extract hours from reminder_days (e.g., 1 from 1-H)
-                            if (preg_match('/^(\d+)-H$/', $event->reminder_days, $matches)) {
-                            // if (preg_match('/^([123])-H$/', $event->reminder_days, $matches)) {
-                                // $reminderHours      =   (int)$matches[1];
-                                // $diffInHours        =   $now->diffInHours($eventDateTime, false);
+        Events::where('status', 'accept')
+            ->whereIn('reminder', array_keys(self::OFFSETS))
+            ->whereNull('reminder_sent_at')
+            ->whereBetween('date', [$now->toDateString(), $now->copy()->addDays(8)->toDateString()])
+            ->get()
+            ->each(function ($event) use ($now, &$sent) {
+                $at = Carbon::parse($event->getRawOriginal('date') . ' ' . $event->time);
+                if ($at->lte($now) || $now->lt($at->copy()->subMinutes(self::OFFSETS[$event->reminder]))) {
+                    return; // already started, or not yet inside its reminder window
+                }
+                $people = ChildEvents::where('event_id', $event->id)->pluck('employee_id')->push($event->created_by)->filter()->unique()->values()->all();
+                Events::where('id', $event->id)->update(['reminder_sent_at' => $now]); // once, even if a push fails
+                try {
+                    Common::notifyEmployees($event->resort_id, $people, 'Upcoming event: ' . $event->title,
+                        $event->title . ' starts on ' . $at->format('d M Y') . ' at ' . $at->format('H:i') . '.',
+                        'Calendar', $event->id, 'calendar-event-created');
+                    $sent++;
+                } catch (\Throwable $e) {
+                    \Log::warning("Event reminder {$event->id} failed: " . $e->getMessage());
+                }
+            });
 
-                                $reminderHours = (int)$matches[1];
-                                $reminderMinutes = $reminderHours * 60;
-                                $diffInMinutes = (int) $now->diffInMinutes($eventDateTime, false);
-        
-                                // dd($reminderHours);
-                                // Only process if the event is exactly X hours away
-                                // if ($diffInHours === $reminderHours) {
-                                if ($diffInMinutes === $reminderMinutes) {
-                                    $event->child_event     =   ChildEvents::join('employees', 'employees.id', '=', 'child_events.employee_id')
-                                                                ->where('child_events.event_id', $event->id)
-                                                                ->select('child_events.*', 'employees.device_token')
-                                                                ->get()
-                                                                ->map(function ($childEvent) {
-
-                                            // Prepare the notification details
-                                            $data['title']      = "Upcoming Event";
-                                            $data['body']       = "You have an upcoming event.";
-                                            $data['moduleName'] = "Calendar";
-                                            // Uncomment to send notification
-                                            // Common::sendPushNotificationForMobile($childEvent->device_token, $title, $body, $moduleName,NULL,NULL);
-                                            return $data;
-                                        });
-                                    return $event;
-                                }
-                            }
-                            // If not matching, return null (will be filtered out)
-                            return null;
-                        })
-                        ->filter()
-                        ->values();
-
-                            echo "<pre>";
-                            print_r($emp->toArray());
-                            echo "</pre>";
-                            exit();
-    }   
+        $this->info("Event reminders sent: {$sent}");
+        return 0;
+    }
 }

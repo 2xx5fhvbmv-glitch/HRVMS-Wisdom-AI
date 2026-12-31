@@ -78,7 +78,7 @@
                                 <a class="nav-link dropdown-toggle d-flex align-items-center" href="#" role="button"
                                     data-bs-toggle="dropdown" aria-expanded="false">
                                     <span class="img-box">
-                                        <img src=" {{  Auth::guard('shopkeeper')->user()->profile_photo ? asset(config('settings.ShopkeeperProfile_folder') . '/' . Auth::guard('shopkeeper')->user()->profile_photo) : asset('resorts_assets/images/persone.svg') }}" alt="" class="img-fluid" />
+                                        <img src=" {{ Auth::guard('shopkeeper')->user()->profilePhotoUrl() }}" alt="" class="img-fluid" />
                                         <img src=" {{ URL::asset('resorts_assets/images/persone.svg')}}" alt="" class="img-fluid" />
                                     </span>
                                 </a>

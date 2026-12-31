@@ -459,6 +459,9 @@
                                                 </div>
                                             </div>
                                         </div>
+                                        <div class="col-sm-6">
+                                            <input type="number" class="form-control complete_within_days" name="programs[0][complete_within_days]" min="1" max="365" value="30" placeholder="Complete within how many days" title="Complete within how many days of joining">
+                                        </div>
                                         <div class="col-12 text-end">
                                             <button type="button" class="btn lnd-btn-critical btn-sm remove-btn" style="display:none;">Remove</button>
                                         </div>
@@ -1405,6 +1408,9 @@
                             </div>
                         </div>
                     </div>
+                    <div class="col-sm-6">
+                        <input type="number" class="form-control complete_within_days" name="programs[${index}][complete_within_days]" min="1" max="365" value="30" placeholder="Complete within how many days" title="Complete within how many days of joining">
+                    </div>
                     <div class="col-12 text-end">
                         <button type="button" class="btn lnd-btn-critical btn-sm remove-btn">Remove</button>
                     </div>
@@ -1470,13 +1476,15 @@
                 let mandatory_department = row.querySelector('.mandatory_department')?.value;
                 let mandatory_position = row.querySelector('.mandatory_position')?.value;
                 let notify_before_days = row.querySelector('.notify_before_days')?.value;
+                let complete_within_days = row.querySelector('.complete_within_days')?.value;
 
                 if (mandatory_program && mandatory_department && mandatory_position && notify_before_days) {
                     programsData.push({
                         mandatory_program,
                         mandatory_department,
                         mandatory_position,
-                        notify_before_days
+                        notify_before_days,
+                        complete_within_days
                     });
                 }
             });
@@ -1513,9 +1521,10 @@
                     if (response.responseJSON) {
                         let errors = response.responseJSON.errors;
                         let errs = '';
-                        $.each(errors, function(key, error) {
+                        $.each(errors || {}, function(key, error) {
                             errs += error + '<br>';
                         });
+                        if (!errs) errs = response.responseJSON.message || 'Failed to save mandatory programs.';
                         toastr.error(errs, {
                             positionClass: 'toast-bottom-right'
                         });

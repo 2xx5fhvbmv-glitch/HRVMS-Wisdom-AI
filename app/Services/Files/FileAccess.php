@@ -31,6 +31,19 @@ class FileAccess
         return self::sharedOrOwned($admin, $file);
     }
 
+    /** The File Management "sees everything" group: master admin, or the HR department's HOD/EXCOM (Common rule). */
+    public static function isPrivileged($admin): bool
+    {
+        if (!$admin) {
+            return false;
+        }
+        if (($admin->type ?? null) === 'super' || ($admin->is_master_admin ?? 0)) {
+            return true;
+        }
+        $employee = $admin->GetEmployee ?? null;
+        return $employee !== null && Common::isFileManagementPrivileged($employee);
+    }
+
     /** Rules 2 and 3 only (the share / owner / inheritance part). */
     public static function sharedOrOwned($admin, ChildFileManagement $file): bool
     {
@@ -47,6 +60,10 @@ class FileAccess
         $root = end($chain);
         if ($employee && $root && $root->Folder_Type === 'categorized' && (string) $root->Folder_Name === (string) $employee->Emp_id) {
             return true;
+        }
+        // FM C1 (rule 2): a share of a folder above a system folder (grievance, incident, chat...) does not reach into it.
+        if (collect($chain)->contains(fn ($f) => $f->is_system_generated)) {
+            return false;
         }
         return $employee && $chain && self::sharedWith($employee, 'folder', array_map(fn ($f) => $f->id, $chain));
     }

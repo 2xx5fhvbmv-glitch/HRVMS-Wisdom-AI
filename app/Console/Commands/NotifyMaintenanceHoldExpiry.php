@@ -9,8 +9,8 @@ use Carbon\Carbon;
 
 /**
  * Daily — for each maintenance request On-Hold whose hold_until date has
- * been reached (or passed), flip it back to 'pending' for HR to review
- * again and notify HR + the requester.
+ * been reached (or passed), put it back to the status it had before the hold
+ * (status_before_hold; 'pending' for older holds) and notify HR + the requester.
  *
  * Idempotency: hold_expiry_notified_at is set on success, so this command
  * is safe to re-run within a day and across days (it catches up if the
@@ -40,13 +40,15 @@ class NotifyMaintenanceHoldExpiry extends Command
 
         foreach ($due as $request) {
             try {
+                // M8 / rule 2: back to where it was before the hold (older holds, with nothing stored, go to pending).
                 $request->update([
-                    'Status'                  => 'pending',
+                    'Status'                  => $request->status_before_hold ?: 'pending',
+                    'status_before_hold'      => null,
                     'hold_expiry_notified_at' => now(),
                 ]);
 
                 $recipients = array_values(array_unique(array_filter(array_merge(
-                    [$request->Raised_By],
+                    [$request->Raised_By, $request->Assigned_To],
                     Common::getResortHrEmployeeIds($request->resort_id)
                 ))));
 

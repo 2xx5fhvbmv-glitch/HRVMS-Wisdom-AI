@@ -264,6 +264,8 @@ class Common
         $plainPassword = self::generateUniquePassword(8);
         $resortAdmin->password = \Hash::make($plainPassword);
         $resortAdmin->must_change_password = true; // it was emailed in clear
+        $resortAdmin->failed_login_attempts = 0;   // a reset also unlocks the account (login QA rule 2)
+        $resortAdmin->locked_until = null;
         $resortAdmin->save();
         // Revoke every live mobile token — a reset password means the
         // old one must stop working everywhere, same as self-service
@@ -957,6 +959,8 @@ class Common
 	{
 		if(Auth::guard('admin')->user()->type === "super" && Auth::guard('admin')->check() && request()->route()->getPrefix() == config('settings.route_prefix.admin')) {
 			$accessible = true;
+		} elseif (Role::whereKey(Auth::guard('admin')->user()->role_id)->where('status', 'inactive')->exists()) {
+			$accessible = false;   // a deactivated role grants nothing (super-admin QA M3-M2)
 		} else {
 			$accessible = AdminRoleModulePermission::whereRoleId(Auth::guard('admin')->user()->role_id)->whereHas('module_permission',function($q) use($moduleId, $permissionId) {
 				$q->whereModuleId($moduleId)->wherePermissionId($permissionId);
@@ -1819,7 +1823,13 @@ class Common
             $name = $Msgid;
             $message = $Budget_id;
             $request_id = $other ?? null;
-            //   dd($sendto,$name,$moduleName,$resortid,$Msgid,$Budget_id,$other);
+            // Chat/notifications audit M4 (rule 9): only an employee of this organization who is still working.
+            if (!empty($sendto) && !Employee::where('id', $sendto)
+                    ->when($resortid && !is_array($resortid), fn ($q) => $q->where('resort_id', $resortid))
+                    ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->exists()) {
+                \Log::warning('nofitication() type=10 dropped: recipient is not a working employee of this organization', ['sendto' => $sendto, 'resort_id' => $resortid, 'module' => $moduleName]);
+                return ['html' => '', 'type' => 10, 'sendto' => $sendto, 'resortid' => is_array($resortid) ? implode(',', $resortid) : (string) $resortid];
+            }
             $message1 = ResortNotification::create([ 'type' =>  $name,'user_id'=>$sendto,'module'=>$moduleName, 'resort_id' => $resortid, 'message' => $message ,'request_id' => $request_id, 'page_id' => $pageId]);
             $view = view('resorts.renderfiles.birthday_notification',compact('name','message','other','message1'))->render();
             $response['sendto'] =$sendto;
@@ -5296,7 +5306,8 @@ class Common
         }
         if (!$employee) return false;
 
-        $isSecurityManager = optional(optional($employee)->position)->position_title === 'Security Manager';
+        // SOS rule 9: the named approvers (and the HR head) — no longer the exact job title (audit C2).
+        $isSecurityManager = in_array((int) $employee->id, array_merge(self::sosApproverIds($employee->resort_id), self::sosHrHeadIds($employee->resort_id)), true);
         return $isSecurityManager || self::hasFullDataAccess($employee);
     }
 
@@ -5325,7 +5336,9 @@ class Common
         }
         if (!$employee) return false;
 
-        return self::isHR($employee);
+        // FM H5 (rule 1): exactly rank 1/2 of the HR department — not isHR(), which also admits rank 3 anywhere
+        // and the designated HR position.
+        return in_array((int) $employee->rank, [1, 2], true) && self::isHRDepartment($employee->Dept_id ?? null);
     }
 
     /**
@@ -5340,47 +5353,8 @@ class Common
     public static function canAccessFile($file, $resort): bool
     {
         if (!$file || !$resort) return false;
-
-        $parentFolder = \App\Models\FilemangementSystem::where('id', $file->Parent_File_ID)
-            ->where('resort_id', $resort->resort_id)
-            ->first(['Folder_Type']);
-        $accessFlag = $parentFolder->Folder_Type ?? 'categorized';
-        $accessCheck = self::FilePermissions($file->unique_id, $resort, $accessFlag);
-        if (is_array($accessCheck) && !empty($accessCheck['type']) && $accessCheck['type'] === true) {
-            return true;
-        }
-
-        $emp = $resort->GetEmployee ?? null;
-        if (!$emp) return false;
-
-        $orgShare = \DB::table('file_shares')
-            ->where('shareable_type', 'file')
-            ->where('shareable_id', $file->id)
-            ->where('share_mode', 'internal')
-            ->where('scope_type', 'organization')
-            ->where('resort_id', $emp->resort_id)
-            ->exists();
-        if ($orgShare) return true;
-
-        $directHit = \DB::table('file_shares as fs')
-            ->join('file_share_employees as fse', 'fse.share_id', '=', 'fs.id')
-            ->where('fs.shareable_type', 'file')
-            ->where('fs.shareable_id', $file->id)
-            ->where('fse.employee_id', $emp->id)
-            ->exists();
-        if ($directHit) return true;
-
-        if ($emp->Dept_id) {
-            $deptHit = \DB::table('file_shares as fs')
-                ->join('file_share_departments as fsd', 'fsd.share_id', '=', 'fs.id')
-                ->where('fs.shareable_type', 'file')
-                ->where('fs.shareable_id', $file->id)
-                ->where('fsd.department_id', $emp->Dept_id)
-                ->exists();
-            if ($deptHit) return true;
-        }
-
-        return false;
+        // FM H3: one rule for every path — FileAccess also honours a share of any folder above the file.
+        return \App\Services\Files\FileAccess::canAccessFile($resort, $file);
     }
 
     /**
@@ -5481,7 +5455,10 @@ class Common
         // Same guard as sendMobileNotification() — $empIds must be
         // employees.id. A wrong id-domain here silently drops the
         // notification with no error anywhere.
-        $validIds = Employee::whereIn('id', $empIds)->pluck('id')->all();
+        // SOS audit C1/H8: the ids must also belong to the organization the notice is for.
+        // Chat/notifications audit M4 (rule 9): working staff only (Active, On Leave, Onboarding, Offboarding).
+        $validIds = Employee::whereIn('id', $empIds)->when($resortId, fn ($q) => $q->where('resort_id', $resortId))
+            ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->pluck('id')->all();
         $invalidIds = array_diff($empIds, $validIds);
         if (!empty($invalidIds)) {
             \Log::error('notifyEmployees: $empIds contains id(s) not present in employees table — likely a resort_admins.id or other wrong id-domain', [
@@ -5565,7 +5542,7 @@ class Common
      * Free every bed / room / villa an exiting employee still holds (all
      * unit types live in assing_accommodations, GM Villa included), so
      * occupancy stats update on their own. Same steps as the manual
-     * unassign (InventoryController): inventory Occupied -1, history row,
+     * unassign (InventoryController): history row,
      * emp_id=0 — in one transaction, so a unit is never half-released.
      * HR is notified after commit; a notice failure never undoes the release.
      * Throws on DB failure (caller logs it). Returns the freed unit labels.
@@ -5576,18 +5553,14 @@ class Common
         $released = DB::transaction(function () use ($employee, $today) {
             $rows = \App\Models\AssingAccommodation::where('resort_id', $employee->resort_id)
                 ->where('emp_id', $employee->id)
-                ->with('availableAccommodation.accommodationType', 'availableAccommodation.building', 'availableAccommodation.availableAccommodationInvItem.inventoryModule')
+                ->with('availableAccommodation.accommodationType', 'availableAccommodation.building')
                 ->lockForUpdate()
                 ->get();
 
             $released = [];
             foreach ($rows as $row) {
                 $unit = $row->availableAccommodation;
-                foreach ($unit->availableAccommodationInvItem ?? [] as $item) {
-                    if ($item->inventoryModule && $item->inventoryModule->Occupied > 0) {
-                        $item->inventoryModule->decrement('Occupied');
-                    }
-                }
+                // Inventory "In use" = units placed in rooms; releasing a person never changes it (accommodation rule 7).
                 self::recordAccommodationHistory($employee->resort_id, $employee->id, $row->id, null, $row->effected_date, $today, 'Vacated - resignation/termination');
                 $row->update(['emp_id' => 0, 'effected_date' => null]);
 
@@ -6355,6 +6328,69 @@ class Common
         return $dept ? self::isEngineeringName($dept->name, $dept->short_name, $dept->code) : false;
     }
 
+    /** The resort's Engineering department ids (same alias rule as isEngineeringDepartment). */
+    public static function engineeringDepartmentIds($resortId): array
+    {
+        return \App\Models\ResortDepartment::where('resort_id', $resortId)->get(['id', 'name', 'short_name', 'code'])
+            ->filter(fn ($d) => self::isEngineeringName($d->name, $d->short_name, $d->code))
+            ->pluck('id')->map(fn ($v) => (int) $v)->values()->all();
+    }
+
+    /**
+     * Accommodation rule 1: the Engineering head who receives approved repair jobs = Active EXCOM / HOD (rank 1 / 2)
+     * of the Engineering department, found automatically (no special rank). Legacy rank 11 (EDHOD) still counts.
+     */
+    public static function engineeringHeadIds($resortId): array
+    {
+        $deptIds = self::engineeringDepartmentIds($resortId);
+        return \App\Models\Employee::where('resort_id', $resortId)->where('status', 'Active')
+            ->where(fn ($q) => $q->where('rank', 11)->when($deptIds, fn ($w) => $w->orWhere(fn ($x) => $x->whereIn('Dept_id', $deptIds)->whereIn('rank', [1, 2]))))
+            ->orderBy('rank')->orderBy('id')
+            ->pluck('id')->map(fn ($v) => (int) $v)->all();
+    }
+
+    /** Accommodation M5: an engineer a repair may be given to = an Active employee of the resort's Engineering department. */
+    public static function isEngineeringStaff($resortId, $employeeId): bool
+    {
+        $deptIds = self::engineeringDepartmentIds($resortId);
+        return $deptIds && \App\Models\Employee::where('resort_id', $resortId)->where('id', $employeeId)
+            ->where('status', 'Active')->whereIn('Dept_id', $deptIds)->exists();
+    }
+
+    /**
+     * Accommodation rule 8 / M6: an employee who leaves (Inactive / Terminated) gives back open work. Open housekeeping
+     * tasks go back to Pending with no worker and the Housekeeping head is told; open repairs (Assigned / In-Progress)
+     * go back to the Engineering head (status Open) who re-assigns them. Never throws.
+     */
+    public static function returnOpenWorkOfLeaver(Employee $employee): void
+    {
+        try {
+            $rid = $employee->resort_id;
+            $hk = \App\Models\HousekeepingRequest::where('resort_id', $rid)->where('assigned_to_employee_id', $employee->id)
+                ->whereIn('status', ['Pending', 'Accepted', 'In-Progress', 'Not Completed'])->get();
+            foreach ($hk as $task) {
+                $task->update(['assigned_to_employee_id' => null, 'status' => 'Pending']);
+            }
+            $heads = self::engineeringHeadIds($rid);
+            $repairs = \App\Models\MaintanaceRequest::where('resort_id', $rid)->where('Assigned_To', $employee->id)
+                ->whereIn('Status', ['Open', 'Assigned', 'In-Progress'])->get();   // Open = held by a departing Engineering head
+            foreach ($repairs as $r) {
+                $r->update(['Status' => 'Open', 'Assigned_To' => $heads[0] ?? null]);
+            }
+            $name = $employee->resortAdmin->full_name ?? ('Employee #' . $employee->Emp_id);
+            if ($hk->isNotEmpty()) {
+                self::notifyEmployees($rid, self::getResortHousekeepingHodXcomEmployeeIds($rid), 'Housekeeping tasks returned',
+                    "{$name} has left; {$hk->count()} open housekeeping task(s) are back with you to reassign.", 'Housekeeping Request', $hk->first()->id);
+            }
+            if ($repairs->isNotEmpty()) {
+                self::notifyEmployees($rid, $heads, 'Maintenance jobs returned',
+                    "{$name} has left; {$repairs->count()} open repair(s) are back with you to reassign.", 'Accommodation', $repairs->first()->id);
+            }
+        } catch (\Throwable $e) {
+            \Log::warning("returnOpenWorkOfLeaver failed for emp #{$employee->id}: " . $e->getMessage());
+        }
+    }
+
     /**
      * Engineering aliases: exactly 'engineering' / 'eng' / 'em', or any value containing 'engineering'. Since
      * Engineering leaders see the maintenance calendar (M6), the ResortDepartment hook lets only the HR head /
@@ -6566,14 +6602,15 @@ class Common
     }
 
     /**
-     * The single SOS currently blocking new ones for a resort: anything not
-     * closed (Pending awaiting the manager, or open). Newest first so a stale
-     * older row can never shadow the current one.
+     * The live SOS of a resort (SOS rule 3, audit H1): approved and still open. A Pending (not yet
+     * approved) alert no longer blocks anything. Newest first so a stale older row can never shadow
+     * the current one.
      */
     public static function activeSosForResort($resortId, bool $lock = false)
     {
         $q = \App\Models\SOSHistoryModel::where('resort_id', $resortId)
-            ->whereNotIn('status', self::sosClosedStatuses())
+            ->whereIn('status', self::sosOpenStatuses())
+            ->whereNotNull('sos_approved_by')
             ->orderByDesc('id');
         return ($lock ? $q->lockForUpdate() : $q)->first();
     }
@@ -6636,7 +6673,8 @@ class Common
             || self::isLDDepartment($deptId);
 
         // Same position-title check as EnsureSOSSecurityManagerAccess middleware.
-        $isSecurityManager = $isMasterAdmin || $positionTitle === 'Security Manager';
+        // SOS audit C2: named approvers / HR head (Common::isSosApprover), not the exact job title.
+        $isSecurityManager = $isMasterAdmin || self::isSosApprover($resortAdmin);
         // Broader — any Security department employee (matches
         // EnsureSOSSecurityStaffAccess's existing gate).
         $isSecurityOfficer = $isMasterAdmin || self::isSecurityDepartment($deptId);
@@ -6827,6 +6865,9 @@ class Common
         foreach ($steps as [$role, $label, $query]) {
             $holders = $query->where('status', 'Active')->select('id', 'rank')->orderBy('id')->get();
             $approver = $holders->firstWhere(fn($e) => (int) $e->id !== (int) $applicant->id);
+            if ($approver && $flow->contains('id', $approver->id)) {
+                continue; // rule 13: one person holding two steps approves once
+            }
             if ($approver) {
                 $approver->approver_role = $role;
                 $flow->push($approver);
@@ -6842,7 +6883,7 @@ class Common
                     ->where('resort_id', $resortId)->where('status', 'Active')->first()
                 : null;
         }
-        if ($hod) {
+        if ($hod && !$flow->contains('id', $hod->id)) { // rule 13: already a step (SM / HR) => approves once
             $hod->approver_role = 'HOD';
             $flow->push($hod);
         }
@@ -6937,7 +6978,10 @@ class Common
 
         if (self::isHR($employee)) return true; // HR
 
-        return self::isFinanceDepartment($employee->Dept_id ?? null); // Finance
+        // Finance: only its EXCOM (1) / HOD (2) move visa money; other Finance
+        // staff read only (Visa audit H2, rule 1). Was every Finance member.
+        return in_array((int) $employee->rank, [1, 2], true)
+            && self::isFinanceDepartment($employee->Dept_id ?? null);
     }
 
     /**
@@ -7075,6 +7119,27 @@ class Common
 
         return ['year' => $year, 'locked' => $locked,
             'message' => $locked ? "The {$year} budget has already been approved. You cannot request again." : null];
+    }
+
+    /** Stages that mean the GM has approved a department budget (same set as manningRequestLock / BudgetController). */
+    const BUDGET_APPROVED_STAGES = ['Approved', 'Completed', 'GM_Approved'];
+
+    /**
+     * Workforce planning audit C1 (rule 1): an approved department budget is locked — figures, totals, headcount and
+     * resubmission are refused until the GM reopens it (ReviseBudget by the GM, with a reason). Pass the
+     * manning_responses id, or department + year (+ employment type).
+     */
+    public static function budgetIsLocked($resortId, $budgetId = null, $deptId = null, $year = null, $employmentType = null): bool
+    {
+        if (!$budgetId && (!$deptId || !$year)) {
+            return false;
+        }
+        return ManningResponse::where('resort_id', $resortId)
+            ->when($budgetId, fn ($q) => $q->where('id', $budgetId))
+            ->when(!$budgetId, fn ($q) => $q->where('dept_id', $deptId)->where('year', $year))
+            ->when(!$budgetId && $employmentType, fn ($q) => $q->where('employment_type', $employmentType))
+            ->whereIn('budget_process_status', self::BUDGET_APPROVED_STAGES)
+            ->exists();
     }
 
     public static function budgetAccessLevel($employee = null): string
@@ -7239,6 +7304,33 @@ class Common
             'disciplinary', 'incident' => $wholeResort ? null : false,
             default => $wholeResort ? null : (($emp && $emp->Dept_id) ? [(int) $emp->Dept_id] : false),
         };
+    }
+
+    /**
+     * Reports rule 8 / QA M5: record one report download (who, when, which report, filters, rows).
+     * Shared by the custom builder and every predefined report. A logging failure never blocks the download.
+     */
+    public static function logReportExport(string $reportName, ?string $source, array $filters, string $format, int $rowCount): void
+    {
+        try {
+            $user = \Auth::guard('resort-admin')->user();
+            if (!$user || !\Illuminate\Support\Facades\Schema::hasTable('report_export_logs')) {
+                return;
+            }
+            DB::table('report_export_logs')->insert([
+                'resort_id'   => (int) $user->resort_id,
+                'user_id'     => (int) $user->id,
+                'report_name' => mb_substr($reportName, 0, 255),
+                'source'      => $source ? mb_substr($source, 0, 191) : null,
+                'filters'     => json_encode($filters, JSON_UNESCAPED_UNICODE),
+                'format'      => mb_substr($format, 0, 10),
+                'row_count'   => $rowCount,
+                'ip'          => request()->ip(),
+                'created_at'  => now(),
+            ]);
+        } catch (\Throwable $e) {
+            \Log::warning('Report export log failed: ' . $e->getMessage());
+        }
     }
 
     /** R11-D1 (founder 2026-12-13): salary report columns — HR or Finance department HOD/EXCOM, master admin. */
@@ -7780,19 +7872,21 @@ class Common
      * source of truth (leave_categories.number_of_days is only a default).
      * Same steps as the web apply-leave check (Leave\LeaveController):
      * grade -> grid allocated days for grade+rank -> eligibility -> prorate
-     * by joining date -> minus Approved days this year (Pending not
-     * subtracted) -> plus capped carry-forward. Only categories the
+     * by joining date -> work-year / calendar-year buckets (leaveBucket) ->
+     * minus days used in the period. Only categories the
      * employee is eligible for AND has a grid row for are returned (no row
      * = no entitlement), keyed by leave_cat_id.
+     * $opt: as_of (date the request falls on, default today), include_pending
+     * (subtract Pending requests too — apply checks), exclude_leave_id.
      */
-    public static function getEmployeeLeaveBalance($empId, $resortId, $categoryId = null): array
+    public static function getEmployeeLeaveBalance($empId, $resortId, $categoryId = null, array $opt = []): array
     {
         // Memoised per request so a dashboard looping a whole department
         // doesn't re-read the same grid/category rows per employee.
         static $gridCache = [], $catCache = [];
 
         $emp = DB::table('employees')->where('id', $empId)->where('resort_id', $resortId)
-            ->first(['id', 'rank', 'benefit_grid_level', 'joining_date']);
+            ->first(['id', 'rank', 'benefit_grid_level', 'joining_date', 'created_at']);
         if (!$emp) {
             return [];
         }
@@ -7824,41 +7918,259 @@ class Common
             return [];
         }
 
-        $usedIn = fn($start, $end) => DB::table('employees_leaves')
-            ->where('emp_id', $empId)->where('status', 'Approved')
+        $asOf = Carbon::parse($opt['as_of'] ?? 'today')->startOfDay();
+        $leaves = DB::table('employees_leaves')
+            ->where('emp_id', $empId)->where('resort_id', $resortId)
+            ->whereIn('status', !empty($opt['include_pending']) ? ['Approved', 'Pending'] : ['Approved'])
             ->whereIn('leave_category_id', $catIds)
-            ->where(fn($q) => $q->whereBetween('from_date', [$start, $end])->orWhereBetween('to_date', [$start, $end]))
-            ->groupBy('leave_category_id')
-            ->selectRaw('leave_category_id, SUM(total_days) as d')
-            ->pluck('d', 'leave_category_id');
-        $now = Carbon::now();
-        $used = $usedIn($now->copy()->startOfYear()->toDateString(), $now->copy()->endOfYear()->toDateString());
-        $usedLastYear = $usedIn($now->copy()->subYear()->startOfYear()->toDateString(), $now->copy()->subYear()->endOfYear()->toDateString());
+            ->when(!empty($opt['exclude_leave_id']), fn($q) => $q->where('id', '!=', (int) $opt['exclude_leave_id']))
+            ->get(['leave_category_id', 'from_date', 'to_date', 'total_days', 'status'])
+            ->groupBy('leave_category_id');
 
         $out = [];
         foreach ($catIds as $id) {
             $cat = $catCache[$resortId][$id];
             $allocated = (float) $gridCache[$gridKey][$id];
-            $prorated = (float) self::prorateLeaveByJoiningDate($allocated, $emp->joining_date, $id);
-            $taken = (float) ($used[$id] ?? 0);
-            $carry = 0.0;
-            if (!empty($cat->carry_forward) && $cat->carry_forward != '0') {
-                $unused = max($prorated - (float) ($usedLastYear[$id] ?? 0), 0);
-                $carry = ($cat->carry_max !== null && $cat->carry_max !== '') ? min($unused, (int) $cat->carry_max) : $unused;
-            }
+            $b = self::leaveBucket($emp, $resortId, (int) $id, $cat, $allocated, $asOf, $leaves[$id] ?? collect());
             $out[$id] = [
                 'leave_cat_id'  => (int) $id,
                 'leave_type'    => $cat->leave_type,
                 'grade'         => $grade,
                 'rank'          => $emp->rank,
                 'allocated'     => $allocated,
-                'prorated'      => $prorated,
-                'used'          => $taken,
-                'carry_forward' => $carry,
-                'balance'       => round($prorated - $taken + $carry, 1),
+                'prorated'      => $b['earned'],
+                'used'          => $b['used'],
+                'pending'       => $b['pending'],
+                'carry_forward' => $b['carry_in'],
+                'period_start'  => $b['start'],
+                'period_end'    => $b['end'],
+                'balance'       => round($b['carry_in'] + $b['earned'] - $b['used'] - $b['pending'], 1),
             ];
         }
         return $out;
+    }
+
+    /**
+     * One leave category's numbers for the period $asOf falls in (leave rules 1-4).
+     * Annual Leave runs on work years (joining date -> day before the anniversary);
+     * other types on calendar years. Days used are counted in the period the leave's
+     * dates fall in (a leave crossing two periods is split by working days). Walking
+     * the periods oldest first, older days are used first: Annual Leave earned in one
+     * work year stays usable through the next work year, then lapses unless the leave
+     * type has carry forward on; other types only carry when carry forward is on.
+     * carry_max caps what is carried beyond that. Earned: past periods = full
+     * allocation (calendar: prorated in the joining year), the current period =
+     * prorateLeaveByJoiningDate (earned so far), future work years = 0, future
+     * calendar years = full.
+     */
+    private static function leaveBucket($emp, $resortId, int $catId, $cat, float $allocated, Carbon $asOf, $leaves): array
+    {
+        $today = Carbon::today();
+        $joining = !empty($emp->joining_date) ? Carbon::parse($emp->joining_date)->startOfDay() : null;
+        $annual = $joining && self::isAnnualLeaveCategory($catId);
+        $carryOn = !empty($cat->carry_forward) && $cat->carry_forward != '0';
+        $cap = fn($x) => ($cat->carry_max !== null && $cat->carry_max !== '') ? min($x, (float) $cat->carry_max) : $x;
+
+        // Period k: annual = joining + k years; calendar = year k.
+        $startOf = fn(int $k) => $annual ? $joining->copy()->addYearsNoOverflow($k) : Carbon::create($k, 1, 1)->startOfDay();
+        $endOf = fn(int $k) => $startOf($k + 1)->subDay();
+        $indexOf = fn(Carbon $d) => $annual ? (int) floor($joining->diffInYears($d, false)) : (int) $d->year;
+        $last = $indexOf($asOf->gt($today) ? $asOf : $today);
+        $asOfK = $indexOf($asOf);
+        // History starts at the employee's first period, but never more than one period before
+        // the system knew them (created_at) — older usage isn't recorded, so walking further
+        // back would carry forward years that never happened in the system.
+        // ponytail: walk is per call; fine for one employee, cache per request if a report loops thousands.
+        $first = $annual ? 0 : ($joining ? $joining->year : $asOfK - 1);
+        $known = $indexOf(Carbon::parse($emp->created_at ?? 'today'));
+        $first = max($first, min($known, $asOfK, $indexOf($today)) - 1);
+        if ($asOfK < $first) {
+            $first = $asOfK;
+        }
+
+        $used = $pending = [];
+        foreach ($leaves as $l) {
+            $from = Carbon::parse($l->from_date)->startOfDay();
+            $to = Carbon::parse($l->to_date)->startOfDay();
+            $k = $indexOf($from);
+            $parts = [$k => (float) $l->total_days];
+            if ($to->gt($endOf($k))) {
+                $firstPart = min((float) $l->total_days, (float) self::calculateLeaveWorkingDays($from, $endOf($k), $resortId));
+                $parts = [$k => $firstPart, $k + 1 => (float) $l->total_days - $firstPart];
+            }
+            foreach ($parts as $pk => $days) {
+                if ($l->status === 'Pending') {
+                    $pending[$pk] = ($pending[$pk] ?? 0) + $days;
+                } else {
+                    $used[$pk] = ($used[$pk] ?? 0) + $days;
+                }
+            }
+        }
+
+        $carryIn = 0.0;
+        $row = null;
+        for ($k = $first; $k <= max($last, $asOfK); $k++) {
+            $s = $startOf($k);
+            $e = $endOf($k);
+            if ($e->lt($joining ?? $s)) {
+                continue;
+            }
+            if ($s->lte($today) && $e->gte($today)) {
+                $earned = (float) self::prorateLeaveByJoiningDate($allocated, $emp->joining_date, $catId);
+            } elseif ($e->lt($today)) {
+                $earned = (!$annual && $joining && $joining->year === $k) ? round(($allocated / 12) * (13 - $joining->month), 1) : $allocated;
+                // A period before the system knew the employee counts only when it is the one
+                // right before today's (rule 3 / one year of carry); an older one would stack
+                // invented unused days through carry forward (reviewer: Unpaid 15 -> 45).
+                if ($k < $known && $k !== $indexOf($today) - 1) {
+                    $earned = 0.0;
+                }
+            } else {
+                $earned = $annual ? 0.0 : $allocated;
+            }
+            $u = $used[$k] ?? 0.0;
+            $p = $pending[$k] ?? 0.0;
+            if ($k === $asOfK) {
+                $row = ['earned' => $earned, 'used' => $u, 'pending' => $p, 'carry_in' => round($carryIn, 1),
+                    'start' => $s->toDateString(), 'end' => $e->toDateString()];
+            }
+            $spent = $u + $p;
+            $fromCarry = min($spent, $carryIn);
+            $leftEarned = max(0, $earned - ($spent - $fromCarry));
+            $leftCarry = $carryIn - $fromCarry;
+            $carryIn = $annual
+                ? $leftEarned + ($carryOn ? $cap($leftCarry) : 0)
+                : ($carryOn ? $cap($leftEarned + $leftCarry) : 0);
+        }
+
+        return $row ?? ['earned' => 0.0, 'used' => 0.0, 'pending' => 0.0, 'carry_in' => 0.0,
+            'start' => $startOf($asOfK)->toDateString(), 'end' => $endOf($asOfK)->toDateString()];
+    }
+
+    /**
+     * Shared apply-time leave checks (web + phone, new and edited requests).
+     * Returns an error message, or null when the request may go ahead:
+     * - Annual Leave only after 6 completed months of service (rule 2);
+     * - the category's "number of times per period" limit (Pending + Approved);
+     * - no day in the range already marked present;
+     * - enough balance in the period the dates fall in, Pending requests counted (rules 1-4).
+     * $excludeLeaveId = the leave being edited (not counted against itself).
+     */
+    public static function leaveApplyError($emp, $resortId, $category, $fromDate, $toDate, float $totalDays, $excludeLeaveId = null): ?string
+    {
+        $from = Carbon::parse($fromDate)->startOfDay();
+        $to = Carbon::parse($toDate)->startOfDay();
+
+        if (!empty($emp->joining_date) && self::isAnnualLeaveCategory($category->id)) {
+            $eligibleFrom = Carbon::parse($emp->joining_date)->startOfDay()->addMonthsNoOverflow(6);
+            if ($from->lt($eligibleFrom) || Carbon::today()->lt($eligibleFrom)) {
+                return 'Annual Leave can be applied for after 6 months of service, from ' . $eligibleFrom->format('d M Y') . '.';
+            }
+        }
+
+        $limit = (int) ($category->number_of_times ?? 0);
+        if ($limit > 0) {
+            $frequency = $category->frequency ?? 'Yearly';
+            $unit = ['Weekly' => 'Week', 'Monthly' => 'Month', 'Quarterly' => 'Quarter'][$frequency] ?? 'Year';
+            $periodStart = $from->copy()->{'startOf' . $unit}()->toDateString();
+            $periodEnd = $from->copy()->{'endOf' . $unit}()->toDateString();
+            $count = DB::table('employees_leaves')
+                ->where('emp_id', $emp->id)->where('resort_id', $resortId)
+                ->where('leave_category_id', $category->id)
+                ->whereIn('status', ['Pending', 'Approved'])
+                ->when($excludeLeaveId, fn($q) => $q->where('id', '!=', $excludeLeaveId))
+                ->where('from_date', '<=', $periodEnd)->where('to_date', '>=', $periodStart)
+                ->count();
+            if ($count >= $limit) {
+                return "You have reached the maximum number of applications ({$limit}) for {$category->leave_type} per {$frequency}. You cannot apply again in this period.";
+            }
+        }
+
+        $present = DB::table('parent_attendaces')
+            ->where('Emp_id', $emp->id)->where('resort_id', $resortId)
+            ->whereIn('Status', ['Present', 'On-Time', 'Late', 'HalfDay', 'ShortLeave'])
+            ->whereDate('date', '>=', $from->toDateString())->whereDate('date', '<=', $to->toDateString())
+            ->whereNotNull('CheckingTime')->where('CheckingTime', '!=', '')->where('CheckingTime', '!=', '00:00:00')
+            ->pluck('date')->map(fn($d) => Carbon::parse($d)->format('d/m/Y'))->implode(', ');
+        if ($present !== '') {
+            return "Cannot apply leave. Employee is already marked present on: {$present}";
+        }
+
+        $bal = self::getEmployeeLeaveBalance($emp->id, $resortId, $category->id,
+            ['as_of' => $from->toDateString(), 'include_pending' => true, 'exclude_leave_id' => $excludeLeaveId])[$category->id] ?? null;
+        if ($bal && $totalDays > $bal['balance']) {
+            return "You cannot apply for more days than your remaining balance in the {$category->leave_type} category. Available: " . max(0, $bal['balance']) . ' days.';
+        }
+        return null;
+    }
+
+    /** Final approval re-check (web + phone): the leave still fits the Approved balance of its own period. */
+    public static function leaveFinalBalanceError($leave): ?string
+    {
+        $bal = self::getEmployeeLeaveBalance($leave->emp_id, $leave->resort_id, $leave->leave_category_id,
+            ['as_of' => Carbon::parse($leave->from_date)->toDateString(), 'exclude_leave_id' => $leave->id])[$leave->leave_category_id] ?? null;
+        if ($bal && (float) $leave->total_days > $bal['balance']) {
+            return 'This leave can no longer be approved: only ' . max(0, $bal['balance']) . ' day(s) of ' . $bal['leave_type'] . ' are left for that period.';
+        }
+        return null;
+    }
+
+    /**
+     * Sick leave rules 7-8 (Employment Act s.42), one rule for web and phone: a medical
+     * certificate is needed when the spell — this request joined with Pending/Approved
+     * sick leave right before/after it (only Fridays and holidays between) — reaches 3
+     * counted days, or when the 15 certificate-free sick days of the work year are used.
+     * Certificate-free = sick leave with no attachment, no clinic step and no clinic
+     * certificate linked. Work year = the Annual Leave cycle of the start date (calendar
+     * year when no joining date).
+     */
+    public static function sickLeaveNeedsCertificate($emp, $resortId, $category, $fromDate, $toDate, float $totalDays, $excludeLeaveId = null): bool
+    {
+        if (stripos((string) $category->leave_type, 'sick') === false) {
+            return false;
+        }
+        $from = Carbon::parse($fromDate)->startOfDay();
+        $to = Carbon::parse($toDate)->startOfDay();
+        $holidays = self::leaveHolidayDates($resortId);
+        $sickIds = DB::table('leave_categories')->where('resort_id', $resortId)->where('leave_type', 'like', '%sick%')->pluck('id');
+        $sick = DB::table('employees_leaves')->where('emp_id', $emp->id)->where('resort_id', $resortId)
+            ->whereIn('leave_category_id', $sickIds)->whereIn('status', ['Pending', 'Approved'])
+            ->when($excludeLeaveId, fn($q) => $q->where('id', '!=', $excludeLeaveId))
+            ->get(['id', 'from_date', 'to_date', 'total_days', 'attachments']);
+
+        // The spell: walk outwards over non-counted days (Friday / holiday) to touching leaves.
+        $skip = fn(Carbon $d) => $d->isFriday() || isset($holidays[$d->toDateString()]);
+        $spell = $totalDays;
+        $used = [];
+        foreach ([-1, 1] as $dir) {
+            $edge = $dir < 0 ? $from->copy() : $to->copy();
+            while (true) {
+                $d = $edge->copy()->addDays($dir);
+                while ($skip($d)) {
+                    $d->addDays($dir);
+                }
+                $hit = $sick->first(fn($l) => !isset($used[$l->id]) && Carbon::parse($l->from_date)->startOfDay()->lte($d) && Carbon::parse($l->to_date)->startOfDay()->gte($d));
+                if (!$hit) {
+                    break;
+                }
+                $used[$hit->id] = true;
+                $spell += (float) $hit->total_days;
+                $edge = Carbon::parse($dir < 0 ? $hit->from_date : $hit->to_date)->startOfDay();
+            }
+        }
+        if ($spell >= 3) {
+            return true;
+        }
+
+        $cycle = !empty($emp->joining_date) ? self::annualLeaveCycle($emp->joining_date, $from) : null;
+        $yStart = $cycle ? $cycle['start'] : $from->copy()->startOfYear();
+        $yEnd = $cycle ? $cycle['end'] : $from->copy()->endOfYear();
+        $inYear = $sick->filter(fn($l) => empty($l->attachments)
+            && Carbon::parse($l->from_date)->betweenIncluded($yStart, $yEnd))->pluck('id');
+        $withCert = $inYear->isEmpty() ? collect() : DB::table('employees_leaves_status')->whereIn('leave_request_id', $inYear)->where('approver_rank', 12)->pluck('leave_request_id')
+            ->merge(DB::table('clinic_medical_certificate')->whereIn('leave_request_id', $inYear)->pluck('leave_request_id'));
+        $freeUsed = $sick->whereIn('id', $inYear->diff($withCert)->all())->sum('total_days');
+        return $freeUsed + $totalDays > 15;
     }
 
     /**
@@ -8170,14 +8482,39 @@ class Common
             ->filter()->flip()->map(fn () => true)->all();
     }
 
-    public static function calculateLeaveWorkingDays($fromDate, $toDate): int
+    /**
+     * Holidays that don't count as leave days for one organization (leave rule 6):
+     * the organization's own list (Time & Attendance, resortholidays) wins; the
+     * Super-admin list is used only for a year in which the organization has added none.
+     * No $resortId = Super-admin list (old behaviour). 'Y-m-d' => true.
+     */
+    public static function leaveHolidayDates($resortId = null): array
+    {
+        $global = self::publicHolidayDates();
+        if (!$resortId) {
+            return $global;
+        }
+        $own = DB::table('resortholidays')->where('resort_id', $resortId)->pluck('PublicHolidaydate')
+            ->map(function ($d) {
+                try { return \Carbon\Carbon::parse(trim((string) $d))->format('Y-m-d'); } catch (\Exception $e) { return null; }
+            })->filter()->flip()->map(fn () => true)->all();
+        $ownYears = array_flip(array_map(fn ($d) => substr($d, 0, 4), array_keys($own)));
+        foreach ($global as $d => $_) {
+            if (!isset($ownYears[substr($d, 0, 4)])) {
+                $own[$d] = true;
+            }
+        }
+        return $own;
+    }
+
+    public static function calculateLeaveWorkingDays($fromDate, $toDate, $resortId = null): int
     {
         $fromDate = $fromDate instanceof \Carbon\Carbon ? $fromDate : \Carbon\Carbon::parse($fromDate);
         $toDate = $toDate instanceof \Carbon\Carbon ? $toDate : \Carbon\Carbon::parse($toDate);
 
         $rangeStart = $fromDate->format('Y-m-d');
         $rangeEnd = $toDate->format('Y-m-d');
-        $holidayLookup = array_filter(self::publicHolidayDates(), fn ($d) => $d >= $rangeStart && $d <= $rangeEnd, ARRAY_FILTER_USE_KEY);
+        $holidayLookup = array_filter(self::leaveHolidayDates($resortId), fn ($d) => $d >= $rangeStart && $d <= $rangeEnd, ARRAY_FILTER_USE_KEY);
 
         $totalDays = 0;
         $cursor = $fromDate->copy();
@@ -8511,7 +8848,11 @@ class Common
                 $LeaveCategory          = LeaveCategory::where('resort_id', $resort_id)->get(['leave_type']);
                 $DutyRoster             = DutyRoster::join('duty_roster_entries as t2', 't2.Emp_id', '=', 'duty_rosters.Emp_id')
                                             ->join('shift_settings as t1', 't1.id', '=', 't2.Shift_id')
-                                            ->leftJoin('child_attendaces as t3', 't3.Parent_attd_id', '=', 't2.id')
+                                            // punches hang on parent_attendaces, not on the roster row: matching t2.id showed another person's location
+                                            ->leftJoin('parent_attendaces as pa', function ($join) {
+                                                $join->on('pa.Emp_id', '=', 't2.Emp_id')->on('pa.date', '=', 't2.date');
+                                            })
+                                            ->leftJoin('child_attendaces as t3', 't3.Parent_attd_id', '=', 'pa.id')
                                             ->whereBetween('t2.date', [$startOfMonth, $endOfMonth])
                                             // ->where('duty_rosters.Year', '=', $startOfMonth->format('Y'))
                                             ->where('t1.resort_id', '=', $resort_id)
@@ -8520,7 +8861,7 @@ class Common
                                             ->groupBy('t2.id')
                                             ->get([
                                                 't2.Status', 't2.CheckInCheckOut_Type','t2.id as Attd_id', 't2.Emp_id', 't2.date', 't2.Shift_id', 'duty_rosters.DayOfDate',
-                                                't1.ShiftName', 'OverTime', 't1.StartTime', 't1.EndTime', 't2.DayWiseTotalHours','t2.CheckingTime','t2.CheckingOutTime','t3.InTime_Location','t3.OutTime_Location'
+                                                't1.ShiftName', 't2.OverTime', 't1.StartTime', 't1.EndTime', 't2.DayWiseTotalHours','t2.CheckingTime','t2.CheckingOutTime','t3.InTime_Location','t3.OutTime_Location'
                                             ])
                                             ->map(function ($roster)    use ($LeaveCategory,$resort_id) {
 
@@ -9968,40 +10309,25 @@ class Common
         	return $totalCost;
         }
 	}
+    /**
+     * Audit 2026-12-23 C2 (rule 9): the next case number counts every row ever written — soft-deleted ones too
+     * (the unique index covers them) — so a number is never handed out twice; was "newest visible row + 1",
+     * which re-issued a deleted case's number and failed every filing after it. lockForUpdate serialises two
+     * filings when the caller is inside a transaction (both callers are). One sequence across organizations:
+     * the unique index and the string lookups on these numbers (witnesses, investigation entries) are global.
+     */
     public static function getGriveanceID()
     {
-        $predefinedCode = 0;
-        $grievance = GrivanceSubmissionModel::orderBy('id', 'desc')->first();
-        if (!$grievance) {
-            $predefinedCode = 1;
-        } else {
-
-
-            $lastCode = explode("-", $grievance->Grivance_id );
-
-            $predefinedCode = (int)$lastCode[1] + 1;
-        }
-
-        $Grivance = "GR-" . str_pad($predefinedCode, 4, "0", STR_PAD_LEFT);
-
-        return $Grivance;
+        $last = (int) GrivanceSubmissionModel::withTrashed()->lockForUpdate()
+            ->max(DB::raw("CAST(SUBSTRING_INDEX(Grivance_id, '-', -1) AS UNSIGNED)"));
+        return "GR-" . str_pad($last + 1, 4, "0", STR_PAD_LEFT);
     }
 
     public static function getDisciplinaryID()
     {
-        $predefinedCode = 0;
-        $grievance = disciplinarySubmit::orderBy('id', 'desc')->first();
-        if (!$grievance)
-        {
-            $predefinedCode = 1;
-        }
-        else
-        {
-            $lastCode = explode("-", $grievance->Disciplinary_id);
-            $predefinedCode = (int)$lastCode[1] + 1;
-        }
-        $Grivance = "Disciplinary-" . str_pad($predefinedCode, 4, "0", STR_PAD_LEFT);
-        return $Grivance;
+        $last = (int) disciplinarySubmit::lockForUpdate()
+            ->max(DB::raw("CAST(SUBSTRING_INDEX(Disciplinary_id, '-', -1) AS UNSIGNED)"));
+        return "Disciplinary-" . str_pad($last + 1, 4, "0", STR_PAD_LEFT);
     }
     public static function PartOfCommitteeMember($id,$resort_id)
     {
@@ -10067,6 +10393,9 @@ class Common
         $empId = $employee->id ?? 0;
         $isGm = $employee && (int) $employee->rank === 8;
         $committeeIds = GrievanceCommitteeMemberChild::where('Committee_Member_Id', $empId)->pluck('Parent_id');
+        // Audit 2026-12-23 H6 (rule 3): the complainant never opens their own case through a committee seat.
+        $query->where(fn ($q) => $q->whereNull('grivance_submission_models.Employee_id')
+            ->orWhere('grivance_submission_models.Employee_id', '!=', $empId));
         return $query->where(function ($q) use ($isGm, $committeeIds) {
             $q->whereIn('grivance_submission_models.id', GrivanceInvestigationModel::whereIn('Committee_id', $committeeIds)->select('Grievance_s_id'))
               ->orWhereIn('grivance_submission_models.Committee_id', $committeeIds);
@@ -10874,10 +11203,14 @@ class Common
         // wrong-recipient bug went unnoticed for weeks. Strip and log
         // anything that doesn't resolve to a real employee instead of
         // dropping the whole batch.
-        $validIds = Employee::whereIn('id', (array) $sendto)->pluck('id')->all();
+        // Chat/notifications audit M4 (rule 9): and only employees of this organization who are still working.
+        $validIds = Employee::whereIn('id', (array) $sendto)
+            ->when($resortId && !is_array($resortId), fn ($q) => $q->where('resort_id', $resortId))
+            ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)
+            ->pluck('id')->all();
         $invalidIds = array_diff((array) $sendto, $validIds);
         if (!empty($invalidIds)) {
-            \Log::error('sendMobileNotification: $sendto contains id(s) not present in employees table — likely a resort_admins.id or other wrong id-domain', [
+            \Log::error('sendMobileNotification: $sendto contains id(s) that are not working employees of this organization (wrong id-domain, other organization, or left)', [
                 'module' => $module,
                 'invalid_ids' => array_values($invalidIds),
                 'resort_id' => $resortId,
@@ -11460,7 +11793,7 @@ class Common
 
             $uploadResult = StorageHelper::disk()->put($path, $uploadContent, [
                 'ContentType' => 'application/octet-stream',
-                'ContentDisposition' => 'inline; filename="' . $originalName . '"'
+                'ContentDisposition' => 'inline; filename="' . str_replace(['"', "\r", "\n", '\\'], '', $originalName) . '"' // FM L3
             ]);
 
             if (!$uploadResult) {
@@ -13009,6 +13342,76 @@ class Common
     }
 
     /**
+     * SOS approvers (SOS rule 1, audit C2): the active employees an organization named in SOS configuration
+     * (sos_approvers). Until it names any, everyone whose position title contains "security manager" in any
+     * case (e.g. "SAFETY & SECURITY MANAGER"), so an organization is never left with nobody. employees.id list.
+     * The single source for the trigger alert, the sos.manager middleware, and the web/report checks.
+     */
+    public static function sosApproverIds($resortId): array
+    {
+        if (!$resortId) return [];
+        $ids = \Illuminate\Support\Facades\Schema::hasTable('sos_approvers')
+            ? DB::table('sos_approvers as a')->join('employees as e', 'e.id', '=', 'a.employee_id')
+                ->where('a.resort_id', $resortId)->where('e.resort_id', $resortId)->where('e.status', 'Active')
+                ->pluck('e.id')->all()
+            : [];
+        if (!$ids) {
+            $ids = Employee::join('resort_positions as rp', 'employees.Position_id', '=', 'rp.id')
+                ->where('employees.resort_id', $resortId)->where('employees.status', 'Active')
+                ->whereRaw('LOWER(rp.position_title) LIKE ?', ['%security manager%'])
+                ->pluck('employees.id')->all();
+        }
+        return array_values(array_unique(array_map('intval', $ids)));
+    }
+
+    /** HR head = HOD/EXCOM of the HR department; SOS rule 2 gives them approve rights once an alert escalates. */
+    public static function sosHrHeadIds($resortId): array
+    {
+        $hrDepts = $resortId ? self::hrDepartmentIds($resortId) : [];
+        return $hrDepts ? Employee::where('resort_id', $resortId)->whereIn('Dept_id', $hrDepts)->whereIn('rank', [1, 2])
+            ->where('status', 'Active')->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+    }
+
+    /**
+     * May act on an SOS (approve/reject/dispatch/close, archive, mass instruction): master/super admin,
+     * a named approver, or the HR head. $includeHrHead=false = named approvers only (configuration screen).
+     */
+    public static function isSosApprover($resortAdmin, bool $includeHrHead = true): bool
+    {
+        if (!$resortAdmin) return false;
+        if (($resortAdmin->type ?? null) === 'super' || (int) ($resortAdmin->is_master_admin ?? 0) === 1) return true;
+        $employee = $resortAdmin->GetEmployee ?? null;
+        if (!$employee) return false;
+        $ids = self::sosApproverIds($employee->resort_id);
+        if ($includeHrHead) $ids = array_merge($ids, self::sosHrHeadIds($employee->resort_id));
+        return in_array((int) $employee->id, $ids, true);
+    }
+
+    /**
+     * SOS rule 8: an employee's live position during an SOS is visible only to approvers, Security staff,
+     * the HR head and the GM (plus master/super admin).
+     */
+    public static function canSeeSosPositions($resortAdmin): bool
+    {
+        if (self::isSosApprover($resortAdmin)) return true;
+        $employee = $resortAdmin->GetEmployee ?? null;
+        return $employee && ((int) $employee->rank === 8 || self::isSecurityDepartment($employee->Dept_id ?? null));
+    }
+
+    /** An approved SOS that is still open — the "live" SOS of rules 3, 5 and 7. */
+    public static function isSosLive($sos): bool
+    {
+        return $sos && $sos->sos_approved_by && in_array($sos->status, self::sosOpenStatuses(), true);
+    }
+
+    /** Closing status for an SOS: a drill stays a drill to the end (rule 4). */
+    public static function sosClosedStatusFor($sos, bool $rejected = false): string
+    {
+        $drill = (bool) ($sos->is_drill ?? false);
+        return $rejected ? ($drill ? 'Drill-Rejected' : 'Rejected') : ($drill ? 'Drill-Completed' : 'Completed');
+    }
+
+    /**
      * Notify every approver in a boarding-pass approval flow that a request
      * is awaiting them — same flow/notify logic BoardingPassController's own
      * boardingPassAdd() uses, extracted so LeaveController's identical
@@ -13469,6 +13872,12 @@ class Common
         if (!$employee) {
             return false;
         }
+        // FM M4 (rule 8): the File Permission screen belongs to the HR head whatever the page ticks say (its controller
+        // refuses everyone else).
+        if (in_array($routeName, ['FileManage.Permission', 'FileManage.GetPermissionfile', 'FileManage.StoreFilePermission', 'FileManage.SearchPermissionfile'], true)
+            && self::isFileManagementPrivileged($employee)) {
+            return true;
+        }
         $Position_id = $employee->Position_id;
         $Resort_id   = $employee->resort_id;
         $permission_id = $permission_id;
@@ -13839,6 +14248,9 @@ class Common
         return '+' . $digits;
     }
 
+    /** FM rule 9: largest upload (KB) on web and mobile File Management; empty (0-byte) files are refused too. */
+    public const UPLOAD_MAX_KB = 20480;
+
     /**
      * File types any employee may upload as a document/attachment: no HTML, SVG, XML, scripts or executables.
      * Verify-2: + drawings/maps/diagrams (dwg, dxf, kmz, vsd, vsdx), Apple/Open office (pages, numbers, key, odp)
@@ -14015,6 +14427,24 @@ class Common
      * $records: attendance rows (models/objects/arrays with date + Status) for ONE employee.
      */
     /**
+     * [start, end] of the payroll period holding $date: cutoff+1 of one month to the cutoff of the next, the
+     * cutoff clamped to the month's length — the rule the payroll run's period list uses. Final settlement
+     * uses it too so a leaver's month is the same window the run pays (was cutoff → cutoff−1, and addMonth()
+     * overflowed a month-end date into a 59-day window).
+     */
+    public static function payrollPeriodContaining($date, int $cutoffDay): array
+    {
+        $cut = fn (Carbon $month) => $month->copy()->day(min($cutoffDay, $month->daysInMonth));
+        $d = Carbon::parse($date)->startOfDay();
+        $end = $cut($d->copy()->startOfMonth());
+        if ($d->gt($end)) {
+            $end = $cut($d->copy()->startOfMonth()->addMonthNoOverflow());
+        }
+        $start = $cut($end->copy()->startOfMonth()->subMonthNoOverflow())->addDay();
+        return [$start, $end];
+    }
+
+    /**
      * Roster lookups a payroll calculation needs, loaded once per run.
      * A check-in always writes 'Present' and nothing writes DayOff/Absent
      * attendance rows, so pay code that counted only those rows never paid a
@@ -14035,6 +14465,7 @@ class Common
             'break_minutes' => DB::table('break_attendaces')->whereIn('Parent_attd_id', $attendanceIds)->where('Total_Break_Time', '!=', '')
                 ->get(['Parent_attd_id', 'Total_Break_Time'])->groupBy('Parent_attd_id')
                 ->map(fn ($rows) => $rows->sum(fn ($b) => $toMinutes($b->Total_Break_Time))),
+            'break_included' => self::attendanceSettings($resortId)['break_included_in_shift'], // QA M5-H4 (rule 1)
         ];
     }
 
@@ -14077,7 +14508,8 @@ class Common
             return 1.0;
         }
         [$h, $m] = array_pad(explode(':', (string) $hours), 2, 0);
-        $onShift = (int) $h * 60 + (int) $m + ($context['break_minutes'][data_get($rec, 'id')] ?? 0);
+        // Shift hours include the break (rule 1, default): time on shift = net + breaks. Otherwise the shift is work only.
+        $onShift = (int) $h * 60 + (int) $m + (($context['break_included'] ?? true) ? ($context['break_minutes'][data_get($rec, 'id')] ?? 0) : 0);
         return min(1.0, $onShift / max(1, $context['shift_minutes'][data_get($rec, 'Shift_id')] ?? 480));
     }
 
@@ -14098,6 +14530,74 @@ class Common
             }
         }
         return $count;
+    }
+
+    /**
+     * Payroll rule 5: 'friday' for a Friday, 'holiday' for a national public holiday or the organization's own
+     * declared holiday, otherwise null. Shared by the Permanent run, the Casual run and the dashboard estimate.
+     */
+    public static function payrollPremiumDay(int $resortId, $date): ?string
+    {
+        $d = Carbon::parse($date);
+        if ($d->isFriday()) {
+            return 'friday';
+        }
+        // Called for every attendance row of a run: load the holiday lists once per application instance (one request,
+        // one test) instead of two queries per row.
+        static $cache = null;
+        $cache ??= new \WeakMap();
+        $c = $cache[app()] ?? ['national' => self::publicHolidayDates(), 'own' => []];
+        $c['own'][$resortId] ??= DB::table('resortholidays')->where('resort_id', $resortId)->whereNotNull('PublicHolidaydate')
+            ->pluck('PublicHolidaydate')->mapWithKeys(fn ($h) => [Carbon::parse($h)->format('Y-m-d') => true])->all();
+        $cache[app()] = $c;
+        $ymd = $d->format('Y-m-d');
+        return isset($c['national'][$ymd]) || isset($c['own'][$resortId][$ymd]) ? 'holiday' : null;
+    }
+
+    /**
+     * Payroll rules 5-7, 13 and 16 (product owner) for one employee:
+     * - overtime: approved overtime is paid. The Benefit Grid wins over the profile's entitled_overtime switch
+     *   (a grade whose grid says overtime 'n/a' gets none); ranks in payroll.ot_exempt_ranks (manager and above by
+     *   default) get none either.
+     * - premium_day: a worked Friday / declared holiday earns the extra 0.5x on the shift (salary already pays 1x).
+     *   Exempt ranks only when payroll.exempt_holiday_work is 'pay' (default 'day_off' = replacement day, not paid).
+     * - premium_rates: overtime on a Friday / holiday is paid at the Friday / holiday rate. Casuals and interns are
+     *   outside the 1.5x rule (rule 6), so both premium flags are false for them.
+     *
+     * @return array{overtime: bool, premium_day: bool, premium_rates: bool}
+     */
+    public static function payrollOtEntitlement($employee): array
+    {
+        $permanent = self::manningCategory((string) ($employee->employment_type ?? '')) === 'Permanent';
+        $grade = self::resolveEmpGrade($employee->resort_id, $employee->rank, $employee->benefit_grid_level ?? null);
+        $gridOvertime = $grade ? \App\Models\ResortBenifitGrid::where('resort_id', $employee->resort_id)
+            ->where('emp_grade', $grade)->where('status', 'Active')->value('overtime') : null;
+        $exempt = in_array((int) $employee->rank, array_map('intval', (array) \App\Services\Policy\PolicyResolver::get('payroll.ot_exempt_ranks', $employee)), true);
+
+        return [
+            'overtime' => !$exempt && ($gridOvertime === null || $gridOvertime === 'yes'),
+            'premium_day' => $permanent && (!$exempt || \App\Services\Policy\PolicyResolver::get('payroll.exempt_holiday_work', $employee) === 'pay'),
+            'premium_rates' => $permanent,
+        ];
+    }
+
+    /**
+     * Advance / loan instalments a payroll run may recover (rules 2 and 3): still Pending, due on or before the
+     * period end (a month with no run is collected by the next one), from advances HR, Finance and GM have all
+     * approved. Oldest first. `currency` is payroll_advance.currency — empty means USD, the rule the reschedule
+     * screen already uses. payroll_recovery_schedule has no resort_id: callers pass their own resort's employee ids.
+     */
+    public static function recoverableInstalments(array $employeeIds, string $periodEnd): \Illuminate\Support\Collection
+    {
+        return DB::table('payroll_recovery_schedule as rs')
+            ->join('payroll_advance as pa', 'pa.id', '=', 'rs.payroll_advance_id')
+            ->whereIn('rs.employee_id', $employeeIds ?: [0])
+            ->where('rs.status', 'Pending')
+            ->whereDate('rs.repayment_date', '<=', $periodEnd)
+            ->where('pa.hr_status', 'Approved')->where('pa.finance_status', 'Approved')->where('pa.gm_status', 'Approved')
+            ->orderBy('rs.repayment_date')->orderBy('rs.id')
+            ->get(['rs.id', 'rs.employee_id', 'rs.amount', 'rs.repayment_date',
+                DB::raw("COALESCE(NULLIF(pa.currency, ''), 'USD') as currency")]);
     }
 
     /**
@@ -14697,8 +15197,13 @@ class Common
      * @param string $expectedOvertime Expected overtime from roster (HH:MM format, e.g., "02:00")
      * @return array Array of overtime entries to be created
      */
-    public static function calculateOvertimeEntries($checkInTime, $checkOutTime, $shiftStartTime, $shiftEndTime, $date, $breakData = [], $expectedOvertime = '00:00')
+    public static function calculateOvertimeEntries($checkInTime, $checkOutTime, $shiftStartTime, $shiftEndTime, $date, $breakData = [], $expectedOvertime = '00:00', $resortId = null)
     {
+        // QA M5-H4/M3 (rules 1-2): the organization's break rule and minimum overtime (see attendanceSettings()).
+        $settings = self::attendanceSettings($resortId);
+        if ($settings['break_included_in_shift']) {
+            $breakData = []; // the break is part of the shift's hours, so it doesn't reduce time worked against the shift
+        }
 
         $overtimeEntries = [];
 
@@ -14726,12 +15231,19 @@ class Common
         $shiftEndDateTime = Carbon::createFromFormat('Y-m-d H:i', $date . ' ' . $shiftEndTime);
 
         // Handle overnight shifts (end time < start time means next day)
-        if ($shiftEndCarbon->lt($shiftStartCarbon)) {
+        $overnightShift = $shiftEndCarbon->lt($shiftStartCarbon);
+        if ($overnightShift) {
             $shiftEndDateTime->addDay();
+            // QA M5-H3 (rule 4): the day is the date the shift starts, so a check-in after midnight (before the
+            // night shift's end) is a late arrival on that night, not hours before the day's shift.
+            if ($checkInCarbon->lt($shiftStartCarbon) && $checkInCarbon->lte($shiftEndCarbon)) {
+                $checkInDateTime->addDay();
+                $checkOutDateTime->addDay();
+            }
         }
 
         // Handle check-out on next day
-        if ($checkOutCarbon->lt($checkInCarbon)) {
+        if ($checkOutDateTime->lt($checkInDateTime)) {
             $checkOutDateTime->addDay();
         }
 
@@ -14750,11 +15262,16 @@ class Common
         $breakPeriods = [];
         if (!empty($breakData)) {
             foreach ($breakData as $break) {
+                $break = (object) $break; // callers pass models' toArray() rows as well as objects
                 if (!empty($break->Break_OutTime) && !empty($break->Break_InTime)) {
                     $breakOutTime = substr($break->Break_OutTime, 0, 5);
                     $breakInTime = substr($break->Break_InTime, 0, 5);
                     $breakOut = Carbon::createFromFormat('Y-m-d H:i', $date . ' ' . $breakOutTime);
                     $breakIn = Carbon::createFromFormat('Y-m-d H:i', $date . ' ' . $breakInTime);
+                    if ($breakOut->lt($checkInDateTime)) { // a break after midnight on a night shift (QA M5-H3)
+                        $breakOut->addDay();
+                        $breakIn->addDay();
+                    }
 
                     // Handle break spanning to next day
                     if ($breakIn->lt($breakOut)) {
@@ -15002,6 +15519,12 @@ class Common
             }
         }
 
+        // QA M5-M3 (rule 2): extra time below the organization's minimum creates no overtime request.
+        $totalOvertime = array_sum(array_map(fn ($e) => self::timeFormatToMinutes($e['total_time']), $overtimeEntries));
+        if ($totalOvertime < $settings['ot_minimum_minutes']) {
+            return [];
+        }
+
         // Mark as split if both before and after shift overtime exist
         if (count($overtimeEntries) > 1) {
             foreach ($overtimeEntries as &$entry) {
@@ -15109,6 +15632,43 @@ class Common
     }
 
     /**
+     * QA M5-N1: the organization's Time & Attendance rules (Settings › Policies, module "attendance").
+     * break_included_in_shift: true = a shift's hours include the break (time on shift counts), false = the shift
+     * is work only and the break comes on top. ot_minimum_minutes: less extra time than this is not overtime.
+     * Overtime, the day's hours (payrollDayFraction) and payroll all read this one place.
+     */
+    public static function attendanceSettings($resortId = null): array
+    {
+        $get = function ($key, $default) use ($resortId) {
+            try {
+                $v = \App\Services\Policy\PolicyResolver::get($key, null, null, $resortId ? (int) $resortId : null);
+            } catch (\Throwable $e) {
+                return $default; // definition not migrated yet
+            }
+            return ($v === null || $v === '') ? $default : $v;
+        };
+        return [
+            'break_included_in_shift' => filter_var($get('attendance.break_included_in_shift', true), FILTER_VALIDATE_BOOLEAN),
+            'ot_minimum_minutes'      => max(0, (int) $get('attendance.ot_minimum_minutes', 15)),
+        ];
+    }
+
+    /**
+     * QA M5-M2 (rule 6): the employee punched this day themselves (the row was created under their own login), so a
+     * manager may not overwrite it by marking it — real times are fixed with "edit times".
+     */
+    public static function attendanceIsOwnPunch($parentAttendance): bool
+    {
+        if (!$parentAttendance || empty($parentAttendance->CheckingTime) || empty($parentAttendance->created_by)) {
+            return false;
+        }
+        return (int) $parentAttendance->created_by === (int) \App\Models\Employee::whereKey($parentAttendance->Emp_id)->value('Admin_Parent_id');
+    }
+
+    /** Attendance statuses that mean the day was not worked, so it carries no payable overtime (QA M5-C2). */
+    public const ATTENDANCE_NOT_WORKED = ['Absent', 'FullDayLeave', 'Sick'];
+
+    /**
      * Payroll pays overtime from parent_attendaces.OverTime/OTStatus, but the
      * T&A overtime screens approve employee_overtimes rows — so OT approved
      * there was never paid. Call after any status decision on the entries a
@@ -15117,14 +15677,28 @@ class Common
      * nothing decided yet → left blank, as before. Pre-planned entries (no
      * parent_attendance_id) are a plan, not worked time, and never count.
      */
-    public static function syncAttendanceOvertime($parentAttendanceId, $approverAdminId): void
+    public static function syncAttendanceOvertime($parentAttendanceId, $approverAdminId, bool $clearWhenEmpty = false): void
     {
         if (!$parentAttendanceId) {
             return;
         }
+        $clear = fn () => \App\Models\ParentAttendace::where('id', $parentAttendanceId)->update(['OverTime' => null, 'OTStatus' => null, 'OTApproved_By' => null]);
+        // QA M5-C2 (rule 6): a day that is no longer worked (Absent, full-day leave, sick) has no overtime to pay.
+        // DayOff is kept: work on a day off is paid as holiday overtime (payroll classifies it that way).
+        if (in_array(\App\Models\ParentAttendace::whereKey($parentAttendanceId)->value('Status'), self::ATTENDANCE_NOT_WORKED, true)) {
+            \App\Models\EmployeeOvertime::where('parent_attendance_id', $parentAttendanceId)->where('status', 'pending')
+                ->update(['status' => 'rejected', 'rejection_reason' => 'The day was not worked (absent or on leave).']);
+            $clear();
+            return;
+        }
         $entries = \App\Models\EmployeeOvertime::where('parent_attendance_id', $parentAttendanceId)->get(['status', 'total_time']);
         if ($entries->isEmpty()) {
-            return; // OT on this day, if any, came from the older attendance-row flows — leave it to them
+            // Callers that just deleted this day's entries pass $clearWhenEmpty: the old approved total must go with them.
+            // Otherwise OT on this day, if any, came from the older attendance-row flows — leave it to them.
+            if ($clearWhenEmpty) {
+                $clear();
+            }
+            return;
         }
         $minutes = fn ($status) => $entries->where('status', $status)->sum(function ($e) {
             [$h, $m] = array_pad(explode(':', (string) $e->total_time), 2, 0);
@@ -15169,6 +15743,7 @@ class Common
             $manager = \App\Models\Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
                 ->leftJoin('resort_positions as rp2', 'rp2.id', '=', 'employees.Position_id')
                 ->where('employees.id', $vacancy->reporting_to)
+                ->where('employees.resort_id', $resortId)   // TA audit H10: never another organization's employee
                 ->selectRaw("CONCAT(ra.first_name, ' ', ra.last_name) as manager_name, rp2.position_title as manager_title")
                 ->first();
             if ($manager) {
@@ -15524,6 +16099,81 @@ class Common
         return $result;
     }
 
+    /**
+     * L&D rule 6: programs each employee has completed. A schedule of program P is complete for an
+     * employee when the days marked Present or Late reach the organization's attendance threshold %
+     * (Learning Configuration) of the schedule's days; every day when no threshold is set.
+     * Returns [employee_id => [program_id, ...]] (only employees with at least one completion).
+     */
+    public static function learningProgramCompletions(int $resortId, array $employeeIds, ?array $programIds = null): array
+    {
+        if (empty($employeeIds) || ($programIds !== null && empty($programIds))) {
+            return [];
+        }
+        $threshold = (float) (\App\Models\AttendanceParameters::where('resort_id', $resortId)->value('threshold_percentage') ?: 100);
+
+        $rows = DB::table('training_attendance as ta')
+            ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
+            ->where('ts.resort_id', $resortId)
+            ->whereIn('ta.employee_id', $employeeIds)
+            ->whereIn('ta.status', ['Present', 'Late'])
+            ->when($programIds !== null, fn ($q) => $q->whereIn('ts.training_id', $programIds))
+            ->groupBy('ta.employee_id', 'ts.id', 'ts.training_id', 'ts.start_date', 'ts.end_date')
+            ->selectRaw('ta.employee_id, ts.training_id, ts.start_date, ts.end_date, COUNT(DISTINCT ta.attendance_date) as attended')
+            ->get();
+
+        $done = [];
+        foreach ($rows as $r) {
+            $days = ($r->start_date && $r->end_date)
+                ? max(1, (int) Carbon::parse($r->start_date)->startOfDay()->diffInDays(Carbon::parse($r->end_date)->startOfDay(), false) + 1)
+                : 1;
+            if ($r->attended * 100 >= $threshold * $days) {
+                $done[(int) $r->employee_id][(int) $r->training_id] = (int) $r->training_id;
+            }
+        }
+        return array_map('array_values', $done);
+    }
+
+    /**
+     * L&D rule 7: a mandatory training's clock starts at the joining date for new joiners and at
+     * the rule's creation date for staff who joined before the rule existed.
+     */
+    public static function mandatoryTrainingStart($joiningDate, $ruleCreatedAt): Carbon
+    {
+        $joined = $joiningDate ? Carbon::parse($joiningDate)->startOfDay() : Carbon::today();
+        $created = $ruleCreatedAt ? Carbon::parse($ruleCreatedAt)->startOfDay() : null;
+        return ($created && $created->gt($joined)) ? $created : $joined;
+    }
+
+    /**
+     * L&D rule 5: the one attendance-date rule for all four marking screens (web bulk, web per-day,
+     * trainer phone, L&D manager phone). The day must be inside the training dates and not in the
+     * future; marking after the training has ended is a correction that needs HR / the L&D manager
+     * (canManageLearning, or the master admin) and a reason. Returns the refusal text, or null if allowed.
+     */
+    public static function learningAttendanceDateError($schedule, string $date, $employee, ?string $reason, bool $isAdmin = false): ?string
+    {
+        $start = $schedule->start_date ? Carbon::parse($schedule->start_date)->format('Y-m-d') : null;
+        $end = $schedule->end_date ? Carbon::parse($schedule->end_date)->format('Y-m-d') : null;
+        $today = Carbon::today()->format('Y-m-d');
+
+        if (($start && $date < $start) || ($end && $date > $end)) {
+            return 'Attendance can only be marked for a day within the training dates.';
+        }
+        if ($date > $today) {
+            return 'Attendance cannot be marked for a future day.';
+        }
+        if ($end && $end < $today) {
+            if (!$isAdmin && !self::canManageLearning($employee)) {
+                return 'The training has ended. Only the L&D manager or HR can correct its attendance.';
+            }
+            if (trim((string) $reason) === '') {
+                return 'A reason is required to correct attendance after the training has ended.';
+            }
+        }
+        return null;
+    }
+
 
     // ---- People AI wave A: payroll rates / formulas (F2) ----
 
@@ -15556,14 +16206,24 @@ class Common
     public static function ewtBrackets(?int $resortId = null): \Illuminate\Support\Collection
     {
         $custom = $resortId ? \App\Services\Policy\PolicyResolver::get('payroll.ewt_brackets', null, null, $resortId) : null;
-        if (is_array($custom) && $custom) {
-            return collect($custom)->map(fn ($b) => (object) [
+        $brackets = is_array($custom) && $custom
+            ? collect($custom)->map(fn ($b) => (object) [
                 'min_salary' => (float) ($b['min'] ?? $b['min_salary'] ?? 0),
                 'max_salary' => isset($b['max']) || isset($b['max_salary']) ? (float) ($b['max'] ?? $b['max_salary']) : null,
                 'tax_rate' => (float) ($b['rate'] ?? $b['tax_rate'] ?? 0),
-            ])->sortBy('min_salary')->values();
+            ])->sortBy('min_salary')->values()
+            : DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+        // Payroll QA L3: brackets are written 0-60,000 / 60,001-100,000, which left the rufiyaa between them untaxed
+        // (and every higher bracket short by one). A bracket that starts within 1 of the previous one's end starts
+        // exactly there, so the bands are continuous. Real gaps (> 1) are left as entered.
+        $prevMax = null;
+        foreach ($brackets as $bracket) {
+            if ($prevMax !== null && $bracket->min_salary > $prevMax && $bracket->min_salary - $prevMax <= 1) {
+                $bracket->min_salary = $prevMax;
+            }
+            $prevMax = $bracket->max_salary === null ? null : (float) $bracket->max_salary;
         }
-        return DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+        return $brackets;
     }
 
     /**

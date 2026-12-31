@@ -157,6 +157,9 @@ class FileManagementController extends Controller
         $current = $folder;
         $depth = 0;
         while ($current && $depth < 50) {
+            if ($current->is_system_generated) {
+                return false; // FM C1 (rule 2): system attachment folders are the HR head's
+            }
             if ($current->id === $ownRootId || in_array($current->id, $sharedFolderIds, true)) {
                 return true;
             }
@@ -166,10 +169,30 @@ class FileManagementController extends Controller
         return false;
     }
 
-    /** Write actions (create/upload/rename/delete) are restricted to the employee's own tree — shares here are read-only. */
+    /**
+     * Write actions (create/upload/rename/delete) are restricted to the employee's own tree — shares here are
+     * read-only. FM L5: any depth under the own root (was root + one level), never inside a system folder (C2).
+     */
     private function isOwnSubtree(FilemangementSystem $folder, int $ownRootId): bool
     {
-        return $folder->id === $ownRootId || (int) $folder->UnderON === $ownRootId;
+        for ($current = $folder, $depth = 0; $current && $depth < 50; $depth++) {
+            if ($current->is_system_generated) {
+                return false;
+            }
+            if ((int) $current->id === $ownRootId) {
+                return true;
+            }
+            $current = $current->UnderON
+                ? FilemangementSystem::where('resort_id', $folder->resort_id)->where('id', $current->UnderON)->first()
+                : null;
+        }
+        return false;
+    }
+
+    /** FM C2 (rule 4): an employee changes only files they uploaded themselves. */
+    private function uploadedByMe(ChildFileManagement $file): bool
+    {
+        return (int) $file->File_Upload_By === (int) Auth::guard('api')->user()->id;
     }
 
     private function fileMeta(ChildFileManagement $file): array
@@ -426,11 +449,14 @@ class FileManagementController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'file' => 'required|file|max:20480|mimes:' . implode(',', Common::UPLOAD_EXTENSIONS),
+            'file' => 'required|file|max:' . Common::UPLOAD_MAX_KB . '|mimes:' . implode(',', Common::UPLOAD_EXTENSIONS),
         ]);
         $validator->after(function ($v) use ($request) { // R11-M2
             if ($request->hasFile('file') && preg_match('/[<>]/', $request->file('file')->getClientOriginalName())) {
                 $v->errors()->add('file', 'File names may not contain < or >.');
+            }
+            if ($request->hasFile('file') && $request->file('file')->getSize() <= 0) { // FM M6 (rule 9): no empty files
+                $v->errors()->add('file', 'This file is empty.');
             }
         });
         if ($validator->fails()) {
@@ -449,7 +475,8 @@ class FileManagementController extends Controller
             if (!$target) {
                 return response()->json(['success' => false, 'message' => 'Folder not found.'], 404);
             }
-            if (!$this->isOwnSubtree($target, $root->id)) {
+            // Uploads land in the root or a folder directly under it (AWSEmployeeFileUpload finds the sub-folder by name).
+            if (!$this->isOwnSubtree($target, $root->id) || ($target->id !== $root->id && (int) $target->UnderON !== $root->id)) {
                 return response()->json(['success' => false, 'message' => 'You can only upload to your own folder.'], 403);
             }
             if ($target->id !== $root->id) {
@@ -547,6 +574,11 @@ class FileManagementController extends Controller
             if ($this->isReservedFolderName($resortId, $request->new_name)) { // Verify-3 L3: same rule as createFolder
                 return response()->json(['success' => false, 'message' => 'A folder cannot be named after an employee ID.'], 422);
             }
+            // FM L5 (rule 11): unique within the parent, like the web.
+            if (FilemangementSystem::where('resort_id', $resortId)->where('UnderON', $folder->UnderON)
+                    ->where('Folder_Name', $request->new_name)->where('id', '!=', $folder->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'A folder with this name already exists here.'], 422);
+            }
             $folder->Folder_Name = $request->new_name;
             $folder->save();
             $this->notifyHrOfRename($resortId, $emp, 'folder', $folder->id, $request->new_name);
@@ -559,11 +591,12 @@ class FileManagementController extends Controller
         if (!$file) {
             return response()->json(['success' => false, 'message' => 'File not found.'], 404);
         }
-        $parent = FilemangementSystem::find($file->Parent_File_ID);
-        if (!$parent || !$this->isOwnSubtree($parent, $root->id)) {
-            return response()->json(['success' => false, 'message' => 'You can only rename your own files.'], 403);
+        $parent = FilemangementSystem::where('resort_id', $resortId)->find($file->Parent_File_ID);
+        if (!$parent || !$this->isOwnSubtree($parent, $root->id) || !$this->uploadedByMe($file)) { // FM C2
+            return response()->json(['success' => false, 'message' => 'You can only rename files you uploaded yourself.'], 403);
         }
         $file->File_Name = $request->new_name;
+        $file->NewFileName = null; // FM M1: the listing shows NewFileName first
         $file->save();
 
         AuditLogs::create([
@@ -624,9 +657,13 @@ class FileManagementController extends Controller
         if (!$file) {
             return response()->json(['success' => false, 'message' => 'File not found.'], 404);
         }
-        $parent = FilemangementSystem::find($file->Parent_File_ID);
-        if (!$parent || !$this->isOwnSubtree($parent, $root->id)) {
-            return response()->json(['success' => false, 'message' => 'You can only delete your own files.'], 403);
+        $parent = FilemangementSystem::where('resort_id', $resortId)->find($file->Parent_File_ID);
+        if (!$parent || !$this->isOwnSubtree($parent, $root->id) || !$this->uploadedByMe($file)) { // FM C2
+            return response()->json(['success' => false, 'message' => 'You can only delete files you uploaded yourself.'], 403);
+        }
+        // FM M10: the announcement link would vanish silently (ON DELETE CASCADE).
+        if (DB::table('announcement_attachments')->where('child_file_id', $file->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This file is attached to an announcement and cannot be deleted here.'], 422);
         }
 
         try {

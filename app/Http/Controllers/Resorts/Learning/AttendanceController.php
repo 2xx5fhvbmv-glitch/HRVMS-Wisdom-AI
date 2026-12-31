@@ -163,7 +163,7 @@ class AttendanceController extends Controller
             'training_schedule_id' => ['required', Rule::exists('training_schedules', 'id')->where('resort_id', $this->resort->resort_id)],
             'employees' => 'required|array',
             'employees.*.employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
-            'employees.*.status' => 'required|in:Present,Absent',
+            'employees.*.status' => 'required|in:Present,Absent,Late',
         ]);
 
         $trainingSchedule = TrainingSchedule::where('resort_id', $this->resort->resort_id)->find($request->training_schedule_id);
@@ -178,16 +178,13 @@ class AttendanceController extends Controller
             return response()->json(['success' => false, 'message' => 'You are not authorized to mark attendance for this training.'], 403);
         }
 
-        // The bulk screen has no date input. Mark today's session while the training
-        // is running; otherwise (backfill / not started) the start_date, so the row
-        // stays inside the training window. Always start_date made multi-day
-        // trainings stuck at 1 attended session.
-        $today = Carbon::today()->format('Y-m-d');
-        $attendanceDate = ($trainingSchedule->start_date && $trainingSchedule->end_date
-            && $today >= Carbon::parse($trainingSchedule->start_date)->format('Y-m-d')
-            && $today <= Carbon::parse($trainingSchedule->end_date)->format('Y-m-d'))
-            ? $today
-            : $trainingSchedule->start_date;
+        // The bulk screen has no date input: it marks today's session, so it only works on a
+        // training day (L&D rule 5, Common::learningAttendanceDateError). Earlier days are
+        // corrected one by one from the attendance history, with a reason.
+        $attendanceDate = Carbon::today()->format('Y-m-d');
+        if ($error = Common::learningAttendanceDateError($trainingSchedule, $attendanceDate, $this->resort->GetEmployee ?? null, null, (bool) $isAdmin)) {
+            return response()->json(['success' => false, 'message' => $error], 422);
+        }
 
         // Only this training's participants can be marked (the mobile endpoint already checks this).
         $participantIds = TrainingParticipant::where('training_schedule_id', $trainingSchedule->id)->pluck('employee_id')->map(fn ($id) => (int) $id)->all();
@@ -321,14 +318,18 @@ class AttendanceController extends Controller
         } catch (\Throwable $e) {
             $attendanceDate = null;
         }
-        if (!$attendanceDate
-            || (($trainingSchedule->start_date && $attendanceDate < Carbon::parse($trainingSchedule->start_date)->format('Y-m-d'))
-            || ($trainingSchedule->end_date && $attendanceDate > Carbon::parse($trainingSchedule->end_date)->format('Y-m-d')))) {
+        // L&D rule 5: a training day, never the future; after the training only HR / the L&D
+        // manager may correct it, with a reason (the notes box), kept on the row.
+        $dateError = $attendanceDate
+            ? Common::learningAttendanceDateError($trainingSchedule, $attendanceDate, $this->resort->GetEmployee ?? null, $request->notes, (bool) $isAdmin)
+            : 'The attendance date must be within the training dates.';
+        if ($dateError) {
             return response()->json([
-                'message' => 'The attendance date must be within the training dates.',
-                'errors' => ['attendance_date' => ['The attendance date must be within the training dates.']],
+                'message' => $dateError,
+                'errors' => ['attendance_date' => [$dateError]],
             ], 422);
         }
+        $isCorrection = $trainingSchedule->end_date && Carbon::parse($trainingSchedule->end_date)->format('Y-m-d') < Carbon::today()->format('Y-m-d');
 
         // L9: only a participant of this training can be marked (same as markAttendanceBulk).
         if (!TrainingParticipant::where('training_schedule_id', $trainingSchedule->id)->where('employee_id', $request->employee_id)->exists()) {
@@ -341,10 +342,13 @@ class AttendanceController extends Controller
                 'employee_id' => $request->employee_id,
                 'attendance_date' => $attendanceDate,
             ],
-            [
+            array_merge([
                 'status' => $request->status,
-                'notes' => $request->notes
-            ]
+                'notes' => $request->notes,
+            ], $isCorrection ? [
+                'corrected_by' => $this->resort->id,
+                'correction_reason' => $request->notes,
+            ] : [])
         );
 
         return response()->json(['message' => 'Attendance saved successfully']);

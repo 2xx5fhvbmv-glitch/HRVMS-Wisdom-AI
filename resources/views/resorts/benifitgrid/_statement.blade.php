@@ -259,7 +259,7 @@
     <div class="dl">
         <div class="di"><span class="k">Ramadan bonus</span>
             @if(is_numeric($benefit_grid->ramadan_bonus))
-                <span class="v tnum">MVR {{ number_format($benefit_grid->ramadan_bonus, 2) }}</span>
+                <span class="v tnum">{{ $benefit_grid->ramadan_bonus_currency ?? 'MVR' }} {{ number_format($benefit_grid->ramadan_bonus, 2) }}</span>
             @else
                 <span class="v na">Not set</span>
             @endif

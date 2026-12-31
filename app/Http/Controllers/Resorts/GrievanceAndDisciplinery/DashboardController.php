@@ -328,9 +328,7 @@ class DashboardController extends Controller
 
         $DelegatedCases   = $cases->where('Assigned', 'Yes')->count();
         $PendingApprovals = $cases->where('SentToGM', 'Yes')->where('Gm_Decision', 'Pending')->count();
-        $retaliationReports = GrievanceNonRetaliation::where('resort_id', $resort_id)
-            ->when($deptId, fn($q) => $q->where('Dept_id', $deptId))
-            ->count();
+        $retaliationReports = GrievanceNonRetaliation::where('resort_id', $resort_id)->count(); // settings table, no department
 
         // See the HR_Dashobard() confidential-cases comment above — same fix.
         $confidentialCases   = $cases->whereIn('Grivance_Submission_Type', ['Yes', 'No']);

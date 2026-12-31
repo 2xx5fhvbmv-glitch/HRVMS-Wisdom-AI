@@ -75,11 +75,8 @@ class DashboardController extends Controller
      */
     private function isSosManager(): bool
     {
-        if ((int) (optional($this->resort)->is_master_admin ?? 0) === 1) {
-            return true;
-        }
-        $employee = optional($this->resort)->GetEmployee;
-        return optional(optional($employee)->position)->position_title === 'Security Manager';
+        // SOS rules 1-2 (audit C2): named approvers / HR head / master admin — one rule shared with the app.
+        return Common::isSosApprover($this->resort);
     }
 
     private function requireSosManagerAccess()
@@ -148,7 +145,7 @@ class DashboardController extends Controller
             }
             return datatables()->of($SOSHistory)
             ->addColumn('sos_type', function ($row) {
-                return $row->getSos->name;
+                return e(optional($row->getSos)->name ?? '(deleted type)'); // audit H10
             })
             ->addColumn('date', function ($row) {
                 return date('d M Y',strtotime($row->date));
@@ -167,7 +164,7 @@ class DashboardController extends Controller
                                     <div class="img-circle">
                                         <img src="' . $image . '" alt="' . e($row->emp_initiated_by) . '">
                                     </div>
-                                    <span class="userApplicants-btn">'. $row->employee->resortAdmin->first_name .' '.  $row->employee->resortAdmin->last_name .'</span>
+                                    <span class="userApplicants-btn">'. e(optional(optional($row->employee)->resortAdmin)->first_name) .' '.  e(optional(optional($row->employee)->resortAdmin)->last_name) .'</span>
                                 </div>';
                         }
                     }
@@ -226,7 +223,9 @@ class DashboardController extends Controller
 
         // Was missing resort_id — a Pending SOS in ANY resort made this true
         // for every resort's dashboard, a live cross-tenant leak.
-        $hasPendingSOS = SOSHistoryModel::where('status', 'Pending')->where('resort_id', $this->resort->resort_id)->exists();
+        // Audit L3: the drill/real modal acts on this exact alert, not "whichever Pending is newest" at click time.
+        $pendingSosId = SOSHistoryModel::where('status', 'Pending')->where('resort_id', $this->resort->resort_id)->latest('id')->value('id');
+        $hasPendingSOS = (bool) $pendingSosId;
 
         // Rendered server-side from the same status list used everywhere
         // else so the filter dropdown can't drift out of sync with the real
@@ -234,7 +233,7 @@ class DashboardController extends Controller
         // that matched zero rows and was missing 5 of the 9 real statuses.
         $sosStatusList = array_merge(['Pending'], Common::sosOpenStatuses(), Common::sosClosedStatuses());
 
-        return view('resorts.SOS.dashboard.index', compact('page_title', 'SOSHistory','hasPendingSOS','sosStatusList'));
+        return view('resorts.SOS.dashboard.index', compact('page_title', 'SOSHistory','hasPendingSOS','pendingSosId','sosStatusList'));
         
     }
 
@@ -250,7 +249,16 @@ class DashboardController extends Controller
           if(!$data){
             return response()->json(['success' => false, 'msg' => 'SOS record not found.'], 404);
           }
-          // Soft delete the emergency (sos)
+          // SOS rule 7 (audit H9): only a closed SOS can be archived; archived rows are kept (soft delete).
+          if (!in_array($data->status, Common::sosClosedStatuses(), true)) {
+            return response()->json(['success' => false, 'msg' => 'Only a closed SOS can be archived. Close or reject it first.'], 422);
+          }
+          if ($data->trashed()) {
+            return response()->json(['success' => false, 'msg' => 'This SOS is already archived.'], 422);
+          }
+          // Soft delete the emergency (sos), recording who archived it (audit M9)
+          $data->archived_by = optional($this->resort->GetEmployee)->id;
+          $data->save();
           $data->delete();
           $response['success'] = true;
           $response['msg'] = __('messages.archiveSuccess', ['name' => 'SOS']);
@@ -269,12 +277,13 @@ class DashboardController extends Controller
         if ($guard = $this->requireSosManagerAccess()) return $guard;
         $request->validate([
             'type' => 'required|in:Drilled,Real',
+            'sos_id' => 'required|integer', // audit L3: the alert the modal was opened for
         ]);
 
         try {
             $sos = SOSHistoryModel::where('status', 'Pending')
-            ->where('resort_id', auth()->user()->resort_id) // optional if needed
-            ->latest()
+            ->where('resort_id', $this->resort->resort_id)
+            ->where('id', $request->sos_id)
             ->first();
 
             if (!$sos) {
@@ -283,9 +292,14 @@ class DashboardController extends Controller
                     'message' => 'No pending SOS found.',
                 ]);
             }
+            // SOS rule 2, as in the app: the HR head may act once the alert has escalated; named approvers any time.
+            if (!Common::isSosApprover($this->resort, false) && !$sos->escalated_at) {
+                return response()->json(['success' => false, 'message' => 'This alert is still with the SOS approvers. You can act on it once it has been escalated to you.'], 403);
+            }
 
             $status = $request->type === 'Drilled' ? 'Drill-Active' : 'Real-Active';
             $sos->status = $status;
+            $sos->is_drill = $status === 'Drill-Active'; // audit H4: the drill mark is kept to the end
             $sos->save();
 
             if ($status === 'Real-Active') {
@@ -416,7 +430,8 @@ class DashboardController extends Controller
         if(Common::checkRouteWisePermission('sos.dashboard.index',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
-        if (!$this->hasSosHistoryAccess()) {
+        // SOS rule 8 (audit M8): each employee's position/answer only for approvers, Security staff, the HR head and the GM.
+        if (!$this->hasSosHistoryAccess() || !Common::canSeeSosPositions($this->resort)) {
             return abort(403, 'Unauthorized action.');
         }
         $page_title ='Employee Safety Status';
@@ -455,7 +470,7 @@ class DashboardController extends Controller
         if(Common::checkRouteWisePermission('sos.dashboard.index',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
-        if (!$this->hasSosHistoryAccess()) {
+        if (!$this->hasSosHistoryAccess() || !Common::canSeeSosPositions($this->resort)) { // audit M8
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
         $sosExists = SOSHistoryModel::where('id', $id)->where('resort_id', $this->resort->resort_id)->exists();
@@ -493,6 +508,10 @@ class DashboardController extends Controller
             'sos_history_id' => ['required', Rule::exists('sos_history', 'id')->where('resort_id', $this->resort->resort_id)],
             'mass_instruction' => 'required|string|max:255',
         ]);
+        // SOS rule 7 (audit M7): only for a live, approved SOS.
+        if (!Common::isSosLive(SOSHistoryModel::where('resort_id', $this->resort->resort_id)->find($request->sos_history_id))) {
+            return response()->json(['success' => false, 'message' => 'A mass instruction can be sent only while the SOS is live.'], 422);
+        }
 
         // Was overwriting sos_history.mass_instructions (a single string
         // column) — every send wiped out the previous message with no way
@@ -515,7 +534,7 @@ class DashboardController extends Controller
         $moduleName                             =   'SOS';
         $allEmpPushNotification             =   Common::sendPushNotificationForMobile($allEmpDeviceId->toArray(), $title, $request->mass_instruction, $moduleName, NULL, NULL,NULL,'mass');
 
-        return response()->json(['success' => true, 'message' => 'Mass instruction updated successfully.']);
+        return response()->json(['success' => true, 'message' => 'Mass instruction sent to ' . $allEmpDeviceId->count() . ' phones.', 'recipients' => $allEmpDeviceId->count()]);
     }
 
     /**
@@ -554,7 +573,8 @@ class DashboardController extends Controller
         if(Common::checkRouteWisePermission('sos.dashboard.index',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
-        if (!$this->hasSosHistoryAccess()) {
+        // SOS rule 8 (audit M8): live positions only for approvers, Security staff, the HR head and the GM.
+        if (!$this->hasSosHistoryAccess() || !Common::canSeeSosPositions($this->resort)) {
             return abort(403, 'Unauthorized action.');
         }
         $id = base64_decode($id);
@@ -577,8 +597,11 @@ class DashboardController extends Controller
         // $geoLocation = ResortGeoLocation::where('resort_id', $this->resort->resort_id)->first();
 
 
-        $lat = $geoLocation && $geoLocation->latitude ? $geoLocation->latitude : '22.31514320';
-        $lng = $geoLocation && $geoLocation->longitude ? $geoLocation->longitude : '73.14445130';
+        // Audit L1: no coordinates on the SOS -> the organization's own location, never a fixed point in India.
+        $orgLocation = ResortGeoLocation::where('resort_id', $this->resort->resort_id)->first();
+        // Last resort (nothing recorded anywhere): Malé, so the map still opens over the Maldives.
+        $lat = (float) ($geoLocation->latitude ?: (optional($orgLocation)->latitude ?: 4.1755));
+        $lng = (float) ($geoLocation->longitude ?: (optional($orgLocation)->longitude ?: 73.5093));
         $page_title = 'Live Location';
         return view('resorts.SOS.dashboard.employeeLiveLocation', compact('page_title','employeesStatusList','getAllTeams','Roles','id','lat', 'lng'));
     }
@@ -588,7 +611,7 @@ class DashboardController extends Controller
         if(Common::checkRouteWisePermission('sos.dashboard.index',config('settings.resort_permissions.view')) == false){
             return abort(403, 'Unauthorized action.');
         }
-        if (!$this->hasSosHistoryAccess()) {
+        if (!$this->hasSosHistoryAccess() || !Common::canSeeSosPositions($this->resort)) { // audit M8
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
         $sosExists = SOSHistoryModel::where('id', $id)->where('resort_id', $this->resort->resort_id)->exists();

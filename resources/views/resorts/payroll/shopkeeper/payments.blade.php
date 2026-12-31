@@ -46,7 +46,7 @@
                 </div>
                 <div class="form-group mb-0">
                     <select class="form-select dd-native-select" id="month-filter">
-                        <option value="">All months ({{ date('Y') }})</option>
+                        <option value="">All months</option>
                         @php $months = ['01'=>'January','02'=>'February','03'=>'March','04'=>'April','05'=>'May','06'=>'June','07'=>'July','08'=>'August','09'=>'September','10'=>'October','11'=>'November','12'=>'December']; @endphp
                         @foreach ($months as $value => $label)
                             <option value="{{ $value }}">{{ $label }}</option>
@@ -54,13 +54,13 @@
                     </select>
                     <div class="dd" data-target="#month-filter">
                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                            <span class="dd-lbl">All months ({{ date('Y') }})</span>
+                            <span class="dd-lbl">All months</span>
                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                         </button>
                         <div class="dd-panel" role="listbox" aria-label="Month">
                             <div class="dd-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg><input type="text" placeholder="Find a month…"></div>
                             <div class="dd-scroll">
-                                <div class="dd-item active" role="option" data-value=""><span class="dd-nm">All months ({{ date('Y') }})</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                <div class="dd-item active" role="option" data-value=""><span class="dd-nm">All months</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                 @foreach ($months as $value => $label)
                                 <div class="dd-item" role="option" data-value="{{ $value }}"><span class="dd-nm">{{ $label }}</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                 @endforeach
@@ -68,11 +68,19 @@
                         </div>
                     </div>
                 </div>
+                <div class="form-group mb-0">
+                    {{-- QA L3: pick the year (the month list used to mean the current year only). --}}
+                    <select class="form-select" id="year-filter" aria-label="Year">
+                        @for ($y = (int) date('Y'); $y >= (int) date('Y') - 4; $y--)
+                            <option value="{{ $y }}">{{ $y }}</option>
+                        @endfor
+                    </select>
+                </div>
                 <button type="button" id="payment-download-btn" class="wai-btn wai-btn-ctx"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>Download</button>
                 <span class="sk-spacer-flex"></span>
                 @if(!empty($canUpdatePaymentStatus))
                 <label class="sk-chkall"><input type="checkbox" class="sk-chk" id="payment-check-all" aria-label="Check all">Check all</label>
-                <button type="button" id="payment-bulk-paid-btn" class="sk-okbtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Mark selected as paid</button>
+                <button type="button" id="payment-bulk-paid-btn" class="sk-okbtn" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>Settle selected</button>
                 @endif
             </div>
 
@@ -111,7 +119,7 @@
     var currencySymbol = "{{ Common::GetResortCurrencySymbol() }}";
     $(document).ready(function () {
         PaymentList();
-        $(document).on('change', '#month-filter', function() {
+        $(document).on('change', '#month-filter, #year-filter', function() {
             PaymentList();
         });
         $(document).on('keyup', '.search', function() {
@@ -120,7 +128,7 @@
         $('#payment-download-btn').on('click', function() {
             var month = $('#month-filter').val() || '';
             var searchTerm = $('.search').val() || '';
-            var url = "{{ route('resort.shopkeeper.payments.export', ['id' => $shopkeeper->id]) }}?month=" + encodeURIComponent(month) + "&search_term=" + encodeURIComponent(searchTerm);
+            var url = "{{ route('resort.shopkeeper.payments.export', ['id' => $shopkeeper->id]) }}?month=" + encodeURIComponent(month) + "&year=" + encodeURIComponent($('#year-filter').val() || '') + "&search_term=" + encodeURIComponent(searchTerm);
             window.location.href = url;
         });
     });
@@ -177,6 +185,7 @@
                 data: function (d) {
                     d.searchTerm = $('.search').val();
                     d.month = month;
+                    d.year = $('#year-filter').val() || '';
                 },
                 dataSrc: function (json) {
                     var total = (json.total_amount != null) ? parseFloat(json.total_amount) : json.data.reduce(function (sum, p) { return sum + parseFloat(p.price || 0); }, 0);
@@ -228,12 +237,39 @@
             return;
         }
         var btn = $(this);
+        // Shop rule 4 / QA H2: settling records how the balance was settled and a note.
+        Swal.fire({
+            title: 'Settle ' + ids.length + ' purchase(s)',
+            html: '<p class="mb-2">The outstanding balance of each selected purchase is recorded as settled.</p>' +
+                  '<select id="sk-settle-method" class="form-select mb-2">' +
+                  '<option value="">How was it settled?</option><option>Cash at office</option><option>Bank transfer</option><option>Written off</option><option>Other</option></select>' +
+                  '<textarea id="sk-settle-note" class="form-control" rows="3" maxlength="500" placeholder="Note (required)"></textarea>',
+            showCancelButton: true,
+            confirmButtonText: 'Settle',
+            preConfirm: function () {
+                var method = $('#sk-settle-method').val();
+                var note = $.trim($('#sk-settle-note').val());
+                if (!method || !note) {
+                    Swal.showValidationMessage('Choose how it was settled and add a note.');
+                    return false;
+                }
+                return { method: method, note: note };
+            }
+        }).then(function (result) {
+            if (!result.isConfirmed) return;
+            skSettle(ids, result.value, btn);
+        });
+    });
+
+    function skSettle(ids, settle, btn) {
         btn.prop('disabled', true);
         $.ajax({
             url: "{{ route('resort.shopkeeper.payments.bulkUpdateStatus') }}",
             type: "POST",
             data: {
                 payment_ids: ids,
+                settle_method: settle.method,
+                settle_note: settle.note,
                 _token: "{{ csrf_token() }}"
             },
             success: function(response) {
@@ -269,7 +305,7 @@
                 skSyncPaymentControls();
             }
         });
-    });
+    }
     @endif
 </script>
 @include('resorts._dropdown_script')

@@ -252,10 +252,13 @@ class ComputedDatasets
         }
         $emps = DB::table('employees')->whereIn('id', $people->keys())->get(['id', 'Dept_id', 'Position_id', 'joining_date', 'probation_status'])->keyBy('id');
         $programs = DB::table('learning_programs')->where('resort_id', $resortId)->pluck('name', 'id');
+        // L&D rule 6: complete = enough days attended (the Learning screens' own rule), not one day marked Present.
+        $complete = \App\Helpers\Common::learningProgramCompletions($resortId, $people->keys()->all());
         $done = DB::table('training_attendance as ta')->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resortId)->where('ta.status', 'Present')->whereIn('ta.employee_id', $people->keys())
+            ->where('ts.resort_id', $resortId)->whereIn('ta.status', ['Present', 'Late'])->whereIn('ta.employee_id', $people->keys())
             ->groupBy('ta.employee_id', 'ts.training_id')->selectRaw('ta.employee_id, ts.training_id, MAX(ta.attendance_date) as d')
-            ->get()->keyBy(fn ($r) => $r->employee_id . '|' . $r->training_id);
+            ->get()->filter(fn ($r) => in_array((int) $r->training_id, $complete[(int) $r->employee_id] ?? [], true))
+            ->keyBy(fn ($r) => $r->employee_id . '|' . $r->training_id);
         $rows = [];
         $add = function ($eid, $pid, $type, $due) use (&$rows, $people, $programs, $done) {
             $p = $people[$eid];

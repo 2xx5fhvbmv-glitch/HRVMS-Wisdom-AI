@@ -58,6 +58,27 @@ class PipPdpController extends Controller
         return null;
     }
 
+    /**
+     * Rule 7: one active PIP and one active PDP per working employee.
+     */
+    private function assertCanOpenPlan($kind, $employeeId, $exceptPlanId = null)
+    {
+        $status = Employee::where('id', $employeeId)->where('resort_id', $this->resort->resort_id)->value('status');
+        if (!in_array(strtolower((string) $status), ['active', 'on leave'], true)) {
+            return response()->json(['success' => false, 'message' => 'A ' . strtoupper($kind) . ' can only be given to a working employee.'], 422);
+        }
+        $model = $this->planModel($kind);
+        $hasActive = $model::where('resort_id', $this->resort->resort_id)
+            ->where('employee_id', $employeeId)
+            ->where('status', 'active')
+            ->when($exceptPlanId, fn ($q) => $q->where('id', '!=', $exceptPlanId))
+            ->exists();
+        if ($hasActive) {
+            return response()->json(['success' => false, 'message' => 'This employee already has an active ' . strtoupper($kind) . '. Archive it before starting another.'], 422);
+        }
+        return null;
+    }
+
     // ==================== PIP ====================
 
     public function pipIndex(Request $request)
@@ -100,11 +121,13 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
         if ($guard = $this->assertEmployeeInPerformanceScope($request->employee_id, null, true)) return $guard;
+        if ($guard = $this->assertCanOpenPlan('pip', $request->employee_id)) return $guard;
 
         $plan = EmployeePipPlan::create([
             'resort_id' => $this->resort->resort_id,
             'employee_id' => $request->employee_id,
-            'position_id' => $request->position_id,
+            // The plan is for the employee's own position (L5).
+            'position_id' => Employee::where('id', $request->employee_id)->where('resort_id', $this->resort->resort_id)->value('Position_id') ?: $request->position_id,
             'template_id' => $request->template_id,
             'duration' => $request->duration,
             'factors' => $request->factors,
@@ -142,6 +165,7 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'message' => 'Plan not found'], 404);
         }
         if ($guard = $this->assertEmployeeInPerformanceScope($plan->employee_id)) return $guard;
+        if ($guard = $this->assertCanOpenPlan('pip', $plan->employee_id, $plan->id)) return $guard;
         $plan->update(['status' => 'active']);
         $this->notifyPlanStatusChange('pip', $plan, 'restored');
         return response()->json(['success' => true, 'message' => 'PIP plan restored']);
@@ -209,11 +233,13 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
         if ($guard = $this->assertEmployeeInPerformanceScope($request->employee_id, 'pdp', true)) return $guard;
+        if ($guard = $this->assertCanOpenPlan('pdp', $request->employee_id)) return $guard;
 
         $plan = EmployeePdpPlan::create([
             'resort_id' => $this->resort->resort_id,
             'employee_id' => $request->employee_id,
-            'position_id' => $request->position_id,
+            // The plan is for the employee's own position (L5).
+            'position_id' => Employee::where('id', $request->employee_id)->where('resort_id', $this->resort->resort_id)->value('Position_id') ?: $request->position_id,
             'template_id' => $request->template_id,
             'duration' => $request->duration,
             'factors' => $request->factors,
@@ -251,6 +277,7 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'message' => 'Plan not found'], 404);
         }
         if ($guard = $this->assertEmployeeInPerformanceScope($plan->employee_id, 'pdp')) return $guard;
+        if ($guard = $this->assertCanOpenPlan('pdp', $plan->employee_id, $plan->id)) return $guard;
         $plan->update(['status' => 'active']);
         $this->notifyPlanStatusChange('pdp', $plan, 'restored');
         return response()->json(['success' => true, 'message' => 'PDP plan restored']);
@@ -312,8 +339,10 @@ class PipPdpController extends Controller
         if (!is_array($existingData)) $existingData = [];
 
         $currentEmpId = optional($this->resort->GetEmployee)->id;
+        // Rule 7: the employee fills and signs their own form; archived plans are read-only.
         $canEdit = !$plan->submitted_at
-            && ($currentEmpId == $plan->employee_id || $this->canManagePlan($plan, $kind));
+            && $plan->status === 'active'
+            && $currentEmpId && $currentEmpId == $plan->employee_id;
 
         $page_title = strtoupper($kind) . ' Form — ' . optional(optional($plan->employee)->resortAdmin)->full_name;
 
@@ -393,10 +422,16 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'message' => 'This plan has already been submitted.'], 422);
         }
 
+        if ($plan->status !== 'active') {
+            return response()->json(['success' => false, 'message' => 'This plan is archived and read-only.'], 422);
+        }
+
+        // Rule 7: only the employee submits and signs their own form — a
+        // manager cannot submit (or sign) it on their behalf.
         $currentEmpId = optional($this->resort->GetEmployee)->id;
         $isOwnPlan = $currentEmpId && $currentEmpId == $plan->employee_id;
-        if (!$isOwnPlan && !$this->canManagePlan($plan, $kind)) {
-            return response()->json(['success' => false, 'message' => 'Unauthorized to submit this plan.'], 403);
+        if (!$isOwnPlan) {
+            return response()->json(['success' => false, 'message' => 'Only the employee can submit and sign their own ' . strtoupper($kind) . ' form.'], 403);
         }
 
         // Decode template structure (handles double-encoded blobs)

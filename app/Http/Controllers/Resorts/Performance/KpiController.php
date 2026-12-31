@@ -34,6 +34,23 @@ class KpiController extends Controller
         return $emp ? ($emp->rank ?? null) : null;
     }
 
+    private const MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+    /** Rule 9: KPIs and their budgets are visible only to HR, the GM and heads (EXCOM/HOD). */
+    private function canViewKpi(): bool
+    {
+        return Common::hasFullDataAccess() || in_array((int) $this->getUserRank(), [1, 2, 8], true);
+    }
+
+    /** Sum of the weightage of every KPI created in $year (optionally ignoring one). */
+    private function yearWeightage(int $year, $exceptId = null): float
+    {
+        return (float) PerformanceKpiParent::where('resort_id', $this->resort->resort_id)
+            ->whereYear('created_at', $year)
+            ->when($exceptId, fn ($q) => $q->where('id', '!=', $exceptId))
+            ->sum('PropertyGoalweightage');
+    }
+
     /**
      * Create KPI page (GM only — rank 8).
      */
@@ -86,12 +103,14 @@ class KpiController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
 
-        // Validate total weightage = 100
-        $totalWeightage = collect($request->goals)->sum('weightage');
-        if ((float) $totalWeightage !== 100.0) {
+        // Rule 6: all KPIs of one year total exactly 100% — the goals already
+        // set this year plus this batch.
+        $existingYear = $this->yearWeightage((int) now()->year);
+        $totalWeightage = $existingYear + (float) collect($request->goals)->sum('weightage');
+        if (abs($totalWeightage - 100.0) > 0.001) {
             return response()->json([
                 'success' => false,
-                'errors' => ['weightage' => ['Total weightage must be exactly 100%. Current total: '.$totalWeightage.'%']],
+                'errors' => ['weightage' => ['All KPIs of '.now()->year.' must total exactly 100%. Already set this year: '.$existingYear.'%; with these goals: '.$totalWeightage.'%']],
             ], 422);
         }
 
@@ -172,6 +191,11 @@ class KpiController extends Controller
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
         }
+        $kpiYear = (int) ($kpi->created_at ? $kpi->created_at->year : now()->year);
+        $yearTotal = $this->yearWeightage($kpiYear, $kpi->id) + (float) $request->PropertyGoalweightage;
+        if ($yearTotal > 100.001) {
+            return response()->json(['success' => false, 'errors' => ['PropertyGoalweightage' => ['All KPIs of '.$kpiYear.' may total at most 100%. With this change: '.$yearTotal.'%']]], 422);
+        }
 
         $kpi->update([
             'property_goal'         => $request->property_goal,
@@ -211,6 +235,11 @@ class KpiController extends Controller
             return response()->json(['success' => false, 'message' => 'KPI not found.'], 404);
         }
 
+        // Rule 6: once a head has responded (or it is approved) a KPI is kept.
+        if ($kpi->status !== 'pending') {
+            return response()->json(['success' => false, 'message' => 'Only a pending KPI can be deleted. A KPI that has been responded to or approved is kept with its results.'], 422);
+        }
+
         $goalName = $kpi->property_goal;
 
         DB::beginTransaction();
@@ -240,6 +269,11 @@ class KpiController extends Controller
      */
     public function KpiList(Request $request)
     {
+        if (!$this->canViewKpi()) {
+            return $request->ajax()
+                ? response()->json(['success' => false, 'message' => 'Only HR, the GM and heads can view KPIs.'], 403)
+                : abort(403, 'Only HR, the GM and heads can view KPIs.');
+        }
         $Year = $request->Year;
         if ($Year == "All") $Year = Date("Y");
         $searchTerm = $request->searchTerm;
@@ -308,6 +342,8 @@ class KpiController extends Controller
                         if ($row->status === 'pending') {
                             $html .= ' <a href="'.route('Performance.kpi.edit', $row->id).'" class="btn perf-btn-secondary btn-sm">Edit</a>';
                         }
+                    }
+                    if ($rank == 8 && $row->status === 'pending') {
                         $html .= ' <button class="btn perf-btn-critical btn-sm kpi-delete-btn" data-id="'.$row->id.'">Delete</button>';
                     }
                     return $html ?: '-';
@@ -355,7 +391,7 @@ class KpiController extends Controller
             'responses'                  => 'required|array|min:1',
             'responses.*.individual_goal' => 'required|string|max:500',
             'responses.*.budget'         => 'nullable|numeric|min:1',
-            'responses.*.weightage'      => 'required|numeric|min:1',
+            'responses.*.weightage'      => 'required|numeric|min:1|max:100',
         ], [
             'responses.*.individual_goal.required' => 'Individual Goal is required.',
             'responses.*.weightage.required'       => 'Weightage is required.',
@@ -520,6 +556,9 @@ class KpiController extends Controller
      */
     public function show($id)
     {
+        if (!$this->canViewKpi()) {
+            return response()->json(['success' => false, 'message' => 'Only HR, the GM and heads can view KPIs.'], 403);
+        }
         $kpi = PerformanceKpiParent::with('childrenKpi', 'responder.resortAdmin', 'responder.position', 'creator')
             ->where('resort_id', $this->resort->resort_id)
             ->findOrFail($id);
@@ -532,6 +571,9 @@ class KpiController extends Controller
      */
     public function viewPage($id)
     {
+        if (!$this->canViewKpi()) {
+            return abort(403, 'Only HR, the GM and heads can view KPIs.');
+        }
         $kpi = PerformanceKpiParent::with([
                 'childrenKpi.creator.getEmployee.position',
                 'responder.resortAdmin',
@@ -542,7 +584,10 @@ class KpiController extends Controller
             ->findOrFail($id);
 
         $page_title = 'KPI Details';
-        $canAddActual = in_array($this->getUserRank(), [1, 2, 8]); // XCOM, HOD, GM
+        // Rule 6: results only on an approved KPI, by the head who responded or the GM.
+        $authEmpId = optional($this->resort->GetEmployee)->id;
+        $canAddActual = $kpi->status === 'approved'
+            && ((int) $this->getUserRank() === 8 || ($authEmpId && (int) $kpi->responded_by === (int) $authEmpId));
         // HOD/XCOM can re-open the response form when the GM has rejected.
         $canEditResponse = in_array((int) $this->getUserRank(), [1, 2]) && $kpi->status === 'rejected';
 
@@ -559,7 +604,7 @@ class KpiController extends Controller
             $goalOptions = array_values(array_filter(array_map('trim', explode('|', $kpi->individual_goal))));
         }
 
-        $months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+        $months = self::MONTHS;
 
         return view('resorts.Performance.Kpi.view', compact('page_title', 'kpi', 'canAddActual', 'canEditResponse', 'goalOptions', 'months'));
     }
@@ -570,16 +615,16 @@ class KpiController extends Controller
      */
     public function storeActual(Request $request, $id)
     {
-        if (!in_array($this->getUserRank(), [1, 2, 8])) {
+        if (!in_array((int) $this->getUserRank(), [1, 2, 8], true)) {
             return response()->json(['success' => false, 'message' => 'Not authorized'], 403);
         }
 
         $validator = Validator::make($request->all(), [
             'entries'                      => 'required|array|min:1',
             'entries.*.individual_goal'    => 'required|string|max:500',
-            'entries.*.month'              => 'required|string|max:20',
-            'entries.*.budget'             => 'nullable|numeric|min:1',
-            'entries.*.weightage'          => 'required|numeric|min:1',
+            'entries.*.month'              => ['required', \Illuminate\Validation\Rule::in(self::MONTHS)],
+            'entries.*.budget'             => 'nullable|numeric|min:0',
+            'entries.*.weightage'          => 'required|numeric|min:0|max:100',
             'entries.*.remarks'            => 'nullable|string|max:1000',
         ], [
             'entries.*.individual_goal.required' => 'Please select an Individual Goal.',
@@ -592,13 +637,17 @@ class KpiController extends Controller
 
         $kpi = PerformanceKpiParent::where('resort_id', $this->resort->resort_id)->findOrFail($id);
 
-        // Block adding actual entries when the KPI response has been rejected by the GM —
-        // it must be re-submitted and approved before new actuals can be logged.
-        if ($kpi->status === 'rejected') {
+        // Rule 6: results are added only to an approved KPI, and only by the
+        // head who responded or the GM.
+        if ($kpi->status !== 'approved') {
             return response()->json([
                 'success' => false,
-                'message' => 'Cannot add actual entries while this KPI is rejected. Please revise and re-submit the response first.',
+                'message' => 'Results can be added only after the GM has approved this KPI.',
             ], 422);
+        }
+        $authEmpId = optional($this->resort->GetEmployee)->id;
+        if ((int) $this->getUserRank() !== 8 && (!$authEmpId || (int) $kpi->responded_by !== (int) $authEmpId)) {
+            return response()->json(['success' => false, 'message' => 'Only the head who responded to this KPI or the GM can add results.'], 403);
         }
 
         $entryCurrency = Common::getDisplayCurrency();
@@ -633,30 +682,8 @@ class KpiController extends Controller
      */
     public function destroyActual($id)
     {
-        if (!in_array($this->getUserRank(), [1, 2, 8])) {
-            return response()->json(['success' => false, 'message' => 'Not authorized'], 403);
-        }
-
-        $child = PerformanceKpiChild::whereHas('parentKpi', function ($q) {
-            $q->where('resort_id', $this->resort->resort_id);
-        })->find($id);
-
-        if (!$child) {
-            return response()->json(['success' => false, 'message' => 'Entry not found'], 404);
-        }
-
-        $kpi = $child->parentKpi;
-        $child->delete();
-
-        if ($kpi) {
-            try {
-                $this->notifyGm($kpi, 'KPI Actual Removed', 'An actual entry was removed for the KPI "'.$kpi->property_goal.'" awaiting your approval.');
-            } catch (\Exception $ne) {
-                \Log::warning('destroyActual GM notification failed: '.$ne->getMessage());
-            }
-        }
-
-        return response()->json(['success' => true, 'message' => 'Entry removed.']);
+        // Rule 6: results are never deleted — log a correcting entry instead.
+        return response()->json(['success' => false, 'message' => 'KPI results are kept on record and cannot be removed. Add a new entry to correct a figure.'], 422);
     }
 
     /**
@@ -684,18 +711,30 @@ class KpiController extends Controller
         if (!Common::isHRHOD()) {
             return response()->json(['success' => false, 'message' => 'Only the HR HOD can update KPI config.'], 403);
         }
+        // A range is text such as "Below 85%" or "85 - 89.99%" — it must carry a number.
+        $rangeRule = ['nullable', 'string', 'max:100', 'regex:/\d/'];
         $validator = Validator::make($request->all(), [
-            'poor_range'   => 'nullable|string|max:100',
-            'fair_range'   => 'nullable|string|max:100',
-            'good_range'   => 'nullable|string|max:100',
-            'superb_range' => 'nullable|string|max:100',
-            'poor'         => 'nullable|numeric',
-            'fair'         => 'nullable|numeric',
-            'good'         => 'nullable|numeric',
-            'superb'       => 'nullable|numeric',
-        ]);
+            'poor_range'   => $rangeRule,
+            'fair_range'   => $rangeRule,
+            'good_range'   => $rangeRule,
+            'superb_range' => $rangeRule,
+            'poor'         => 'nullable|numeric|min:0',
+            'fair'         => 'nullable|numeric|min:0',
+            'good'         => 'nullable|numeric|min:0',
+            'superb'       => 'nullable|numeric|min:0',
+        ], ['*.regex' => 'Each range must include a percentage, e.g. "85 - 89.99%".']);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        // Points rise from Poor to Superb.
+        $prev = null;
+        foreach (['poor', 'fair', 'good', 'superb'] as $band) {
+            $v = $request->input($band);
+            if ($v === null || $v === '') continue;
+            if ($prev !== null && (float) $v <= (float) $prev) {
+                return response()->json(['success' => false, 'errors' => ['points' => ['Points must rise from Poor to Fair to Good to Superb.']]], 422);
+            }
+            $prev = $v;
         }
 
         $kpi = PerformanceKpiParent::where('resort_id', $this->resort->resort_id)->findOrFail($id);

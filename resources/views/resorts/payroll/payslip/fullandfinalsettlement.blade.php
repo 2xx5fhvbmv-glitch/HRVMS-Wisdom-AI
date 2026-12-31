@@ -151,16 +151,9 @@
                                 <div class="ffs-lrow">
                                     <div class="ffs-lk">
                                         <div class="ffs-t">Earned salary <span class="display-currency-label ffs-u">{{ $displayCurrencyCode ?? 'MVR' }}</span> <span class="ffs-req">*</span>
-                                            {{-- Manual override toggle. Earned Salary is normally
-                                                 derived from attendance (worked × daily rate); HR
-                                                 can flip this to enter a manual figure when
-                                                 attendance is incomplete. Edit ON: pencil → check
-                                                 icon, input becomes editable, Gross Earning recomputes
-                                                 on blur. Edit OFF: restores the attendance-derived
-                                                 value and re-locks the field. --}}
-                                            <a href="javascript:void(0)" id="earned_salary_edit_toggle" class="ffs-edit" title="Edit Earned Salary manually">
-                                                <i class="fa-solid fa-pencil"></i>
-                                            </a>
+                                            {{-- No manual override: the server works earned salary out from attendance
+                                                 when the settlement is saved (as the payroll run does); missing attendance
+                                                 is fixed in Time & Attendance. --}}
                                         </div>
                                         {{-- Attendance-based earning breakdown — populated by
                                              getEmpDetails() with worked/expected days, daily
@@ -872,6 +865,7 @@
         var workedDays    = $sd.data('base-earned-days') || 0;
         var earnedMvr     = parseFloat($sd.data('base-earned') || 0);
         var allowancesMvr = parseFloat($sd.data('base-allowances') || 0);
+        var otMvr         = parseFloat($sd.data('base-ot') || 0);
         // Local helper: display-currency input → MVR for the math layer.
         // Used for Service Charge (editable, currency = display) and the
         // three top-of-form deduction inputs below.
@@ -895,6 +889,7 @@
             { label: 'Earned Salary <small class="text-muted">(' + workedDays + ' paid day(s) × ' +
                 formatMoney(mvrToDisplay(dailyRate)) + ' ' + FNF_DISPLAY_CURRENCY + '/day)</small>',
               value: earnedMvr },
+            { label: 'Overtime (approved)', value: otMvr },
             { label: 'Total Allowances',  value: allowancesMvr },
             { label: 'Service Charge',    value: serviceMvr },
             { label: 'Leave Encashment',  value: leaveMvr },
@@ -914,6 +909,7 @@
 
         var deductionRows = [
             { label: 'EWT',                   value: displayToMvr(ewtDisplay) },
+            { label: 'Pension',               value: displayToMvr(stripMoney($('#pension').val())) },
             { label: 'Loan / Advance Payment', value: displayToMvr(loanDisplay) },
             { label: 'Notice Period Charge',  value: displayToMvr(noticeDisplay) },
         ];
@@ -1417,6 +1413,7 @@
                     $sd.data('base-earned-days',      workedDays || 0);
                     $sd.data('base-daily-rate',       dailyRate);
                     $sd.data('base-allowances',       parseFloat(response.data.total_allowances_mvr || 0));
+                    $sd.data('base-ot',               parseFloat(response.data.total_ot_amount || 0));
                     $sd.data('base-service-charge',   parseFloat($('#service_charge').attr('data-raw') || 0));
                     // Clear any leftover manual-edit state from a previous
                     // employee selection so the pencil icon shows again.

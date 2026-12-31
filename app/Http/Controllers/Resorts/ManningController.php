@@ -360,7 +360,7 @@ class ManningController extends Controller
                     $this->resort_id,
                     Common::getResortHrEmployeeIds($this->resort_id),
                     'Division Deleted',
-                    'Division "' . $divisionName . '" was deleted.',
+                    'Division "' . $divisionName . '" was deleted by ' . (\Auth::guard('resort-admin')->user()->full_name ?? 'someone') . '.', // WFP audit L4: who
                     'WorkForce Planning',
                     $divisionId
                 );
@@ -652,6 +652,14 @@ class ManningController extends Controller
                 return response()->json(['success' => false, 'message' => 'Cannot delete department, sections are associated with it.']);
             }
 
+            // WFP audit H5 (rule 7): employees or budget plans also keep a department in use (an approved plan was
+            // orphaned). Make it inactive instead.
+            if (Employee::where('resort_id', $this->resort_id)->where('Dept_id', $dept->id)->exists()
+                || \App\Models\ManningResponse::where('resort_id', $this->resort_id)->where('dept_id', $dept->id)->exists()
+                || \App\Models\StoreManningResponseParent::where('Resort_id', $this->resort_id)->where('Department_id', $dept->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Cannot delete department: employees or budget plans use it. Make it inactive instead.']);
+            }
+
             $deptName = $dept->name ?? '';
             $deptId = $dept->id;
             $dept->delete();
@@ -661,7 +669,7 @@ class ManningController extends Controller
                     $this->resort_id,
                     Common::getResortHrEmployeeIds($this->resort_id),
                     'Department Deleted',
-                    'Department "' . $deptName . '" was deleted.',
+                    'Department "' . $deptName . '" was deleted by ' . (\Auth::guard('resort-admin')->user()->full_name ?? 'someone') . '.', // WFP audit L4: who
                     'WorkForce Planning',
                     $deptId
                 );
@@ -952,6 +960,10 @@ class ManningController extends Controller
             // Scoped to this resort — bare findOrFail($id) let any
             // resort-admin delete another resort's section.
             $section = ResortSection::where('resort_id', $this->resort_id)->findOrFail($id);
+            // WFP audit H5 (rule 7): say why instead of a database error.
+            if (Employee::where('Section_id', $section->id)->exists() || ResortPosition::where('section_id', $section->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Cannot delete section: employees or positions use it. Make it inactive instead.']);
+            }
             $sectionName = $section->name ?? '';
             $sectionId = $section->id;
             $section->delete();  // Soft delete if you're using soft deletes, otherwise use forceDelete()
@@ -961,7 +973,7 @@ class ManningController extends Controller
                     $this->resort_id,
                     Common::getResortHrEmployeeIds($this->resort_id),
                     'Section Deleted',
-                    'Section "' . $sectionName . '" was deleted.',
+                    'Section "' . $sectionName . '" was deleted by ' . (\Auth::guard('resort-admin')->user()->full_name ?? 'someone') . '.', // WFP audit L4: who
                     'WorkForce Planning',
                     $sectionId
                 );
@@ -1345,6 +1357,11 @@ class ManningController extends Controller
                 return response()->json(['success' => false, 'message' => 'Cannot delete position, employees are associated with it.']);
             }
 
+            // WFP audit H5 (rule 7): a position in a manning/budget plan is in use too.
+            if (\App\Models\PositionMonthlyData::where('position_id', $position->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Cannot delete position: budget plans use it. Make it inactive instead.']);
+            }
+
             $positionTitle = $position->position_title ?? '';
             $positionId = $position->id;
             $position->delete();
@@ -1354,7 +1371,7 @@ class ManningController extends Controller
                     $this->resort_id,
                     Common::getResortHrEmployeeIds($this->resort_id),
                     'Position Deleted',
-                    'Position "' . $positionTitle . '" was deleted.',
+                    'Position "' . $positionTitle . '" was deleted by ' . (\Auth::guard('resort-admin')->user()->full_name ?? 'someone') . '.', // WFP audit L4: who
                     'WorkForce Planning',
                     $positionId
                 );

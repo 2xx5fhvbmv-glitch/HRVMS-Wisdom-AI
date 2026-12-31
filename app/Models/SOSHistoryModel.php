@@ -31,7 +31,12 @@ class SOSHistoryModel extends Model
         'team_message',
         'rejected_message',
         'mass_instructions',
-
+        'is_drill',
+        'escalated_at',
+        'closed_by',
+        'closed_at',
+        'closing_note',
+        'archived_by',
     ];
 
     protected $dates = ['created_at','updated_at','deleted_at'];

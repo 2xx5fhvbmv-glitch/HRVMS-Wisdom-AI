@@ -1297,45 +1297,7 @@
 
     });
    
-    $(document).on( "click",".downloadLink", function() 
-    {
-        var unqiue_id = $(this).data('unique_id');
-        $.ajax({
-           url: "{{ route('FileManage.AuditlogStore') }}", // Your route for file upload
-           type: "post",
-           data: {"_token":"{{ csrf_token() }}","unqiue_id":unqiue_id},
-       
-           success: function(response) {
-             
-   
-           },
-           error: function(xhr, status, error) 
-           {
-               try {
-                   const response = xhr.responseJSON;
-                   
-                   if (response && response.success === false) {
-                       toastr.error(response.message, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else if (response && response.errors) {
-                       const errorMessages = Object.values(response.errors).flat().join('<br>');
-                       toastr.error(errorMessages, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else {
-                       toastr.error("An unexpected error occurred", "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   }
-               } catch (e) {
-                   toastr.error("An unexpected error occurred", "Error", {
-                       positionClass: 'toast-bottom-right'
-                   });
-               }
-           }
-       });
-    });
+    // FM H2: downloads are logged by the server's download route now (FileDownloadController).
     $(document).on( "click",".ConfirmMoveFiles", function()
    {
         let FolderName = $("#MoveDestinationFolder").val();

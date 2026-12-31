@@ -72,6 +72,7 @@ class EmailTemplateController extends Controller
   public function store(Request $request)
   {
     try {
+      $this->updateValidator($request);   // QA M3-L4: was never called — a blank subject/body was saved
       $input = $request->except(['_token']);
       $input['created_at'] = date("Y-m-d H:i:s");
       $input['updated_at'] = date("Y-m-d H:i:s");
@@ -103,6 +104,7 @@ class EmailTemplateController extends Controller
   public function emailTemplateUpdate(Request $request, $id)
   {
     try {
+      $this->updateValidator($request);   // QA M3-L4
       $input = $request->except(['_token','email']);
       $input['updated_at'] = now();
 

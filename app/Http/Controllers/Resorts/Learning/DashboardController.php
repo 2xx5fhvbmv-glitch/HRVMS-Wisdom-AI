@@ -101,17 +101,11 @@ class DashboardController extends Controller
             $totalParticipants = $schedule->participants->count();
             $completedParticipants = 0;
 
-            // Iterate over each participant
-            foreach ($schedule->participants as $participant) {
-                // Count total sessions and attended sessions
-                $totalSessions = $schedule->trainingAttendances->count();
-                $attendedSessions = $schedule->trainingAttendances->where('employee_id', $participant->employee_id)->count();
-
-                // Calculate attendance percentage
-                $attendancePercentage = ($totalSessions > 0) ? ($attendedSessions / $totalSessions) * 100 : 0;
-
-                // Check if attendance meets or exceeds the threshold
-                if ($attendancePercentage >= $completionThreshold) {
+            // L&D rule 6: days attended (Present or Late) against the training's days and the
+            // threshold (every day when none is set).
+            $counts = Common::trainingAttendanceCounts($resort_id, $schedule->id, $schedule->participants->pluck('employee_id')->all());
+            foreach ($counts as $c) {
+                if ($c['sessions_total'] > 0 && $c['sessions_attended'] * 100 >= ($completionThreshold ?: 100) * $c['sessions_total']) {
                     $completedParticipants++;
                 }
             }
@@ -209,12 +203,9 @@ class DashboardController extends Controller
             foreach ($schedules as $s) {
                 $total = $s->participants->count();
                 if ($total === 0) continue;
-                $totalSessions = $s->trainingAttendances->count();
                 $done = 0;
-                foreach ($s->participants as $p) {
-                    $attended = $s->trainingAttendances->where('employee_id', $p->employee_id)->count();
-                    $pct = $totalSessions > 0 ? ($attended / $totalSessions) * 100 : 0;
-                    if ($pct >= $threshold) $done++;
+                foreach (Common::trainingAttendanceCounts($resortId, $s->id, $s->participants->pluck('employee_id')->all()) as $c) {
+                    if ($c['sessions_total'] > 0 && $c['sessions_attended'] * 100 >= ($threshold ?: 100) * $c['sessions_total']) $done++;
                 }
                 $sumParticipants += $total; $sumCompleted += $done;
                 $rows[] = [
@@ -247,11 +238,7 @@ class DashboardController extends Controller
                 $empIds = $eligible->pluck('id');
                 $req = $empIds->count();
                 if ($req === 0) continue;
-                $done = (int) \DB::table('training_attendance as ta')
-                    ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-                    ->where('ts.resort_id', $resortId)->where('ts.training_id', $m->program_id)
-                    ->whereIn('ta.employee_id', $empIds)->where('ta.status', 'Present')
-                    ->distinct()->count('ta.employee_id');
+                $done = count(Common::learningProgramCompletions($resortId, $empIds->all(), [(int) $m->program_id]));
                 $totReq += $req; $totDone += $done;
                 $rows[] = ['program' => $m->name ?: 'Program', 'required' => $req, 'completed' => $done, 'pct' => round($req > 0 ? $done / $req * 100 : 0, 1)];
             }
@@ -306,11 +293,7 @@ class DashboardController extends Controller
                 })->pluck('id');
             if ($programIds->isNotEmpty() && $probationary->isNotEmpty()) {
                 $totalPairs = $probationary->count() * $programIds->count();
-                $completedPairs = (int) \DB::table('training_attendance as ta')
-                    ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-                    ->where('ts.resort_id', $resortId)->whereIn('ts.training_id', $programIds)
-                    ->whereIn('ta.employee_id', $probationary)->where('ta.status', 'Present')
-                    ->distinct()->count(\DB::raw('CONCAT(ta.employee_id, "-", ts.training_id)'));
+                $completedPairs = array_sum(array_map('count', Common::learningProgramCompletions($resortId, $probationary->all(), $programIds->all())));
                 $pct = $totalPairs > 0 ? round($completedPairs / $totalPairs * 100, 1) : 0;
                 $outstanding = $totalPairs - $completedPairs;
                 $insights['probationary']['body'] = $probationary->count() . ' staff on probation × ' . $programIds->count() . ' required programs: ' . $pct . '% complete, ' . $outstanding . ' of ' . $totalPairs . ' completions outstanding.';
@@ -521,15 +504,7 @@ class DashboardController extends Controller
 
         // Build a quick lookup of which required programs this employee has 'Present' attendance for.
         $programIds = $required->pluck('program_id')->all();
-        $completedProgramIds = \DB::table('training_attendance as ta')
-            ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resortId)
-            ->whereIn('ts.training_id', $programIds)
-            ->where('ta.employee_id', $emp->id)
-            ->where('ta.status', 'Present')
-            ->pluck('ts.training_id')
-            ->unique()
-            ->all();
+        $completedProgramIds = Common::learningProgramCompletions($resortId, [$emp->id], $programIds)[$emp->id] ?? [];
 
         $deadline = $emp->joining_date ? \Carbon\Carbon::parse($emp->joining_date) : null;
 
@@ -633,14 +608,7 @@ class DashboardController extends Controller
 
         // Count completions: an attendance record with status='Present' on a TrainingSchedule
         // backed by one of the required programs, for one of the in-scope probationary employees.
-        $completedPairs = \DB::table('training_attendance as ta')
-            ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resortId)
-            ->whereIn('ts.training_id', $programIds)
-            ->whereIn('ta.employee_id', $probationary)
-            ->where('ta.status', 'Present')
-            ->distinct()
-            ->count(\DB::raw('CONCAT(ta.employee_id, "-", ts.training_id)'));
+        $completedPairs = array_sum(array_map('count', Common::learningProgramCompletions($resortId, $probationary->all(), collect($programIds)->all())));
 
         return $totalPairs > 0 ? (int) round(($completedPairs / $totalPairs) * 100) : null;
     }
@@ -819,16 +787,7 @@ class DashboardController extends Controller
 
         // Pre-compute who has already completed which program (Present in any session).
         $programIds = $required->pluck('program_id')->all();
-        $completed = \DB::table('training_attendance as ta')
-            ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resortId)
-            ->whereIn('ts.training_id', $programIds)
-            ->where('ta.status', 'Present')
-            ->select('ta.employee_id', 'ts.training_id')
-            ->get()
-            ->groupBy('employee_id')
-            ->map(fn($rows) => $rows->pluck('training_id')->unique()->all())
-            ->toArray();
+        $completed = Common::learningProgramCompletions($resortId, $probationers->pluck('id')->all(), $programIds);
 
         // Pre-compute (employee × program) pairs that already have an in-flight
         // schedule — a session whose end_date hasn't passed yet. The page is

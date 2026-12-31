@@ -404,11 +404,12 @@ class VisaReportController extends Controller
             ->where('t.resort_id', $this->resort->resort_id)
             ->when(true, fn($q) => $this->applyDuration($q, $f, 't.Payment_Date'))
             ->orderByDesc('t.Payment_Date')
-            ->get(['t.transaction_id', 'tw.WalletName', 't.Amt', 't.Payment_Date', 't.comments'])
+            ->leftJoin('visa_wallets as fw2', 'fw2.id', '=', 't.from_wallet')
+            ->get(['t.transaction_id', DB::raw('COALESCE(tw.WalletName, fw2.WalletName) as WalletName'), 't.Amt', 't.Payment_Date', 't.comments', 't.entry_type'])
             ->map(fn($r) => [
                 'Transaction ID'   => $r->transaction_id ?? 'N/A',
                 'Wallet Name'      => $r->WalletName ?? 'N/A',
-                'Transaction Type' => 'Transfer',
+                'Transaction Type' => $r->entry_type === 'adjustment' ? 'Balance set by hand' : 'Transfer',
                 'Amount'           => $this->money($r->Amt),
                 'Date'             => $r->Payment_Date ? Carbon::parse($r->Payment_Date)->format('d M Y') : 'N/A',
                 'Reference'        => $r->comments ?? 'N/A',
@@ -565,7 +566,7 @@ class VisaReportController extends Controller
             ->get([$this->nameExpr(), 't.Month', 't.Due_Date', 't.Amt', 't.Currency', 't.Payment_Date', 't.Status'])
             ->map(fn($r) => [
                 'Employee Name' => trim($r->employee_name) ?: 'N/A',
-                'Month'         => $r->Month ?? ($r->Due_Date ? Carbon::parse($r->Due_Date)->format('M Y') : 'N/A'),
+                'Month'         => $r->Due_Date ? Carbon::parse($r->Due_Date)->format('M Y') : ($r->Month ?? 'N/A'),
                 'Due Date'      => $r->Due_Date ? Carbon::parse($r->Due_Date)->format('d M Y') : 'N/A',
                 'Amount'        => $this->money($r->Amt, $r->Currency ?? 'MVR'),
                 'Payment Date'  => $r->Payment_Date ? Carbon::parse($r->Payment_Date)->format('d M Y') : 'N/A',
@@ -873,11 +874,11 @@ class VisaReportController extends Controller
             ->where('t.resort_id', $this->resort->resort_id)
             ->when(true, fn($q) => $this->applyDuration($q, $f, 't.Payment_Date'))
             ->orderByDesc('t.Payment_Date')
-            ->get(['t.Payment_Date', $this->nameExpr(), 't.Amt', 't.transaction_id'])
+            ->get(['t.Payment_Date', $this->nameExpr(), 't.Amt', 't.transaction_id', 't.entry_type'])
             ->map(fn($r) => [
                 'Transaction Date' => $r->Payment_Date ? Carbon::parse($r->Payment_Date)->format('d M Y') : 'N/A',
                 'Employee Name'    => trim($r->employee_name) ?: 'N/A',
-                'Transaction Type' => 'Wallet Transfer',
+                'Transaction Type' => $r->entry_type === 'adjustment' ? 'Balance set by hand' : 'Wallet Transfer',
                 'Amount'           => $this->money($r->Amt),
                 'Status'           => 'Completed',
             ])->all();

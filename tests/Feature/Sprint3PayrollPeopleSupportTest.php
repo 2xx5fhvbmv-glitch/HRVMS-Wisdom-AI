@@ -265,10 +265,11 @@ class Sprint3PayrollPeopleSupportTest extends TestCase
     public function test_support_ticket_attaches_the_earlier_wisdom_chat_with_role_and_resort()
     {
         DB::table('resorts')->where('id', $this->resortId)->update(['Support_SLA' => '24/7 support']);
+        $category = DB::table('support_categories')->where('status', 'active')->value('id');
         $history = [['role' => 'user', 'content' => 'How many staff are on leave?'], ['role' => 'assistant', 'content' => 'Three people are on leave today.', 'lookups' => 'query_data {...}']];
 
         $this->as('hr')->withSession([WisdomChatController::SESSION_KEY => $history])
-            ->postJson(route('support.store'), ['category' => 1, 'subject' => 'Leave report wrong', 'description' => 'Numbers look off', 'share_ai_chat' => 1])
+            ->postJson(route('support.store'), ['category' => $category, 'subject' => 'Leave report wrong', 'description' => 'Numbers look off', 'share_ai_chat' => 1])
             ->assertOk()->assertJson(['success' => true]);
 
         $transcript = DB::table('support')->where('resort_id', $this->resortId)->latest('id')->value('ai_transcript');
@@ -278,12 +279,12 @@ class Sprint3PayrollPeopleSupportTest extends TestCase
         $this->assertStringContainsString('Wisdom AI: Three people are on leave today.', $transcript);
         $this->assertStringNotContainsString('query_data', $transcript);   // lookups never leave the session
 
-        $this->as('hr')->postJson(route('support.store'), ['category' => 1, 'subject' => 'No chat', 'description' => 'x'])->assertOk();
+        $this->as('hr')->postJson(route('support.store'), ['category' => $category, 'subject' => 'No chat', 'description' => 'x'])->assertOk();
         $this->assertNull(DB::table('support')->where('resort_id', $this->resortId)->latest('id')->value('ai_transcript'));
 
         // A chat in the session but the box not ticked: nothing is shared (opt-in).
         $this->as('hr')->withSession([WisdomChatController::SESSION_KEY => $history])
-            ->postJson(route('support.store'), ['category' => 1, 'subject' => 'Chat not shared', 'description' => 'x'])->assertOk();
+            ->postJson(route('support.store'), ['category' => $category, 'subject' => 'Chat not shared', 'description' => 'x'])->assertOk();
         $this->assertNull(DB::table('support')->where('resort_id', $this->resortId)->latest('id')->value('ai_transcript'));
     }
 }

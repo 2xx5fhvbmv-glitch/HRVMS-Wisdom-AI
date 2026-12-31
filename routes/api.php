@@ -435,7 +435,7 @@ use Illuminate\Support\Facades\Route;
 
 		//Chat
 		Route::get('chat/check-connection/{user_id}', [App\Http\Controllers\API\EmployeeChatController::class, 'checkConnection']);
-		Route::post('chat/send-emp-message', [App\Http\Controllers\API\EmployeeChatController::class, 'sendMessage']);
+		// Module 15 M3 (rule 6): the old rank-restricted chat (employee_chat_messages) is retired — chat/send-message is the one chat.
 
 		//Payroll
 		Route::middleware('api.module:payroll')->group(function () {
@@ -550,6 +550,9 @@ use Illuminate\Support\Facades\Route;
 		Route::post('calendar/event-calender', [App\Http\Controllers\API\CalendarController::class, 'eventsCalender']);
 		Route::get('calendar/event/{id}', [App\Http\Controllers\API\CalendarController::class, 'eventDetails']);
 		Route::post('calendar/event/{id}/rsvp', [App\Http\Controllers\API\CalendarController::class, 'rsvp']);
+		// Module 15 M8: the creator or HR edits / cancels an event (checked in the controller).
+		Route::post('calendar/event/{id}/update', [App\Http\Controllers\API\CalendarController::class, 'updateEvent'])->whereNumber('id');
+		Route::post('calendar/event/{id}/cancel', [App\Http\Controllers\API\CalendarController::class, 'cancelEvent'])->whereNumber('id');
 
 		// Wave B: employee → HR tickets (SLA timers) and typed leave transfer / ticket requests.
 		Route::middleware('api.module:people')->group(function () {
@@ -612,16 +615,10 @@ use Illuminate\Support\Facades\Route;
 		});
 
 		//Clinic
+		// Rank-12 only. The other clinic routes once listed here were re-registered (and so replaced) by the
+		// Clinic Manager tier group further down; removed (clinic audit L5).
 		Route::middleware(['auth:api', 'check.rank:CLINIC_STAFF'])->group(function () {
 			Route::post('clinic/appointment-categories-store', [App\Http\Controllers\API\ClinicController::class, 'appointmentCategoriesStore']);
-			Route::get('clinic/clinic-staff-dashboard', [App\Http\Controllers\API\ClinicController::class, 'clinicStaffDashboard']);
-			Route::post('clinic/appointment-list-based-filter', [App\Http\Controllers\API\ClinicController::class, 'appointmentListBasedonFilter']);
-			Route::get('clinic/appointment-and-leave-list', [App\Http\Controllers\API\ClinicController::class, 'appointmentAndLeaveList']);
-			Route::post('clinic/treatment-add', [App\Http\Controllers\API\ClinicController::class, 'treatmentAdd']);
-			Route::get('clinic/medical-history-list', [App\Http\Controllers\API\ClinicController::class, 'medicalHistoryList']);
-			Route::get('clinic/medical-history-details/{emp_id}', [App\Http\Controllers\API\ClinicController::class, 'medicalHistoryDetails']);
-			Route::post('clinic/treatment-additional-note-update', [App\Http\Controllers\API\ClinicController::class, 'treatmentAdditionalNoteUpdate']);
-			Route::post('clinic/medical-certificate-store', [App\Http\Controllers\API\ClinicController::class, 'medicalCertificateStore']);
 			Route::post('clinic/clinic-staff-leave-action', [App\Http\Controllers\API\ClinicController::class, 'clinicStaffLeaveAction']);
 
 		});
@@ -639,6 +636,7 @@ use Illuminate\Support\Facades\Route;
 		// there), which is the only way a temp-doctor token can actually
 		// reach them.
 		Route::post('clinic/appointment-store', [App\Http\Controllers\API\ClinicController::class, 'appointmentStore']);
+		Route::post('clinic/appointment-cancel', [App\Http\Controllers\API\ClinicController::class, 'appointmentCancel']);   // the patient's own (clinic audit M1)
 		Route::get('clinic/employee-clinic-dashboard', [App\Http\Controllers\API\ClinicController::class, 'employeeClinicDashboard']);
 		// clinic/appointment-status-update moved to the Clinic Manager tier
 		// group below (clinic.capability:can_manage_treatment) — this is
@@ -649,7 +647,7 @@ use Illuminate\Support\Facades\Route;
 		// someone else's appointment) AND a TemporaryClinicDoctor 401'd
 		// before ever reaching it, since this whole block sits inside the
 		// outer auth:api-only group.
-		Route::get('clinic/medical-certificate-details/{medical_cert_id}', [App\Http\Controllers\API\ClinicController::class, 'medicalCertificateDetail']);
+		// clinic/medical-certificate-details moved to the open registration after this group (clinic audit H4).
 		Route::get('clinic/past-medical-history', [App\Http\Controllers\API\ClinicController::class, 'pastMedicalHistory']);
 
 		//Request
@@ -805,7 +803,7 @@ use Illuminate\Support\Facades\Route;
 		Route::get('chat/view/{type}/{type_id}', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'chatView']);
 		Route::post('chat/send-message', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'sendMessage']);
 		Route::get('chat/get-messages/{type}/{type_id}', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'chatView']);
-		Route::get('chat/messages/mark-read', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'markAsRead']);
+		Route::post('chat/messages/mark-read', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'markAsRead']); // Module 15 L1: was GET (a link/prefetch changed state)
 		Route::post('chat/typing', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'typing']);
 		Route::post('chat/read', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'markThreadRead']);
 		Route::post('chat/delivered', [App\Http\Controllers\API\ChatBoat\ConversationController::class, 'markDelivered']);
@@ -846,6 +844,9 @@ use Illuminate\Support\Facades\Route;
 	Route::middleware(['auth:api,temp-clinic-doctor', 'account.active', 'forcePasswordChange:api'])->get('clinic/appointment-categories', [App\Http\Controllers\API\ClinicController::class, 'appointmentCategories']);
 	Route::middleware(['auth:api,temp-clinic-doctor', 'account.active', 'forcePasswordChange:api'])->get('clinic/appointment-details/{appointment_id}', [App\Http\Controllers\API\ClinicController::class, 'appointmentDetails']);
 	Route::middleware(['auth:api,temp-clinic-doctor', 'account.active', 'forcePasswordChange:api'])->get('clinic/treatment-details/{treatment_id}', [App\Http\Controllers\API\ClinicController::class, 'treatmentDetails']);
+	// Clinic audit H4: the patient opens their own certificate; medicalCertificateDetail() lets anyone else in only when
+	// they are clinic staff or an agency doctor allowed to issue certificates.
+	Route::middleware(['auth:api,temp-clinic-doctor', 'account.active', 'forcePasswordChange:api'])->get('clinic/medical-certificate-details/{medical_cert_id}', [App\Http\Controllers\API\ClinicController::class, 'medicalCertificateDetail']);
 
 	// Clinic Manager tier, reachable by either identity — 'clinic.manager'
 	// accepts a real rank-12 employee (unrestricted, same as before) OR an
@@ -891,7 +892,7 @@ use Illuminate\Support\Facades\Route;
 
 		Route::middleware(['clinic.capability:can_issue_medical_certificate'])->group(function () {
 			Route::post('clinic/medical-certificate-store', [App\Http\Controllers\API\ClinicController::class, 'medicalCertificateStore']);
-			Route::get('clinic/medical-certificate-details/{medical_cert_id}', [App\Http\Controllers\API\ClinicController::class, 'medicalCertificateDetail']);
+			// clinic/medical-certificate-details: open registration above (clinic audit H4).
 		});
 	});
 

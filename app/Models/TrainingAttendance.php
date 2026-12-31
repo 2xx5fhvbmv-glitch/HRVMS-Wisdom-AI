@@ -16,6 +16,8 @@ class TrainingAttendance extends Model {
       'employee_id',
       'attendance_date',
       'created_by',
+      'corrected_by',
+      'correction_reason',
       'status',
       'notes'
     ];

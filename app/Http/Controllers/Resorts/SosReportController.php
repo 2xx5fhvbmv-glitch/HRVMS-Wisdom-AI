@@ -156,19 +156,22 @@ class SosReportController extends Controller
     private function base(array $f)
     {
         $rid = $this->resort->resort_id;
-        $scoped = Common::getScopedDepartmentIds();
+        // SOS rule 9 (audit H6): approvers, the HR head and the GM see every SOS of the organization — the
+        // constructor already limits this report to them (Common::canAccessSOS), so no department scope here.
         return DB::table('sos_history as h')
             ->leftJoin('sos_emergency_types as et', 'et.id', '=', 'h.emergency_id')
             ->leftJoin('employees as e', 'e.id', '=', 'h.emp_initiated_by')
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
             ->where('h.resort_id', $rid)
-            ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['sos_type'] ?? null, fn($q) => $q->where('h.emergency_id', $f['sos_type']))
             ->when($f['status'] ?? null, fn($q) => $q->where('h.status', $f['status']))
             ->when($f['location'] ?? null, fn($q) => $q->where('h.location', $f['location']))
             ->select(
-                'h.id', 'h.status', 'h.date', 'h.time', 'h.location', 'et.name as sos_type',
+                'h.id', 'h.status', 'h.date', 'h.time', 'h.location', 'et.name as sos_type', 'h.is_drill', 'h.closed_at',
+                DB::raw("CASE WHEN h.sos_approved_date IS NOT NULL AND h.sos_approved_time IS NOT NULL THEN CONCAT(h.sos_approved_date, ' ', h.sos_approved_time) END as t_decision"),
+                // Response = the first team member acknowledging (rule 9, audit M4).
+                DB::raw("(SELECT MIN(a.updated_at) FROM sos_team_member_activity a WHERE a.sos_history_id = h.id AND a.status = 'Acknowledged') as t_first_ack"),
                 DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as employee_name"),
                 'd.name as dept',
                 DB::raw($this->ts('sos_activation') . ' as t_alert'),
@@ -180,11 +183,11 @@ class SosReportController extends Controller
             );
     }
 
-    /** Alert datetime: prefer the activation transition, else date + time. */
+    /** Alert datetime = when the SOS was triggered (date + time). sos_activation is the approval moment, not the trigger. */
     private function alertAt($r): ?Carbon
     {
-        if (!empty($r->t_alert)) return Carbon::parse($r->t_alert);
         if (!empty($r->date)) return Carbon::parse(trim($r->date . ' ' . ($r->time ?: '00:00:00')));
+        if (!empty($r->t_alert)) return Carbon::parse($r->t_alert);
         return null;
     }
 
@@ -206,9 +209,17 @@ class SosReportController extends Controller
         return $mm ? "{$h}h {$mm}m" : "{$h}h";
     }
 
-    /** Response = acknowledgement − alert; Resolution = closed − alert (minutes). */
-    private function responseMin($r): ?float { return $this->minutesBetween($this->alertAt($r), $r->t_ack ?: $r->t_response); }
-    private function resolutionMin($r): ?float { return $this->minutesBetween($this->alertAt($r), $r->t_closed); }
+    /**
+     * SOS rule 9 (audit M4), all from the trigger: Approval = the approver's decision; Response = the first team
+     * member acknowledging; Resolution = closed (minutes).
+     */
+    private function approvalMin($r): ?float { return $this->minutesBetween($this->alertAt($r), $r->t_decision); }
+    private function responseMin($r): ?float { return $this->minutesBetween($this->alertAt($r), $r->t_first_ack); }
+    private function resolutionMin($r): ?float { return $this->minutesBetween($this->alertAt($r), $r->closed_at ?: $r->t_closed); }
+
+    /** Rule 4: drills are reported separately and never mixed into response-time averages. */
+    private function kind($r): string { return !empty($r->is_drill) ? 'Drill' : 'Real'; }
+    private function real($rows) { return $rows->filter(fn($r) => empty($r->is_drill)); }
 
     private function avg(array $vals): ?float
     {
@@ -220,19 +231,20 @@ class SosReportController extends Controller
 
     public function execSummary(array $f): array
     {
-        $rows = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get();
-        $active = $rows->whereIn('status', self::ACTIVE_STATUSES)->count();
-        $resolved = $rows->where('status', 'Completed')->count();
-        $avgResp = $this->avg($rows->map(fn($r) => $this->responseMin($r))->all());
-        $avgResn = $this->avg($rows->map(fn($r) => $this->resolutionMin($r))->all());
+        $all = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get();
+        $rows = $this->real($all); // real emergencies only; drills get their own columns (rule 4, audit H4)
+        $drills = $all->count() - $rows->count();
         return [
-            'columns' => ['Total SOS Alerts', 'Active Alerts', 'Resolved Alerts', 'Average Response Time', 'Average Resolution Time'],
+            'columns' => ['Total SOS Alerts', 'Active Alerts', 'Resolved Alerts', 'Average Approval Time', 'Average Response Time', 'Average Resolution Time', 'Drills', 'Drills Completed'],
             'rows' => [[
                 'Total SOS Alerts'        => $rows->count(),
-                'Active Alerts'           => $active,
-                'Resolved Alerts'         => $resolved,
-                'Average Response Time'   => $this->fmtDur($avgResp),
-                'Average Resolution Time' => $this->fmtDur($avgResn),
+                'Active Alerts'           => $rows->whereIn('status', self::ACTIVE_STATUSES)->count(),
+                'Resolved Alerts'         => $rows->where('status', 'Completed')->count(),
+                'Average Approval Time'   => $this->fmtDur($this->avg($rows->map(fn($r) => $this->approvalMin($r))->all())),
+                'Average Response Time'   => $this->fmtDur($this->avg($rows->map(fn($r) => $this->responseMin($r))->all())),
+                'Average Resolution Time' => $this->fmtDur($this->avg($rows->map(fn($r) => $this->resolutionMin($r))->all())),
+                'Drills'                  => $drills,
+                'Drills Completed'        => $all->where('status', 'Drill-Completed')->count(),
             ]],
         ];
     }
@@ -241,11 +253,8 @@ class SosReportController extends Controller
     {
         $c = $this->execSummary($f);
         // Same headline metrics; distinct report entry for management dashboards.
-        $c['rows'][0] = array_combine(
-            ['Total Alerts', 'Active Alerts', 'Resolved Alerts', 'Average Response Time', 'Average Resolution Time'],
-            array_values($c['rows'][0])
-        );
-        $c['columns'] = ['Total Alerts', 'Active Alerts', 'Resolved Alerts', 'Average Response Time', 'Average Resolution Time'];
+        $c['columns'][0] = 'Total Alerts';
+        $c['rows'][0] = array_combine($c['columns'], array_values($c['rows'][0]));
         return $c;
     }
 
@@ -256,6 +265,7 @@ class SosReportController extends Controller
             ->map(fn($r) => [
                 'SOS ID'         => 'SOS-' . $r->id,
                 'SOS Type'       => $r->sos_type ?? 'N/A',
+                'Real / Drill'   => $this->kind($r),
                 'Employee Name'  => trim($r->employee_name) ?: 'N/A',
                 'Department'     => $r->dept ?? 'N/A',
                 'Location'       => $r->location ?? 'N/A',
@@ -263,7 +273,7 @@ class SosReportController extends Controller
                 'Alert Time'     => $r->time ? Carbon::parse($r->time)->format('H:i') : 'N/A',
                 'Current Status' => $r->status ?? 'N/A',
             ])->all();
-        return ['columns' => ['SOS ID', 'SOS Type', 'Employee Name', 'Department', 'Location', 'Alert Date', 'Alert Time', 'Current Status'], 'rows' => $rows];
+        return ['columns' => ['SOS ID', 'SOS Type', 'Real / Drill', 'Employee Name', 'Department', 'Location', 'Alert Date', 'Alert Time', 'Current Status'], 'rows' => $rows];
     }
 
     public function activeSos(array $f): array
@@ -273,13 +283,14 @@ class SosReportController extends Controller
             ->orderByDesc('h.date')->orderByDesc('h.time')->get()
             ->map(fn($r) => [
                 'SOS ID'         => 'SOS-' . $r->id,
+                'Real / Drill'   => $this->kind($r),
                 'Employee Name'  => trim($r->employee_name) ?: 'N/A',
                 'Location'       => $r->location ?? 'N/A',
                 'Initiated Time' => ($at = $this->alertAt($r)) ? $at->format('d M Y H:i') : 'N/A',
                 'Response Team'  => $r->teams ?: 'N/A',
                 'Current Status' => $r->status ?? 'N/A',
             ])->all();
-        return ['columns' => ['SOS ID', 'Employee Name', 'Location', 'Initiated Time', 'Response Team', 'Current Status'], 'rows' => $rows];
+        return ['columns' => ['SOS ID', 'Real / Drill', 'Employee Name', 'Location', 'Initiated Time', 'Response Team', 'Current Status'], 'rows' => $rows];
     }
 
     public function responseTimeline(array $f): array
@@ -288,20 +299,21 @@ class SosReportController extends Controller
             ->orderByDesc('h.date')->orderByDesc('h.time')->get()
             ->map(fn($r) => [
                 'SOS ID'                => 'SOS-' . $r->id,
+                'Real / Drill'          => $this->kind($r),
                 'Employee Name'         => trim($r->employee_name) ?: 'N/A',
                 'Alert Time'            => ($at = $this->alertAt($r)) ? $at->format('d M Y H:i') : 'N/A',
-                'Acknowledged Time'     => $this->dt($r->t_ack),
-                'Response Started'      => $this->dt($r->t_response),
-                'Under Control Time'    => $this->dt($r->t_control),
-                'Closed Time'           => $this->dt($r->t_closed),
+                'Approved Time'         => $this->dt($r->t_decision),
+                'Team Notified'         => $this->dt($r->t_response),
+                'First Acknowledgement' => $this->dt($r->t_first_ack),
+                'Closed Time'           => $this->dt($r->closed_at ?: $r->t_closed),
                 'Total Resolution Time' => $this->fmtDur($this->resolutionMin($r)),
             ])->all();
-        return ['columns' => ['SOS ID', 'Employee Name', 'Alert Time', 'Acknowledged Time', 'Response Started', 'Under Control Time', 'Closed Time', 'Total Resolution Time'], 'rows' => $rows];
+        return ['columns' => ['SOS ID', 'Real / Drill', 'Employee Name', 'Alert Time', 'Approved Time', 'Team Notified', 'First Acknowledgement', 'Closed Time', 'Total Resolution Time'], 'rows' => $rows];
     }
 
     public function incidentAnalysis(array $f): array
     {
-        $rows = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get();
+        $rows = $this->real($this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get());
         $total = $rows->count();
         $out = $rows->groupBy(fn($r) => $r->sos_type ?: 'Unspecified')->map(function ($grp, $type) use ($total) {
             $avgResn = $this->avg($grp->map(fn($r) => $this->resolutionMin($r))->all());
@@ -317,7 +329,7 @@ class SosReportController extends Controller
 
     public function locationReport(array $f): array
     {
-        $rows = $this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get();
+        $rows = $this->real($this->base($f)->when(true, fn($q) => $this->applyDuration($q, $f, 'h.date'))->get());
         $out = $rows->groupBy(fn($r) => $r->location ?: 'Unspecified')->map(function ($grp, $loc) {
             $recent = $grp->map(fn($r) => $this->alertAt($r))->filter()->max();
             $avgResp = $this->avg($grp->map(fn($r) => $this->responseMin($r))->all());
@@ -339,12 +351,14 @@ class SosReportController extends Controller
                 $resp = $this->responseMin($r);
                 return [
                     'SOS ID'          => 'SOS-' . $r->id,
+                    'Real / Drill'    => $this->kind($r),
+                    'Approval Time'   => $this->fmtDur($this->approvalMin($r)),
                     'Response Time'   => $this->fmtDur($resp),
                     'Resolution Time' => $this->fmtDur($this->resolutionMin($r)),
-                    'Response Status' => $r->status === 'Completed' ? 'Resolved'
+                    'Response Status' => in_array($r->status, ['Completed', 'Drill-Completed'], true) ? 'Resolved'
                         : (in_array($r->status, self::ACTIVE_STATUSES, true) ? ($resp !== null ? 'Responding' : 'Awaiting Response') : ($r->status ?? 'N/A')),
                 ];
             })->all();
-        return ['columns' => ['SOS ID', 'Response Time', 'Resolution Time', 'Response Status'], 'rows' => $rows];
+        return ['columns' => ['SOS ID', 'Real / Drill', 'Approval Time', 'Response Time', 'Resolution Time', 'Response Status'], 'rows' => $rows];
     }
 }

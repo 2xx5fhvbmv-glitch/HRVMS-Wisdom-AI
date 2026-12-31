@@ -153,9 +153,28 @@ class Employee extends Model
             }
         });
 
+        // A deleted employee's login is switched off, web and mobile (login QA rule 3). Never blocks the delete.
+        self::deleted(function ($model) {
+            try {
+                if ($model->Admin_Parent_id && !self::where('Admin_Parent_id', $model->Admin_Parent_id)->exists()) {
+                    DB::table('resort_admins')->where('id', $model->Admin_Parent_id)->where('type', 'sub')->update(['status' => 'inactive']);
+                    \App\Helpers\Common::revokeAllApiTokens(ResortAdmin::find($model->Admin_Parent_id));
+                }
+            } catch (\Throwable $e) {
+                \Log::warning('Employee deleted: login switch-off failed: ' . $e->getMessage());
+            }
+        });
+
         // Several emergency contacts: the flat emg_cont_* columns stay the primary contact (row 0) — keep it in step.
         self::saved(function ($model) {
             \App\Services\PeopleService::syncPrimaryContact($model);
+        });
+
+        // Accommodation rule 8 / M6: a leaver's open housekeeping tasks and repairs go back to their heads. Never throws.
+        self::updated(function ($model) {
+            if ($model->wasChanged('status') && in_array($model->status, ['Inactive', 'Terminated'], true)) {
+                \App\Helpers\Common::returnOpenWorkOfLeaver($model);
+            }
         });
 
         // Every active employee needs a categorized folder in the file-
@@ -423,14 +442,30 @@ class Employee extends Model
     }
     public function resignation()
     {
+        // The employee's current separation: Approved, or Completed once exit clearance is done
+        // (clearance comes before the final settlement, which must keep finding it — audit M6 C1).
         return $this->hasOne(EmployeeResignation::class, 'employee_id', 'id')
-                    ->where('status', 'Approved'); // Only show approved resignations
+                    ->whereIn('status', ['Approved', 'Completed'])
+                    ->orderByDesc('id');
     }
 
     public function VisaExpiryDetails()
     {
         return $this->hasOne(VisaEmployeeExpiryData::class, 'employee_id', 'id');
     }
+    /**
+     * Who the Visa module covers (Visa audit M1, rules 7 and 9): expats on a
+     * permanent employment type (the Xpat Employees page's list) who have not
+     * left. Offboarding stays in until they are made Inactive. Used by the visa
+     * reminder / breach jobs and the fee lists.
+     */
+    public function scopeVisaCovered($query)
+    {
+        return $query->where('residency_type', 'expat')
+            ->whereIn('employment_type', \App\Helpers\Common::manningCategoryEmploymentTypes('Permanent'))
+            ->where(fn ($q) => $q->whereNull('status')->orWhereNotIn('status', self::LEAVER_STATUSES));
+    }
+
     public function WorkPermitMedicalRenewal()
     {
         return $this->hasOne(WorkPermitMedicalRenewal::class, 'employee_id', 'id');

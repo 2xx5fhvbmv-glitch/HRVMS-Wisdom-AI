@@ -989,7 +989,10 @@ class PayrollReportController extends Controller
         }
 
         // Consolidate to one row per employee: item list + total quantity + total amount.
-        $rows = $q->get(['e.id as eid', 'e.Emp_id', $this->nameExpr(), 'pr2.name as item', 'pmt.quantity', 'pmt.price'])
+        // Shop QA C1: the purchase's own name and currency; price already includes the quantity. Shown in USD.
+        $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?: 15.42);
+        $rows = $q->get(['e.id as eid', 'e.Emp_id', $this->nameExpr(), DB::raw('COALESCE(pmt.product_name, pr2.name) as item'), 'pmt.quantity',
+                DB::raw("CASE WHEN pmt.currency = 'MVR' THEN pmt.price / " . $shopRate . " ELSE pmt.price END as price")])
             ->groupBy('eid')->map(function ($grp) {
                 $first = $grp->first();
                 $items = $grp->map(fn($x) => $x->item ?? 'Item')->unique()->implode(', ');
@@ -1240,9 +1243,12 @@ class PayrollReportController extends Controller
         // Third-party (Shopkeeper) purchases in the period → payroll deduction.
         $shop = [];
         if ($periodStart && $periodEnd) {
+            // payments.price already includes the quantity and is in the purchase's own currency (shop QA C1/M4).
+            $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $rid)->value('DollertoMVR') ?: 15.42);
             $shop = DB::table('payments')
                 ->whereBetween('purchased_date', [$periodStart, $periodEnd])
-                ->groupBy('emp_id')->selectRaw('emp_id, SUM(price * quantity) as amt')
+                ->whereIn('status', ['Consented', 'Partial Paid', 'Paid']) // never Rejected / unconsented
+                ->groupBy('emp_id')->selectRaw("emp_id, SUM(CASE WHEN currency = 'MVR' THEN price / ? ELSE price END) as amt", [$shopRate])
                 ->pluck('amt', 'emp_id')->toArray();
         }
 
@@ -1424,15 +1430,18 @@ class PayrollReportController extends Controller
             ->join('employees as e', 'e.id', '=', 'pmt.emp_id')
             ->leftJoin('shopkeepers as sk', 'sk.id', '=', 'pmt.shopkeeper_id')
             ->where('e.resort_id', $this->resort->resort_id)
-            ->whereRaw('LOWER(COALESCE(pmt.status, "")) <> ?', ['paid'])   // outstanding only
+            // Shop QA C1: outstanding = consented, not fully paid; the balance still owed, in USD
+            // (price already includes the quantity and is in the purchase's own currency).
+            ->whereIn('pmt.status', ['Consented', 'Partial Paid'])
             ->when($scoped !== null, fn($x) => $x->whereIn('e.Dept_id', $scoped));
+        $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?: 15.42);
 
         if ($runs->isNotEmpty()) {
             $q->whereBetween('pmt.purchased_date', [$runs->min('start_date'), $runs->max('end_date')]);
         }
 
         $rows = $q->groupBy('pmt.shopkeeper_id', 'sk.name')
-            ->select('sk.name as vendor', DB::raw('SUM(pmt.price * pmt.quantity) as total'), DB::raw('COUNT(*) as items'))
+            ->select('sk.name as vendor', DB::raw("SUM(GREATEST(0, pmt.price - COALESCE(pmt.cash_paid, 0) - COALESCE(pmt.payroll_deducted, 0) - COALESCE(pmt.settled_amount, 0)) / CASE WHEN pmt.currency = 'MVR' THEN " . $shopRate . " ELSE 1 END) as total"), DB::raw('COUNT(*) as items'))
             ->orderBy('sk.name')->get()
             ->map(fn($r) => [
                 'Vendor Name'    => $r->vendor ?? 'N/A',

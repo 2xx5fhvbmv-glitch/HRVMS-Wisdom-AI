@@ -322,8 +322,10 @@ class HousekeepingRequestController extends Controller
 
         $validator = Validator::make($request->all(), [
             'id'      => 'required|integer',
-            'status'  => 'required|in:Pending,Accepted,In-Progress,Completed,Not Completed',
-            'remarks' => 'nullable|string',
+            // Rule 8 (H7): the head reschedules (back to Pending) or cancels with a reason; accept / start / complete
+            // belong to the assigned worker (accept, start, complete endpoints), never to this general setter.
+            'status'  => 'required|in:Pending,Cancelled',
+            'remarks' => 'required_if:status,Cancelled|nullable|string',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
@@ -339,13 +341,17 @@ class HousekeepingRequestController extends Controller
             return response()->json(['success' => false, 'message' => 'You can only handle requests for your own department.'], 403);
         }
 
+        if (in_array($housekeepingRequest->status, ['Completed', 'Cancelled'], true)) {
+            return response()->json(['success' => false, 'message' => "This task is {$housekeepingRequest->status} and can't be changed."], 422);
+        }
+        if ($request->status === 'Pending' && $housekeepingRequest->status !== 'Not Completed') {
+            return response()->json(['success' => false, 'message' => 'Only a Not Completed task can be rescheduled.'], 422);
+        }
         $housekeepingRequest->status = $request->status;
         if ($request->filled('remarks')) {
             $housekeepingRequest->remarks = $request->remarks;
         }
-        if ($request->status === 'Completed') {
-            $housekeepingRequest->completed_at = now();
-        }
+        $housekeepingRequest->completed_at = null;
         $housekeepingRequest->save();
 
         // Decision side of the flow: tell whoever raised the request and the
@@ -354,7 +360,7 @@ class HousekeepingRequestController extends Controller
             $actorEmpId = $this->user->GetEmployee->id ?? null;
             Common::notifyEmployees(
                 $this->resort_id,
-                array_diff([$housekeepingRequest->raised_by, $housekeepingRequest->employee_id], [$actorEmpId]),
+                array_diff([$housekeepingRequest->raised_by, $housekeepingRequest->employee_id, $housekeepingRequest->assigned_to_employee_id], [$actorEmpId]),
                 'Housekeeping Request ' . $housekeepingRequest->status,
                 'Your housekeeping request is now ' . $housekeepingRequest->status . '.',
                 'Housekeeping Request',
@@ -399,8 +405,8 @@ class HousekeepingRequestController extends Controller
         if (!$this->canHandle($housekeepingRequest)) {
             return response()->json(['success' => false, 'message' => 'You can only handle requests for your own department.'], 403);
         }
-        if ($housekeepingRequest->status === 'Completed') {
-            return response()->json(['success' => false, 'message' => 'This request is already completed.'], 200);
+        if (in_array($housekeepingRequest->status, ['Completed', 'Cancelled'], true)) {
+            return response()->json(['success' => false, 'message' => "This request is already {$housekeepingRequest->status}."], 200);
         }
 
         $assignee = Employee::where('id', $request->employee_id)->where('resort_id', $this->resort_id)->first();
@@ -415,8 +421,10 @@ class HousekeepingRequestController extends Controller
         // A reassignment after the previous assignee already actioned it
         // needs to go back through Accept — the new assignee hasn't done
         // any of that yet.
-        if ($isReassignment && $housekeepingRequest->status !== 'Pending') {
+        // Rule 8 (H7): a Not Completed task assigned again (same or another worker) is rescheduled: back to Pending.
+        if (($isReassignment && $housekeepingRequest->status !== 'Pending') || $housekeepingRequest->status === 'Not Completed') {
             $housekeepingRequest->status = 'Pending';
+            $housekeepingRequest->completed_at = null;
         }
         $housekeepingRequest->save();
 

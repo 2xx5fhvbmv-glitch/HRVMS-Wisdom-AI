@@ -993,6 +993,8 @@
 
     // Check if view-only mode (approvers viewing payroll)
     var isViewOnly = new URLSearchParams(window.location.search).get('viewonly') === '1';
+    // The GM approves on the totals only: the per-employee steps and files are HR/Finance.
+    var canBrowsePayroll = @json(\App\Helpers\Common::canAccessPayroll());
     var resumePayrollId = new URLSearchParams(window.location.search).get('resume');
 
     // If resuming a payroll, set localStorage
@@ -1023,7 +1025,8 @@
                 // Disable checkboxes in employee selection
                 $('#payroll-employees input[type="checkbox"]').prop('disabled', true);
                 $('#selectAll, .unselect-all').hide();
-                $('.previous').show();
+                $('.previous').toggle(canBrowsePayroll);
+                $('#downloadPayrollExcel').toggle(canBrowsePayroll);
             }, 1000);
 
             // Disable checkboxes when employee table reloads
@@ -2384,7 +2387,7 @@
 
                 // Show/hide buttons based on status and user role
                 $('#sendForApproval, #approvePayroll, #rejectPayroll, #showLockModal, #payrollLockedMessage, #saveAsDraft').addClass('d-none');
-                $('#statutoryExports').toggleClass('d-none', !(status === 'approved' || status === 'locked'));
+                $('#statutoryExports').toggleClass('d-none', !(canBrowsePayroll && (status === 'approved' || status === 'locked')));
                 $('.previous').show(); // Default: show back button
 
                 if (status === 'draft') {
@@ -2796,6 +2799,7 @@
                 if (response.success) {
 
 
+                    (response.warnings || []).forEach(function (w) { toastr.warning(w, 'Check attendance', { positionClass: 'toast-bottom-right', timeOut: 10000 }); });
                     var $tableBody = $("#table-timeAttendance tbody");
                     
                     // ✅ Destroy DataTable before updating (to prevent duplication)
@@ -4075,6 +4079,7 @@
 
     function employeeList()
     {
+        if (!canBrowsePayroll) return;
         let isChecked = $("#select-all").is(":checked");
         // console.log(isChecked);
         var count = $('#payroll-employees tbody input[type="checkbox"]:checked').length;  

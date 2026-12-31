@@ -34,6 +34,11 @@ class FileDownloadController extends Controller
             'resort_id' => $file->resort_id, 'file_id' => $file->id, 'downloaded_by' => $admin->id,
             'ip' => $request->ip(), 'user_agent' => substr((string) $request->userAgent(), 0, 255), 'created_at' => now(),
         ]);
+        // FM H2 (rule 6): the audit page's Download row is written here, after the access check — no longer by a
+        // separate endpoint the page script posted to (that one trusted any id and let anyone forge a row).
+        \App\Models\AuditLogs::create([
+            'resort_id' => $file->resort_id, 'file_id' => $file->id, 'TypeofAction' => 'Download', 'file_path' => $file->File_Path,
+        ]);
 
         $name = basename(str_replace("\\", "/", (string) $file->File_Name)) ?: str_replace('.enc', '', basename($file->File_Path));
         return response()->streamDownload(fn () => print($data), $name, ['Content-Type' => 'application/octet-stream']);

@@ -146,6 +146,7 @@ return [
         'resort.report.schedules.run'      => ['resort.report.index', 'view'],
         'resort.report.schedules.destroy'  => ['resort.report.index', 'view'],
         'resort.report.schedules.download' => ['resort.report.index', 'view'],
+        'reports.update'                   => ['resort.report.index', 'edit'],   // Reports QA M2: edit saves the same report
         // Server-served file download: FileAccess decides per file, same page as viewing a file.
         'FileManage.download'        => ['Employees.Documents', 'view'],
         // F8 e-signature Accept: own employee only, documents resolved resort-scoped server-side (AcknowledgementService).
@@ -219,6 +220,7 @@ return [
         'sos.emergency.destroy'        => ['sos.dashboard.index', 'delete'],
         'sos.emergency.update.status'  => ['sos.dashboard.index', 'edit'],
         'sos.updateMassInstruction'    => ['sos.dashboard.index', 'edit'],
+        'sos.config.SOSApproversStore' => ['sos.config.index', 'create'], // SOS audit C2: named approvers
 
         // Leader master dashboard widgets: data is scoped in LeaderDashboard; decisions go
         // through the Leave / T&A endpoints' own approver checks.
@@ -246,6 +248,9 @@ return [
         'payroll.pay-scales.delete-step'      => ['payroll.configration', 'delete'],
         'payroll.pay-scales.delete-allowance' => ['payroll.configration', 'delete'],
         'payroll.pay-scales.assign'           => ['payroll.configration', 'edit'],
+
+        // Incidents QA 18-M6: HR closes an approved case (controller also checks isIncidentHR).
+        'incident.resolve'                    => ['incident.index', 'edit'],
 
     ]),
 

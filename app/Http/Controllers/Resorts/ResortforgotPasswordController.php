@@ -94,6 +94,9 @@ class ResortforgotPasswordController extends Controller
                 // The account just chose its own password (e.g. the new-resort
                 // "Set your password" link) — don't force a second change.
                 $user->must_change_password = false;
+                // A successful reset also unlocks the account (login QA rule 2).
+                $user->failed_login_attempts = 0;
+                $user->locked_until = null;
                 $user->save();
 
                 // The password is already changed at this point — a failure
@@ -102,16 +105,19 @@ class ResortforgotPasswordController extends Controller
                 // token-delete step and the reset token stays valid/replayable
                 // for the rest of its ~60min window despite the password
                 // having already changed.
+                // Revoke the account's mobile API tokens first, so a failed email can't leave a
+                // stolen token alive (S3; QA M2-M2). Then the confirmation email (no plaintext password, S4).
                 try {
-                    // No plaintext password in this email anymore (S4) —
-                    // just a confirmation. Revoke the account's mobile API
-                    // tokens so a stolen token can't survive a reset (S3).
-                    $user->sendPasswordResetSuccessNotification($user, null);
                     if (method_exists($user, 'tokens')) {
                         $user->tokens()->delete();
                     }
                 } catch (\Throwable $e) {
-                    \Log::error('Resort password reset: post-reset notification/token-revoke failed: ' . $e->getMessage());
+                    \Log::error('Resort password reset: token revoke failed: ' . $e->getMessage());
+                }
+                try {
+                    $user->sendPasswordResetSuccessNotification($user, null);
+                } catch (\Throwable $e) {
+                    \Log::error('Resort password reset: confirmation email failed: ' . $e->getMessage());
                 }
             }
         );

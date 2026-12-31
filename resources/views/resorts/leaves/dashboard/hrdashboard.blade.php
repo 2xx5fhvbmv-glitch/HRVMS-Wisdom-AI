@@ -829,7 +829,7 @@
                 if (data.status === 'success') {
                     alert('Birthday notifications sent successfully!');
                 } else {
-                    alert('Failed to send notifications. Try again.');
+                    alert(data.message || 'Failed to send notifications. Try again.');
                 }
             })
             .catch(error => console.error('Error:', error));

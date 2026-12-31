@@ -50,6 +50,10 @@ class TransferController extends Controller
 
     public function store(Request $request)
     {
+        // Rule 1 (audit M6 H4): starting a transfer is HR only; HODs / EXCOM ask HR.
+        if (!\App\Helpers\Common::canManageEmployeeRecords()) {
+            return response()->json(['success' => false, 'message' => 'Only HR can start a transfer. Please ask HR.'], 403);
+        }
         // Validate input
         // employee_name/target_dep/*_section_id/target_pos/reporting_manager
         // were all only checked for existence anywhere in the table (the
@@ -64,8 +68,9 @@ class TransferController extends Controller
             'target_section_id'  => ['nullable', Rule::exists('resort_sections', 'id')->where('resort_id', $resortId)],
             'current_pos_id' => 'nullable',
             'target_pos' => ['required', Rule::exists('resort_positions', 'id')->where('resort_id', $resortId)],
-            'reason_transfer' => 'nullable|string|max:255',
-            'effective_date' => ['required', 'date_format:d/m/Y'],
+            'reason_transfer' => 'required|string|max:255',
+            // Rule 2 (audit M6 H5): today or later.
+            'effective_date' => ['required', 'date_format:d/m/Y', 'after_or_equal:today'],
             'transfer_status' => 'required|in:Permanent,Temporary',
             'additional_notes' => 'nullable|string|max:255',
             'reporting_manager' => ['required', Rule::exists('employees', 'id')->where('resort_id', $resortId)],
@@ -84,24 +89,23 @@ class TransferController extends Controller
                 },
             ],
             // Item 3 — temporary period; only required when type = Temporary.
-            'temporary_from' => 'required_if:transfer_status,Temporary|nullable|date_format:d/m/Y',
+            'temporary_from' => 'required_if:transfer_status,Temporary|nullable|date_format:d/m/Y|after_or_equal:today',
             'temporary_to'   => 'required_if:transfer_status,Temporary|nullable|date_format:d/m/Y|after_or_equal:temporary_from',
         ]);
 
-        // Block duplicate in-flight transfers — a second submission while a
-        // Pending/On-Hold transfer exists for the same employee would race
-        // both approval flows and risk applying the older transfer's profile
-        // update over the newer one. HR can cancel/withdraw the existing one
-        // first if a re-submission is needed.
-        $hasOpenTransfer = EmployeeTransfer::where('resort_id', $this->resort->resort_id)
-            ->where('employee_id', $validated['employee_name'])
-            ->whereIn('status', ['Pending', 'On Hold'])
-            ->exists();
-        if ($hasOpenTransfer) {
+        // Block duplicate in-flight transfers: two queued moves could apply in the
+        // wrong order, or a temporary revert could undo the second one.
+        // Rule 4 (audit M6 H7): one live transfer per person, Active staff only.
+        $transferee = Employee::where('id', $validated['employee_name'])->where('resort_id', $resortId)->first();
+        if (!$transferee || $transferee->status !== 'Active') {
+            $msg = 'Only Active staff can be transferred.';
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['employee_name' => [$msg]]], 422);
+        }
+        if (self::hasLiveTransfer($resortId, (int) $transferee->id)) {
             return response()->json([
                 'success' => false,
-                'message' => 'This employee already has a pending transfer request. Resolve it before submitting another.',
-                'errors'  => ['employee_name' => ['This employee already has a pending transfer request.']],
+                'message' => 'This employee already has a live transfer (pending, on hold, approved and not started, or a temporary one still running). Resolve it before submitting another.',
+                'errors'  => ['employee_name' => ['This employee already has a live transfer.']],
             ], 422);
         }
         // Verify-2 M5: the move is decided by the TARGET POSITION (its department and rank are what the employee
@@ -112,7 +116,7 @@ class TransferController extends Controller
             $msg = 'The target position does not belong to the target department.';
             return response()->json(['success' => false, 'message' => $msg, 'errors' => ['target_pos' => [$msg]]], 422);
         }
-        $currentPositionId = Employee::where('id', $validated['employee_name'])->where('resort_id', $resortId)->value('Position_id');
+        $currentPositionId = $transferee->Position_id;
         if ((int) $currentPositionId !== (int) $targetPosition->id && !\App\Helpers\Common::canAssignToPosition($targetPosition)) {
             $msg = 'Only the HR head or the master admin can transfer someone into an HR position.';
             return response()->json(['success' => false, 'message' => $msg, 'errors' => ['target_dep' => [$msg]]], 403);
@@ -151,29 +155,6 @@ class TransferController extends Controller
         if ($validated['transfer_status'] === 'Temporary' && $temporaryFrom) {
             $formattedEffectiveDate = $temporaryFrom;
         }
-
-        $transfer = EmployeeTransfer::create([
-            'resort_id' => $this->resort->resort_id,
-            'employee_id' => $validated['employee_name'],
-            'current_department_id' => $validated['current_dep_id'],
-            'target_department_id' => $validated['target_dep'],
-            'current_section_id' => $validated['current_section_id'] ?? null,
-            'target_section_id'  => $validated['target_section_id'] ?? null,
-            'current_position_id' => $validated['current_pos_id'],
-            'target_position_id' => $validated['target_pos'],
-            'reason_for_transfer' => $validated['reason_transfer'],
-            'effective_date' => $formattedEffectiveDate,
-            'transfer_status' => $validated['transfer_status'],
-            'additional_notes' => $validated['additional_notes'],
-            'reporting_manager'=>$validated['reporting_manager'],
-            // Item 2 — budgeted salary snapshot + proposed salary.
-            'budgeted_salary' => $this->getBudgetedSalary((int) $validated['target_dep'], (int) $validated['target_pos']),
-            'proposed_salary' => $validated['proposed_salary'] ?? null,
-            // Item 3 — temporary period.
-            'temporary_from' => $temporaryFrom,
-            'temporary_to'   => $temporaryTo,
-            'status' => 'Pending',
-        ]);
 
         $transferApprovalFlow = collect();
 
@@ -269,6 +250,58 @@ class TransferController extends Controller
             ]);
         }
 
+        // Audit M6 M6: never save a transfer nobody can approve.
+        if (!$financeApprover || !$gmApprover) {
+            $missing = !$financeApprover && !$gmApprover ? 'a Finance approver and a GM' : (!$financeApprover ? 'a Finance approver' : 'a GM');
+            return response()->json([
+                'success' => false,
+                'message' => "This organization has no {$missing} set up, so the transfer could not be approved. Please set up the approvers first.",
+            ], 422);
+        }
+
+        // Audit M6 H6/H7: re-check the seat and the live-transfer rule under a lock so two
+        // requests for the same seat (or the same person) cannot both pass.
+        $blocked = null;
+        $transfer = DB::transaction(function () use ($validated, $resortId, $transferee, $formattedEffectiveDate, $temporaryFrom, $temporaryTo, &$blocked) {
+            ResortPosition::whereKey($validated['target_pos'])->lockForUpdate()->first();
+            Employee::whereKey($transferee->id)->lockForUpdate()->first();
+            if (self::hasLiveTransfer($resortId, (int) $transferee->id)) {
+                $blocked = ['employee_name', 'This employee already has a live transfer.'];
+                return null;
+            }
+            $vacancyCheck = $this->isTargetPositionVacant((int) $validated['target_pos'], (int) $transferee->id);
+            if (!$vacancyCheck['vacant']) {
+                $blocked = ['target_pos', $vacancyCheck['message']];
+                return null;
+            }
+            return EmployeeTransfer::create([
+                'resort_id' => $this->resort->resort_id,
+                'employee_id' => $validated['employee_name'],
+                // Audit M6 H8: the "from" side is the employee's real record, never the posted values.
+                'current_department_id' => $transferee->Dept_id,
+                'target_department_id' => $validated['target_dep'],
+                'current_section_id' => $transferee->Section_id,
+                'target_section_id'  => $validated['target_section_id'] ?? null,
+                'current_position_id' => $transferee->Position_id,
+                'target_position_id' => $validated['target_pos'],
+                'reason_for_transfer' => $validated['reason_transfer'],
+                'effective_date' => $formattedEffectiveDate,
+                'transfer_status' => $validated['transfer_status'],
+                'additional_notes' => $validated['additional_notes'] ?? null,
+                'reporting_manager'=>$validated['reporting_manager'],
+                // Item 2 — budgeted salary snapshot + proposed salary.
+                'budgeted_salary' => $this->getBudgetedSalary((int) $validated['target_dep'], (int) $validated['target_pos']),
+                'proposed_salary' => $validated['proposed_salary'] ?? null,
+                // Item 3 — temporary period.
+                'temporary_from' => $temporaryFrom,
+                'temporary_to'   => $temporaryTo,
+                'status' => 'Pending',
+            ]);
+        });
+        if (!$transfer) {
+            return response()->json(['success' => false, 'message' => $blocked[1], 'errors' => [$blocked[0] => [$blocked[1]]]], 422);
+        }
+
         // Create approval entries + fan out notifications to the WHOLE pool
         // for each role, so e.g. Finance HOD + DOF both see the request in
         // their notification feed.
@@ -330,6 +363,38 @@ class TransferController extends Controller
      *
      * @return array{vacant: bool, message: string}
      */
+    /**
+     * Rule 4 (audit M6 H7): a live transfer is Pending, On Hold, Approved and not yet
+     * applied, or an applied temporary one that has not been reverted.
+     */
+    public static function liveTransferQuery(int $resortId)
+    {
+        return EmployeeTransfer::where('resort_id', $resortId)
+            ->where(function ($q) {
+                $q->whereIn('status', ['Pending', 'On Hold'])
+                  ->orWhere(fn ($a) => $a->where('status', 'Approved')->whereNull('effective_day_notified_at'))
+                  ->orWhere(fn ($t) => $t->where('status', 'Approved')->where('transfer_status', 'Temporary')->whereNull('reverted_at'));
+            });
+    }
+
+    public static function hasLiveTransfer(int $resortId, int $employeeId): bool
+    {
+        return self::liveTransferQuery($resortId)->where('employee_id', $employeeId)->exists();
+    }
+
+    /** Rule 3 (audit M6 H6): seats held by live transfers into this position, not yet applied. */
+    private function reservedSeats(int $resortId, int $targetPositionId, int $employeeId): int
+    {
+        return EmployeeTransfer::where('resort_id', $resortId)
+            ->where('target_position_id', $targetPositionId)
+            ->where('employee_id', '!=', $employeeId)
+            ->where(function ($q) {
+                $q->whereIn('status', ['Pending', 'On Hold'])
+                  ->orWhere(fn ($a) => $a->where('status', 'Approved')->whereNull('effective_day_notified_at'));
+            })
+            ->count();
+    }
+
     private function isTargetPositionVacant(int $targetPositionId, int $employeeId): array
     {
         $resortId = $this->resort->resort_id;
@@ -393,7 +458,8 @@ class TransferController extends Controller
                           ->orWhereDate('last_working_day', '>', $today);
                     })
                     ->where('id', '!=', $employeeId)
-                    ->count();
+                    ->count()
+                    + $this->reservedSeats($resortId, $targetPositionId, $employeeId);
 
                 $vacant = max(0, $budgeted - $filled);
 
@@ -421,7 +487,8 @@ class TransferController extends Controller
             ->where('Position_id', $targetPositionId)
             ->where('status', 'Active')
             ->where('id', '!=', $employeeId)
-            ->count();
+            ->count()
+            + $this->reservedSeats($resortId, $targetPositionId, $employeeId);
 
         if ($filledCount >= $budgetedHeadcount) {
             return [
@@ -1627,11 +1694,36 @@ class TransferController extends Controller
             return;
         }
 
+        // Rule 5 (audit M6 C2): if the person was promoted or moved again during the window,
+        // change nothing and tell HR to decide.
+        $transfer->loadMissing('targetPosition');
+        $setDept = (int) (optional($transfer->targetPosition)->dept_id ?: $transfer->target_department_id);
+        $setRank = optional($transfer->targetPosition)->Rank;
+        if ((int) $employee->Position_id !== (int) $transfer->target_position_id
+            || (int) $employee->Dept_id !== $setDept
+            || ($setRank !== null && (string) $employee->rank !== (string) $setRank)) {
+            $transfer->reverted_at = now();
+            $transfer->save();
+            try {
+                \App\Helpers\Common::notifyEmployees(
+                    $transfer->resort_id,
+                    \App\Helpers\Common::getResortHrEmployeeIds($transfer->resort_id),
+                    'Temporary Transfer Ended - HR Decision Needed',
+                    (optional($employee->resortAdmin)->full_name ?? 'An employee') . "'s temporary transfer has ended, but their department, position or rank changed during it. Nothing was restored automatically; please decide where they belong.",
+                    'People',
+                    $transfer->id,
+                    'transfer'
+                );
+            } catch (\Throwable $e) {
+                \Log::warning('Temporary transfer revert HR notice failed: ' . $e->getMessage());
+            }
+            return;
+        }
+
         // Restore each field that was snapshot. Use array_key_exists so a
         // legitimately-null original value (e.g. no section) is restored.
-        // basic_salary is included so temp transfers with a proposed_salary
-        // also revert to the pre-transfer pay on the temporary_to date.
-        foreach (['Dept_id','Section_id','Position_id','division_id','reporting_to','rank','basic_salary'] as $col) {
+        // Salary is never touched on return (rule 5), even if snapshotted.
+        foreach (['Dept_id','Section_id','Position_id','division_id','reporting_to','rank'] as $col) {
             if (array_key_exists($col, $snapshot)) {
                 $employee->{$col} = $snapshot[$col];
             }

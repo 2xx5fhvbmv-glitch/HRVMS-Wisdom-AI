@@ -20,6 +20,10 @@
 |                                                // R-01: which module access rule
 |                                                // Common::canRunReport() applies —
 |                                                // see that function's docblock.
+|       'resort_via'  => ['table' => 'parent', 'fk' => 'parent_id'],  // REQUIRED when the base table
+|                                                // has no resort_id: the resort filter goes through it
+|                                                // (ReportController refuses to run without one).
+|       'dept_col'    => 'department',          // optional department column when it isn't Dept_id/department_id
 |   ]
 |
 | Field definition (exactly one source key):
@@ -174,6 +178,8 @@ return [
             'table'       => 'payroll_reviews',
             'access'      => 'payroll',
             'employee_fk' => 'employee_id',
+            // QA C1: payroll_reviews has no resort_id — bound through its run (payroll.resort_id).
+            'resort_via'  => ['table' => 'payroll', 'fk' => 'payroll_id'],
             'fields' => [
                 'Employee ID'      => ['employee_col' => 'Emp_id'],
                 'Employee Name'    => ['employee_name' => true],
@@ -274,6 +280,7 @@ return [
             'table'       => 'vacancies',
             'access'      => 'general',
             'employee_fk' => null,
+            'dept_col'    => 'department', // QA M1: a department head sees their own department's vacancies
             'fields' => [
                 'Position'           => ['lookup' => 'resort_positions',   'fk' => 'position',   'name' => 'position_title'],
                 'Department'         => ['lookup' => 'resort_departments', 'fk' => 'department', 'name' => 'name'],

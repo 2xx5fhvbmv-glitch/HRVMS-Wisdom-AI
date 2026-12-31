@@ -59,9 +59,13 @@ class WisdomChatController extends Controller
             return self::limited('daily_limit', "You've reached today's limit of {$usage['limit']} messages. It resets at midnight.", $usage, (int) now()->diffInSeconds(now()->addDay()->startOfDay(), true));
         }
 
-        $budget = Resort::whereKey($ctx['resort_id'])->value('wisdom_monthly_budget') ?? config('services.wisdom_ai.resort_monthly_budget');
-        if ($budget > 0 && $this->monthSpend($ctx['resort_id']) >= $budget) {
-            return self::limited('resort_budget', "Your organization's monthly WAI allowance has been reached. Please contact your administrator.", $usage, (int) now()->diffInSeconds(now()->addMonthNoOverflow()->startOfMonth(), true));
+        // Owner rule 4: USD 10 platform default; a blank or 0 per-organization value means "use the default", never "no cap".
+        $budget = (float) (Resort::whereKey($ctx['resort_id'])->value('wisdom_monthly_budget') ?: config('services.wisdom_ai.resort_monthly_budget'));
+        if ($budget > 0) {
+            $ctx['budget_left'] = $budget - $this->monthSpend($ctx['resort_id']);   // OpenRouterClient re-checks it between rounds
+            if ($ctx['budget_left'] <= 0) {
+                return self::limited('resort_budget', "Your organization's monthly WAI allowance has been reached. Please contact your administrator.", $usage, (int) now()->diffInSeconds(now()->addMonthNoOverflow()->startOfMonth(), true));
+            }
         }
 
         $userId = Auth::guard('resort-admin')->id();
@@ -94,8 +98,9 @@ class WisdomChatController extends Controller
             Log::error('Wisdom AI chat failed', ['error' => $e->getMessage()]);
         } finally {
             $lock->release();
-            // Spend is recorded even when the call throws part-way (rounds already paid for).
-            $this->recordUsage($client, $ctx, $userId, (bool) ($result['ok'] ?? false), $started, (float) $budget);
+            // Spend is recorded even when the call throws part-way (rounds already paid for). Owner rule 6: a canned
+            // "could not finish" reply (exhausted) is saved as not ok — it costs money but not a daily question.
+            $this->recordUsage($client, $ctx, $userId, !empty($result['ok']) && empty($result['exhausted']), $started, $budget);
         }
 
         if (!$result['ok']) {
@@ -109,6 +114,10 @@ class WisdomChatController extends Controller
         // Audit N5: whatever fails after the provider call, the logged-out check below still runs.
         try {
             [$reply, $label, $source] = self::splitSourceTag($result['reply']);
+            // Owner rule 5 (audit M7): a "who might resign" answer always carries the fixed disclaimer, whatever the model wrote.
+            if (collect($client->trace)->contains(fn ($t) => ($t[1]['dataset'] ?? null) === 'employee_risk_signals')) {
+                $reply = rtrim($reply) . "\n\n" . self::RISK_DISCLAIMER;
+            }
             // How-to question whose module WAI couldn't tell: the UI shows the user's own modules as chips.
             $modules = null;
             if (preg_match('/\[\[\s*pick_module\s*\]\]/i', $reply)) {
@@ -213,8 +222,12 @@ class WisdomChatController extends Controller
             ->get(['e.id', 'e.Emp_id', 'e.Admin_Parent_id', 'd.name as dept', 'p.position_title as role',
                 DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")]);
 
-        // Only the people the answer actually talks about, in the order it mentions them.
-        $named = $rows->filter(fn ($r) => $r->name !== '' && ($pos = mb_stripos($reply, $r->name)) !== false)
+        // Only the people the answer actually talks about, in the order it mentions them. Audit L2: a name shared by two
+        // people gets a card only for the one this turn's lookups returned (never both).
+        $refs = array_flip($empCodes);
+        $shared = $rows->countBy(fn ($r) => mb_strtolower($r->name));
+        $named = $rows->filter(fn ($r) => $r->name !== '' && mb_stripos($reply, $r->name) !== false
+                && (isset($refs[$r->Emp_id]) || $shared[mb_strtolower($r->name)] === 1))
             ->sortBy(fn ($r) => mb_stripos($reply, $r->name))->take($pick ? 10 : 8)->values();
         $default = url(config('settings.default_picture'));
         $cards = $named->map(function ($r) use ($default) {
@@ -271,7 +284,10 @@ class WisdomChatController extends Controller
         ];
     }
 
-    /** The law sources actually embedded in the system prompt — a tag naming anything else is dropped. */
+    /** Appended to every answer built on employee_risk_signals (owner rule 5). */
+    const RISK_DISCLAIMER = '*These are warning signs worth a conversation, not proof and not a prediction that anyone will resign. Sick leave is a legal right, not misconduct.*';
+
+    /** The law sources the model may name in its source tag (the law library documents) — a tag naming anything else is dropped. */
     private const SOURCES = [
         'employment_act'         => 'Maldives Employment Act (Law No. 2/2008, as amended)',
         'pension_act'            => 'Maldives Pension Act (Act No. 8/2009, as amended)',
@@ -285,8 +301,8 @@ class WisdomChatController extends Controller
     /**
      * Pulls the model's trailing "[[topic: … | source: key]]" line off a reply (see the
      * SOURCE TAG prompt rule). Returns [reply without the tag, label|null, source|null].
-     * There are no company-policy documents in the system, so the label is
-     * "Employment law · topic" or "HR guidance · topic" — never "Company policy".
+     * The tag only labels law and general HR guidance; company-policy answers cite their
+     * document and page in the reply itself (PolicyLibrary passages).
      * A cut-off tag (small reply budget) is stripped too.
      */
     public static function splitSourceTag(string $reply): array

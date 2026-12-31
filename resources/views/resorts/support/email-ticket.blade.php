@@ -48,7 +48,8 @@
                                     <div class="msg">
                                         <div class="time">{{ \Carbon\Carbon::flexible($message->created_at)->format('d-M-Y h:i A') }}</div>
                                         <div class="content">
-                                            <p>{!! nl2br(e(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5))) !!}</p>
+                                            {{-- Support M1 / rule 7: the support team's reply keeps safe formatting; an employee's text is escaped once. --}}
+                                            <div>{!! $message->sender === 'admin' ? \App\Models\Support::sanitizeReplyHtml(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5)) : nl2br(e(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
                                             
                                             @if(!empty($message->attachments))
                                                 <ul>

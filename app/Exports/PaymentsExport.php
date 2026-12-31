@@ -34,7 +34,7 @@ class PaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel
     {
         $query = Payment::join('employees as e', 'e.id', '=', 'payments.emp_id')
             ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-            ->join('products as p', 'p.id', '=', 'payments.product_id')
+            ->leftJoin('products as p', 'p.id', '=', 'payments.product_id') // the purchase keeps its own name/currency (shop QA C1, H3)
             ->where('payments.shopkeeper_id', $this->shopkeeper->id)
             ->whereIn('payments.status', ['Paid', 'Partial Paid', 'Pending', 'Pending Consent', 'Consented', 'Rejected']);
 
@@ -52,8 +52,8 @@ class PaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel
         if ($this->searchTerm) {
             $term = $this->searchTerm;
             $query->where(function ($q) use ($term) {
-                $q->where('p.price', 'LIKE', "%{$term}%")
-                  ->orWhere('p.name', 'LIKE', "%{$term}%")
+                $q->where('payments.price', 'LIKE', "%{$term}%")
+                  ->orWhere('payments.product_name', 'LIKE', "%{$term}%")
                   ->orWhere('payments.quantity', 'LIKE', "%{$term}%")
                   ->orWhere('ra.first_name', 'LIKE', "%{$term}%")
                   ->orWhere('ra.last_name', 'LIKE', "%{$term}%")
@@ -67,16 +67,17 @@ class PaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel
                 'e.Emp_id',
                 DB::raw("CONCAT(ra.first_name, ' ', ra.last_name) as name"),
                 'payments.purchased_date',
-                'p.name as product_name',
+                DB::raw('COALESCE(payments.product_name, p.name) as product_name'),
                 'payments.quantity',
                 'payments.price',
-                DB::raw("CASE WHEN p.currency_type = 'MVR' THEN 'MVR' ELSE 'Dollar' END as currency_type"),
-                'payments.status'
+                DB::raw("CASE WHEN payments.currency = 'MVR' THEN 'MVR' ELSE 'Dollar' END as currency_type"),
+                'payments.status',
+                DB::raw("CASE payments.consent_channel WHEN 'in_person_hr' THEN 'In person (HR)' WHEN 'employee_app' THEN 'Employee app' ELSE '' END as consent_channel"),
             ])->get();
     }
 
     public function headings(): array
     {
-        return ['Order ID', 'Emp ID', 'Name', 'Purchase Date', 'Product', 'Quantity', 'Price', 'Currency', 'Status'];
+        return ['Order ID', 'Emp ID', 'Name', 'Purchase Date', 'Product', 'Quantity', 'Price', 'Currency', 'Status', 'Consent'];
     }
 }

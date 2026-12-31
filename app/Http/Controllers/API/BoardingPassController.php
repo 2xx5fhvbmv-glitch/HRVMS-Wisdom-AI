@@ -222,6 +222,15 @@ class BoardingPassController extends Controller
             return response()->json([ 'status' => false,'message'  => 'Please provide either departure or arrival details with transportation.'], 422);
         }
 
+        // L2: no past dates on a new pass, and the return is on or after the departure.
+        $today                                      = Carbon::today()->format('Y-m-d');
+        if ((!empty($data['arrival_date']) && $data['arrival_date'] < $today) || (!empty($data['dept_date']) && $data['dept_date'] < $today)) {
+            return response()->json(['status' => false, 'success' => false, 'message' => 'Island Pass dates cannot be in the past.'], 422);
+        }
+        if (!empty($data['arrival_date']) && !empty($data['dept_date']) && $data['arrival_date'] < $data['dept_date']) {
+            return response()->json(['status' => false, 'success' => false, 'message' => 'The return date must be on or after the departure date.'], 422);
+        }
+
         DB::beginTransaction();
 
         try {
@@ -1157,6 +1166,15 @@ class BoardingPassController extends Controller
                 ], 200);
             }
 
+            // H10 / L1: a cancelled or rejected pass takes no further approvals.
+            if ($employeeTravelPasses->status !== 'Pending') {
+                return response()->json(array_merge([
+                    'status'                        =>  false,
+                    'pass_status'                   =>  $employeeTravelPasses->status,
+                    'message'                       =>  'This boarding pass is ' . ($employeeTravelPasses->status === 'Cancel' ? 'cancelled' : strtolower((string) $employeeTravelPasses->status)) . ' and can no longer be actioned.',
+                ], Common::buildIslandPassApprovalFlow((int) $passId, $currentApproverId)), 200);
+            }
+
             $employeeTravelPassStatus               =   EmployeeTravelPassStatus::where('travel_pass_id', $passId)
                                                             ->where('status', 'Pending')
                                                             ->orderBy('id', 'desc')
@@ -1180,11 +1198,18 @@ class BoardingPassController extends Controller
             // say so instead of the misleading "must first be approved by
             // the X" message (the pending row at this point belongs to the
             // NEXT approver in the chain, not a missing earlier one).
+            // H9: someone holding two steps (e.g. department head and Security
+            // Manager) still has a Pending row — "already actioned" only when
+            // none of their rows is Pending any more.
             $ownStatusRow                           =   EmployeeTravelPassStatus::where('travel_pass_id', $passId)
                                                             ->where('approver_id', $currentApproverId)
                                                             ->orderBy('id', 'desc')
                                                             ->first();
-            if ($ownStatusRow && $ownStatusRow->status !== 'Pending') {
+            $ownPendingExists                       =   EmployeeTravelPassStatus::where('travel_pass_id', $passId)
+                                                            ->where('approver_id', $currentApproverId)
+                                                            ->where('status', 'Pending')
+                                                            ->exists();
+            if ($ownStatusRow && !$ownPendingExists) {
                 return response()->json(array_merge([
                     'status'                        =>  false,
                     'already_actioned'              =>  true,
@@ -1200,11 +1225,13 @@ class BoardingPassController extends Controller
                 ], Common::buildIslandPassApprovalFlow((int) $passId, $currentApproverId)), 200);
             }
 
-            if($request->arrival_time || $request->departure_time) {
-                EmployeeTravelPass::where('id', $employeeTravelPasses->id)->update([
-                    'arrival_time' => $request->arrival_time,
-                    'departure_time' => $request->departure_time
-                ]);
+            // M5: only the time actually sent changes; the other is kept.
+            $timeUpdates                            =   array_filter([
+                'arrival_time'                      =>  $request->arrival_time,
+                'departure_time'                    =>  $request->departure_time,
+            ], fn ($v) => $v !== null && $v !== '');
+            if ($timeUpdates) {
+                EmployeeTravelPass::where('id', $employeeTravelPasses->id)->update($timeUpdates);
             }
 
             EmployeeTravelPassStatus::where('id', $employeeTravelPassStatus->id)->update([
@@ -1442,6 +1469,11 @@ class BoardingPassController extends Controller
 
                 $employeeTravelPasses->status           =   $action;
                 $employeeTravelPasses->save();
+
+                // H10: close the steps still waiting, so nobody approves a cancelled pass.
+                EmployeeTravelPassStatus::where('travel_pass_id', $employeeTravelPasses->id)
+                    ->where('status', 'Pending')
+                    ->update(['status' => 'Cancel']);
 
                 // Employee only ever got the approval notification, never
                 // one when an already-approved pass was cancelled — they'd
@@ -1880,11 +1912,11 @@ class BoardingPassController extends Controller
             }
 
             // Update times conditionally
-            if ($request->has('departure_time')) {
+            if ($request->filled('departure_time')) {
                 $pass->departure_time               = $request->departure_time;
             }
 
-            if ($request->has('arrival_time')) {
+            if ($request->filled('arrival_time')) {
                 $pass->arrival_time                 = $request->arrival_time;
             }
 

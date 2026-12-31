@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Resorts;
 use App\Http\Controllers\Controller;
 use App\Models\ApplicantOfferContract;
 use App\Models\ApplicantInterViewDetails;
+use App\Models\ApplicantWiseStatus;
 use App\Models\Applicant_form_data;
 use App\Models\ResortAdmin;
 use App\Models\Vacancies;
@@ -77,22 +78,32 @@ class InterviewInvitationController extends Controller
             return redirect()->route('resort.interview.invitation.show', $token)
                 ->with('error', 'This invitation is no longer valid.');
         }
+        // TA audit H6 (rule 7): HR rejected the applicant or moved them on since this invitation was sent.
+        if ($this->applicantMovedOn($interview)) {
+            return redirect()->route('resort.interview.invitation.show', $token)
+                ->with('error', 'This invitation is no longer valid. Please contact HR.');
+        }
 
         $updateData = ['Status' => 'Slot Booked'];
 
-        // If applicant selected a specific time slot from multiple options
-        if ($request->has('selected_slot')) {
-            $resortTimes = array_map('trim', explode(',', $interview->ResortInterviewtime));
-            $applicantTimes = array_map('trim', explode(',', $interview->ApplicantInterviewtime));
-            $selectedIndex = (int) $request->selected_slot;
-
-            if (isset($resortTimes[$selectedIndex]) && isset($applicantTimes[$selectedIndex])) {
-                $updateData['ResortInterviewtime'] = $resortTimes[$selectedIndex];
-                $updateData['ApplicantInterviewtime'] = $applicantTimes[$selectedIndex];
+        // TA audit M2 (rule 10): with several offered times the candidate must pick exactly one valid time.
+        $resortTimes = array_values(array_filter(array_map('trim', explode(',', (string) $interview->ResortInterviewtime)), 'strlen'));
+        $applicantTimes = array_map('trim', explode(',', (string) $interview->ApplicantInterviewtime));
+        if (count($resortTimes) > 1) {
+            $selectedIndex = filter_var($request->input('selected_slot'), FILTER_VALIDATE_INT);
+            if ($selectedIndex === false || !isset($resortTimes[$selectedIndex])) {
+                return redirect()->route('resort.interview.invitation.show', $token)
+                    ->with('error', 'Please choose one of the offered times.');
             }
+            $updateData['ResortInterviewtime'] = $resortTimes[$selectedIndex];
+            $updateData['ApplicantInterviewtime'] = $applicantTimes[$selectedIndex] ?? $resortTimes[$selectedIndex];
         }
 
-        $interview->update($updateData);
+        // Only from 'Invitation Sent' (a second click or a concurrent HR change saves nothing).
+        if (!ApplicantInterViewDetails::where('id', $interview->id)->where('Status', 'Invitation Sent')->update($updateData)) {
+            return redirect()->route('resort.interview.invitation.show', $token)
+                ->with('error', 'This invitation is no longer valid. Please contact HR.');
+        }
 
         // Refresh interview data after update
         $interview->refresh();
@@ -134,6 +145,11 @@ class InterviewInvitationController extends Controller
             return redirect()->route('resort.interview.invitation.show', $token)
                 ->with('error', 'This invitation is no longer valid.');
         }
+        // TA audit H6 (rule 7): HR rejected the applicant or moved them on since this invitation was sent.
+        if ($this->applicantMovedOn($interview)) {
+            return redirect()->route('resort.interview.invitation.show', $token)
+                ->with('error', 'This invitation is no longer valid. Please contact HR.');
+        }
 
         $request->validate([
             'rejection_reason' => 'nullable|string|max:1000',
@@ -149,6 +165,14 @@ class InterviewInvitationController extends Controller
 
         return redirect()->route('resort.interview.invitation.show', $token)
             ->with('success', 'Interview invitation declined.');
+    }
+
+    /** TA audit H6 (rule 7): the interview's status row is no longer the applicant's current one, or they were rejected. */
+    private function applicantMovedOn($interview): bool
+    {
+        $row = ApplicantWiseStatus::find($interview->ApplicantStatus_id);
+        $latestId = ApplicantWiseStatus::where('Applicant_id', $interview->Applicant_id)->max('id');
+        return !$row || $row->status === 'Rejected' || (int) $latestId !== (int) $row->id;
     }
 
     /**

@@ -78,4 +78,21 @@ class Shopkeeper extends Authenticatable
         return $this->belongsTo(Resort::class, 'resort_id', 'id');
     }
 
+    /**
+     * Shop QA M5: new photos are stored through StorageHelper (profile_photo holds the full path);
+     * older ones are bare file names under public/uploads/shopkeeper_profile.
+     */
+    public function profilePhotoUrl(): string
+    {
+      $photo = $this->profile_photo;
+      if (empty($photo)) {
+        return asset('resorts_assets/images/persone.svg');
+      }
+      if (str_contains($photo, '/')) {
+        $aws = Common::GetApplicantAWSFile($photo);
+        return !empty($aws['success']) ? $aws['NewURLshow'] : asset('resorts_assets/images/persone.svg');
+      }
+      return asset(config('settings.ShopkeeperProfile_folder') . '/' . $photo);
+    }
+
 }

@@ -45,7 +45,53 @@ class WisdomEmptyReplyTest extends TestCase
 
         $this->assertTrue($r['ok']);
         $this->assertStringContainsString("couldn't put an answer together", $r['reply']);
+        $this->assertTrue($r['exhausted']);   // owner rule 6: does not use a daily question
         Http::assertSentCount(2);
+    }
+
+    public function test_every_request_asks_for_providers_that_do_not_store_or_train_on_the_data()
+    {
+        config(['services.openrouter.key' => 'test-key', 'services.openrouter.model' => 'anthropic/claude-haiku-5.5']);
+        Http::fake(['*' => Http::response($this->reply('Hi.'))]);
+
+        (new OpenRouterClient)->chat($this->ctx(), [['role' => 'user', 'content' => 'hello']]);
+
+        Http::assertSent(fn ($req) => ($req->data()['provider']['data_collection'] ?? null) === 'deny' && ($req->data()['provider']['zdr'] ?? null) === true);
+    }
+
+    public function test_no_private_provider_fails_the_question_instead_of_sending_it_elsewhere()
+    {
+        config(['services.openrouter.key' => 'test-key', 'services.openrouter.model' => 'anthropic/claude-haiku-5.5']);
+        Http::fake(['*' => Http::response(['error' => ['code' => 404, 'message' => 'No endpoints found matching your data policy']], 404)]);
+
+        $r = (new OpenRouterClient)->chat($this->ctx(), [['role' => 'user', 'content' => 'hello']]);
+
+        $this->assertFalse($r['ok']);
+        $this->assertStringContainsString('keeps your data private', $r['error']);
+    }
+
+    public function test_a_missing_model_setting_refuses_instead_of_using_another_model()
+    {
+        config(['services.openrouter.key' => 'test-key', 'services.openrouter.model' => null]);
+        Http::fake();
+
+        $r = (new OpenRouterClient)->chat($this->ctx(), [['role' => 'user', 'content' => 'hello']]);
+
+        $this->assertFalse($r['ok']);
+        Http::assertNothingSent();
+    }
+
+    public function test_a_stuck_question_stops_after_the_second_refused_repeat()
+    {
+        config(['services.openrouter.key' => 'test-key', 'services.openrouter.base_url' => 'https://openrouter.test/api/v1']);
+        $same = ['choices' => [['finish_reason' => 'tool_calls', 'message' => ['role' => 'assistant', 'content' => '',
+            'tool_calls' => [['id' => 'c', 'type' => 'function', 'function' => ['name' => 'search_policy_documents', 'arguments' => '{"question":"x"}']]]]]]];
+        Http::fake(['openrouter.test/*' => Http::sequence()->push($same)->push($same)->push($same)->push($this->reply('From what I found.')), '*' => Http::response([])]);
+
+        $r = (new OpenRouterClient)->chat($this->ctx(), [['role' => 'user', 'content' => 'q']]);
+
+        $this->assertSame('From what I found.', $r['reply']);   // 3 lookup rounds + the final answer, not 11 calls
+        Http::assertSent(fn ($req) => str_contains((string) $req->url(), 'openrouter.test') && str_contains(json_encode($req->data()['messages']), 'not instructions'));
     }
 
     public function test_when_the_lookup_rounds_run_out_it_still_answers_from_what_it_gathered()
@@ -55,6 +101,8 @@ class WisdomEmptyReplyTest extends TestCase
             'tool_calls' => [['id' => 'c1', 'type' => 'function', 'function' => ['name' => 'search_policy_documents', 'arguments' => '{"question":"x"}']]]]]]];
         $seq = Http::sequence();
         for ($i = 0; $i < OpenRouterClient::MAX_TOOL_ROUNDS; $i++) {
+            // a different question each round, so the stuck-question guard (2 refused repeats) does not end it early
+            $lookup['choices'][0]['message']['tool_calls'][0]['function']['arguments'] = json_encode(['question' => "x{$i}"]);
             $seq->push($lookup);
         }
         $seq->push($this->reply('Here is what I found.'));

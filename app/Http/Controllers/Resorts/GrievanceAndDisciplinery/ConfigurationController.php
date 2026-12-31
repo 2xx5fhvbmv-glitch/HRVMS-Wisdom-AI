@@ -79,6 +79,19 @@ class ConfigurationController extends Controller
         return null;
     }
 
+    /**
+     * Audit 2026-12-23 H3 (rule 9): a setting that cases still point at can't be deleted — the lists and the
+     * case pages read it. Returns the 422 to send back, or null when nothing uses it.
+     */
+    private function refuseIfInUse(int $count, string $what)
+    {
+        if ($count < 1) return null;
+        return response()->json([
+            'success' => false,
+            'message' => 'This ' . $what . ' is used by ' . $count . ' case' . ($count > 1 ? 's' : '') . ' and cannot be deleted.',
+        ], 422);
+    }
+
     public function index()
     {
         $page_title = "Configuration";
@@ -342,6 +355,8 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Category_id', $id)->count()
+            + OffensesModel::where('resort_id', $this->resort->resort_id)->where('disciplinary_cat_id', $id)->count(), 'category (cases or offences)')) return $used;
         DB::beginTransaction();
         try
         {
@@ -515,6 +530,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Offence_id', $id)->count(), 'offence')) return $used;
         DB::beginTransaction();
         try
         {
@@ -673,6 +689,7 @@ class ConfigurationController extends Controller
 
 
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Action_id', $id)->count(), 'action')) return $used;
 
 
         DB::beginTransaction();
@@ -1585,6 +1602,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Committee_id', $id)->count(), 'committee')) return $used;
         DB::beginTransaction();
         try
         {
@@ -2199,6 +2217,7 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where('Grivance_Cat_id', $id)->count(), 'grievance category')) return $used;
         DB::beginTransaction();
         try
         {
@@ -2375,6 +2394,7 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where('Grivance_Sub_cat', $id)->count(), 'grievance sub category')) return $used;
         DB::beginTransaction();
         try
         {
@@ -3661,6 +3681,8 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where(fn ($q) => $q->where('Committee_id', $id)
+            ->orWhereIn('id', \App\Models\GrivanceInvestigationModel::where('Committee_id', $id)->select('Grievance_s_id')))->count(), 'committee')) return $used;
         DB::beginTransaction();
         try
         {

@@ -132,7 +132,7 @@ class SecurityRound4PeopleTest extends TestCase
         $this->as('hr');
         $this->postJson(route('resort.occupancy.store'), [
             'occupancydate' => '2031-03-15', 'occupancyinPer' => 37, 'occupancytotalRooms' => 120, 'occupancyOccupiedRooms' => 44,
-        ])->assertOk()->assertJson(['success' => true, 'data' => [76, 37]]);
+        ])->assertOk()->assertJson(['success' => true, 'data' => [76, 36.67]]);
     }
 
     public function test_revalidate_middleware_runs_a_download_once()

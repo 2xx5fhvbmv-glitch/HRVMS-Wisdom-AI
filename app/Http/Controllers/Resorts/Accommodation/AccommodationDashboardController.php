@@ -486,15 +486,9 @@ class AccommodationDashboardController extends Controller
         }
 
             $Employee = Employee::join('resort_admins','resort_admins.id',"=",'employees.Admin_Parent_id')
-                            ->join('resort_departments as rd', 'rd.id', '=', 'employees.Dept_id')
                             ->where('employees.resort_id', $this->globalUser->resort_id)
-                            ->where(function($q) {
-                                $q->where('rd.name', 'like', '%engineer%')
-                                  ->orWhere('rd.name', 'like', '%maintenance%')
-                                  ->orWhere('rd.name', 'like', '%technical%');
-                            })
-                            ->whereIn('employees.rank', [1, 2]) // EXCOM or HOD
-                            ->where('employees.status', 'Active')
+                            // Rule 1: the Engineering head(s), same lookup the forward action checks
+                            ->whereIn('employees.id', Common::engineeringHeadIds($this->globalUser->resort_id) ?: [0])
                             ->get(['employees.*','resort_admins.first_name','resort_admins.last_name']);
                             
             $buildings = BuildingModel::where("resort_id", $this->globalUser->resort_id)
@@ -1458,7 +1452,18 @@ class AccommodationDashboardController extends Controller
                     return response()->json(['success' => false, 'message' => 'No pending maintenance request found to update'], 400);
                 }
             
+            // C4: the repair is done; it waits for the requester, who is told to confirm it (it used to send nothing).
+            if (!in_array($maintanance->Status, ['Closed', 'Rejected'], true)) {
+                $maintanance->update(['Status' => 'Resolvedawaiting']);
+            }
             DB::commit(); 
+
+            try {
+                Common::notifyEmployees($this->globalUser->resort_id, [(int) $maintanance->Raised_By], 'Maintenance Request Completed',
+                    'The repair is done. Please confirm it in the app.', 'Accommodation', $maintanance->id);
+            } catch (\Throwable $ne) {
+                \Log::warning('Maintenance done notice failed: ' . $ne->getMessage());
+            }
 
             return response()->json(['success' =>true,'message'=>'Request sent to Employee Successfully ' ], 200);
          } 

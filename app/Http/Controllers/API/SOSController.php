@@ -105,7 +105,6 @@ class SOSController extends Controller
         }
         
         $validator = Validator::make($request->all(), [
-            'emergency_id'                              =>  'required',
             // A hard requirement on a typed location string blocked every
             // SOS trigger that had real GPS coordinates but an empty
             // location field — exactly backwards for a panic button, where
@@ -113,8 +112,10 @@ class SOSController extends Controller
             // location anyway. Only require the text fallback when
             // coordinates genuinely aren't available.
             'location'                                  =>  'nullable|required_without_all:latitude,longitude',
-            'latitude'                                  =>  'required',
-            'longitude'                                 =>  'required',
+            // Audit M5: a type of this organization and real coordinates only.
+            'emergency_id'                              =>  ['required', \Illuminate\Validation\Rule::exists('sos_emergency_types', 'id')->where('resort_id', $this->resort_id)],
+            'latitude'                                  =>  'required|numeric|between:-90,90',
+            'longitude'                                 =>  'required|numeric|between:-180,180',
         ]);
 
         if ($validator->fails()) {
@@ -122,17 +123,25 @@ class SOSController extends Controller
         }
         
         try {
-            // One live SOS per resort. Locked check + insert in one
-            // transaction so two simultaneous triggers can't both pass.
+            // SOS rule 3 (audit H1): one live (approved) SOS per organization; a Pending alert only blocks
+            // the same type at the same place (a duplicate), never a different place or type.
+            // Locked check + insert in one transaction so two simultaneous triggers can't both pass.
             DB::beginTransaction();
-            $existingSos                                =   Common::activeSosForResort($this->resort_id, true);
+            $existingSos                                =   Common::activeSosForResort($this->resort_id, true)
+                                                            ?: (filled($request->location)
+                                                                ? SOSHistoryModel::where('resort_id', $this->resort_id)->where('status', 'Pending')
+                                                                    ->where('emergency_id', $request->emergency_id)->where('location', $request->location)
+                                                                    ->lockForUpdate()->first()
+                                                                : null);
             if ($existingSos) {
                 DB::rollBack();
                 return response()->json([
                     'success'                           =>  false,
                     'code'                              =>  'SOS_ALREADY_ACTIVE',
-                    'message'                           =>  'An SOS is already in progress. Please wait until it is closed before raising a new one.',
-                    'data'                              =>  ['sos_id' => $existingSos->id, 'status' => $existingSos->status],
+                    'message'                           =>  $existingSos->status === 'Pending'
+                                                            ? 'The same alert was already raised here and is waiting for an approver.'
+                                                            : 'An SOS is already in progress. Please wait until it is closed before raising a new one.',
+                    'data'                              =>  ['sos_id' => $existingSos->id, 'status' => $existingSos->status, 'raised_at' => optional($existingSos->created_at)->toDateTimeString()],
                 ], 409);
             }
 
@@ -168,35 +177,32 @@ class SOSController extends Controller
                 \Log::warning('SosTriggered broadcast failed on SOSStore: ' . $e->getMessage());
             }
 
-            // rank==4 (MGR) used to be required here too, but no Security
-            // Manager record in the DB actually carries rank 4 — the real
-            // seeded example is rank 2/HOD — so that condition never
-            // matched and every SOS trigger silently skipped notifying
-            // anyone. Title alone is the real signal (matches
-            // EnsureSOSSecurityManagerAccess, which gates the
-            // approve/dispatch endpoints this employee is routed to).
-            $smEmployee                                  =   Common::findActiveSecurityManager($this->resort_id);
-
-            // No active Security Manager configured for this resort — the SOS
-            // record itself is still saved; just skip the push/notification
-            // step instead of crashing the whole request.
-            if ($smEmployee) {
-                $title                                      =   "SOS Alert";
-                $body                                       =   "SOS Alert!\n"
-                                                                . "Name: " . $this->user->first_name . ' ' . $this->user->last_name . "\n"
-                                                                . "Date: " . Common::formatDate(Carbon::now()) . "\n"
-                                                                . "Time: " . Common::formatDisplayTime(Carbon::now()) . "\n"
-                                                                . "Location: " . $request->location . "\n"
-                                                                . "Please respond immediately!";
-
-                $moduleName                                 =   'SOS';
-                $sound                                      =   'siren_sound';
-                $custom_sound_channel                       =   'custom_sound_channel';
-                $sosPushNotification                        =   Common::sendPushNotificationForMobile([$smEmployee['device_token']], $title, $body, $moduleName,'Pending',$sound,$custom_sound_channel,NULL);
-
-                $sosNotification                            =   Common::sendMobileNotification($this->resort_id,2,null,null,$title,$body,$moduleName,[$smEmployee['id']],$SOSHistoryAdd->id,false,'sos-alert-security-manager');
-            } else {
-                \Log::warning("SOSStore: no active Security Manager found for resort_id {$this->resort_id} — SOS #{$SOSHistoryAdd->id} saved without push notification.");
+            // SOS rules 1-2 (audit C2): every named approver gets the alert (first to act wins). With nobody
+            // named, the alert escalates at once to Security staff and the HR head, and the employee is told.
+            $approverIds                                 =   Common::sosApproverIds($this->resort_id);
+            $title                                       =   "SOS Alert";
+            $body                                        =   "SOS Alert!\n"
+                                                            . "Name: " . $this->user->first_name . ' ' . $this->user->last_name . "\n"
+                                                            . "Date: " . Common::formatDate(Carbon::now()) . "\n"
+                                                            . "Time: " . Common::formatDisplayTime(Carbon::now()) . "\n"
+                                                            . "Location: " . $request->location . "\n"
+                                                            . "Please respond immediately!";
+            $noApprover                                  =   empty($approverIds);
+            try {
+                if ($noApprover) {
+                    $approverIds                         =   array_merge(Common::getResortSecurityEmployeeIds($this->resort_id), Common::sosHrHeadIds($this->resort_id));
+                    $SOSHistoryAdd->escalated_at         =   now();
+                    $SOSHistoryAdd->save();
+                    \Log::warning("SOSStore: no SOS approver for resort_id {$this->resort_id}; SOS #{$SOSHistoryAdd->id} escalated to Security staff and the HR head.");
+                }
+                $approverIds                             =   array_values(array_diff(array_unique($approverIds), [(int) $this->user->GetEmployee->id]));
+                if ($approverIds) {
+                    $tokens                              =   Employee::where('resort_id', $this->resort_id)->whereIn('id', $approverIds)->pluck('device_token')->filter()->values()->all();
+                    Common::sendPushNotificationForMobile($tokens, $title, $body, 'SOS', 'Pending', 'siren_sound', 'custom_sound_channel', NULL);
+                    Common::sendMobileNotification($this->resort_id, 2, null, null, $title, $body, 'SOS', $approverIds, $SOSHistoryAdd->id, false, 'sos-alert-security-manager');
+                }
+            } catch (\Throwable $e) {
+                \Log::warning('SOSStore approver alert failed: ' . $e->getMessage());
             }
 
             // DB::commit();
@@ -205,7 +211,9 @@ class SOSController extends Controller
             }
             return response()->json([
                 'success'                               =>  true,
-                'message'                               =>  "SOS Add Successfully.",
+                'message'                               =>  $noApprover
+                                                            ? "SOS raised. No SOS approver is set up, so Security staff and the HR head have been alerted."
+                                                            : "SOS Add Successfully.",
                 'data'                                  =>  $SOSHistoryAdd,
             ], 200);
 
@@ -227,6 +235,8 @@ class SOSController extends Controller
         $validator = Validator::make($request->all(), [
             'action'                                    => 'required|in:Drill-Active,Active,Rejected,Drill-Rejected',
             'team_id'                                   => 'required_if:action,Active,Drill-Active|array|nullable', // team_id is required and must be an array if action is Active
+            // Audit M6: only this organization's teams can be dispatched.
+            'team_id.*'                                 => ['integer', \Illuminate\Validation\Rule::exists('sos_teams', 'id')->where('resort_id', $this->resort_id)],
             'sos_id'                                    => 'required',
             'team_message'                              => 'required_if:action,Active,Drill-Active|nullable|string', // team_message is required only if action is Active
             'rejected_message'                          => 'required_if:action,Rejected,Drill-Rejected|nullable|string|max:255',
@@ -240,43 +250,135 @@ class SOSController extends Controller
         $sound                                          =   'siren_sound';
         $custom_sound_channel                           =   'custom_sound_channel';
         $employee_id                                    =   $this->user->GetEmployee->id;
-    
-        // DB::beginTransaction();
+        $isReject                                       =   in_array($request->action, ['Rejected', 'Drill-Rejected'], true);
+
+        // Audit M6: every write below is one transaction (it was commented out, so a failure part-way left an
+        // Active SOS with no team rows); notifications go out only after the commit.
+        DB::beginTransaction();
         try {
-            $sosExist                                   =   SOSHistoryModel::where('id',$request->sos_id)
+            $sosHistory                                 =   SOSHistoryModel::where('id',$request->sos_id)
                                                                 ->where('resort_id', $this->resort_id)
+                                                                ->lockForUpdate()
                                                                 ->first();
             // Check if SOS exists
-            if (!$sosExist) {
+            if (!$sosHistory) {
+                DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'SOS Not Exist'], 200);
             }
 
-            $sosHistory                                 =   SOSHistoryModel::where('id',$request->sos_id)
-                                                                ->where('resort_id', $this->resort_id)
-                                                                ->whereIn('status', ['Pending','Drill-Active','Real-Active'])
-                                                                ->where('sos_approved_by', null)
-                                                                ->first();                          
-            if (!$sosHistory) {
+            if (!in_array($sosHistory->status, ['Pending','Drill-Active','Real-Active'], true) || $sosHistory->sos_approved_by) {
+                DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'SOS Already '.$request->action], 200);
             }
 
-            // Status update
-            $statusMap = [
-                'Active'                                =>  'Active',
-                'Drill-Active'                          =>  'Drill-Active',
-                'Rejected'                              =>  'Rejected',
-                'Drill-Rejected'                        =>  'Drill-Rejected'
-            ];
+            // SOS rule 2 / N1: the HR head may act once the alert has escalated; named approvers any time.
+            if (!Common::isSosApprover($this->user, false) && !$sosHistory->escalated_at) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This alert is still with the SOS approvers. You can act on it once it has been escalated to you.'], 403);
+            }
 
-            $sosHistory->status                         =   $statusMap[$request->action];
+            // SOS rule 3 (audit H1): one live SOS at a time.
+            if (!$isReject && ($live = Common::activeSosForResort($this->resort_id, true)) && (int) $live->id !== (int) $sosHistory->id) {
+                DB::rollBack();
+                return response()->json([
+                    'success'                           =>  false,
+                    'code'                              =>  'SOS_ALREADY_ACTIVE',
+                    'message'                           =>  'Another SOS (#' . $live->id . ') is live. Close it before approving this one.',
+                    'data'                              =>  ['sos_id' => $live->id, 'status' => $live->status, 'raised_at' => optional($live->created_at)->toDateTimeString()],
+                ], 409);
+            }
+
+            // SOS rule 4 (audit H4): the drill mark is a flag set here (or at classification) and never cleared;
+            // the status keeps the phase, and a drill also ends as Drill-Rejected / Drill-Completed.
+            $isDrill                                    =   (bool) $sosHistory->is_drill || str_starts_with($request->action, 'Drill-') || $sosHistory->status === 'Drill-Active';
+            $sosHistory->is_drill                       =   $isDrill;
+            $sosHistory->status                         =   $isReject ? Common::sosClosedStatusFor($sosHistory, true) : ($isDrill ? 'Drill-Active' : 'Active');
             $sosHistory->sos_approved_by                =   $employee_id;
             $sosHistory->sos_approved_time              =   Carbon::now();
             $sosHistory->sos_approved_date              =   Carbon::now()->format('Y-m-d');
             $sosHistory->employee_message               =   $request->employee_message ?? null;
             $sosHistory->team_message                   =   $request->team_message ?? null;
             $sosHistory->rejected_message               =   $request->rejected_message ?? null;
+            if ($isReject) {
+                $sosHistory->closed_by                  =   $employee_id;
+                $sosHistory->closed_at                  =   now();
+            }
             $sosHistory->save();
 
+            $getTeamMemeber                             =   collect();
+            if (!$isReject) {
+                $now                                    =   now();
+                // Raw insert: timestamps set explicitly (audit M3 — they were NULL and displayed as "now").
+                ChildSOSHistoryStatus::insert([
+                    ['sos_history_id' => $sosHistory->id, 'sos_status' => 'sos_activation', 'created_at' => $now, 'updated_at' => $now],
+                    ['sos_history_id' => $sosHistory->id, 'sos_status' => 'manager_acknowledgement', 'created_at' => $now, 'updated_at' => $now],
+                ]);
+
+                // Insert SosHistoryEmployeeStatus in bulk
+                $statusInsertData                       =   Employee::where('resort_id', $this->resort_id)
+                                                                ->where('status', 'Active')
+                                                                ->select('id', 'latitude', 'longitude')
+                                                                ->get()
+                                                                ->map(fn ($emp) => [
+                                                                    'latitude'          =>  $emp->latitude,
+                                                                    'longitude'         =>  $emp->longitude,
+                                                                    'sos_history_id'    =>  $sosHistory->id,
+                                                                    'emp_id'            =>  $emp->id,
+                                                                    'status'            =>  'Unknown',
+                                                                    'created_at'        =>  $now,
+                                                                    'updated_at'        =>  $now,
+                                                                ])->toArray();
+                foreach (array_chunk($statusInsertData, 500) as $chunk) {
+                    DB::table('sos_history_employee_status')->insert($chunk);
+                }
+
+                $teamIds                                =   array_values(array_unique(array_map('intval', $request->team_id ?? [])));
+                $getTeamMemeber                         =   SOSTeamMemeberModel::join('resort_admins as ra', 'ra.id', '=', 'sos_team_members.emp_id')
+                                                                ->join('employees as e', 'e.Admin_Parent_id', '=', 'ra.id')
+                                                                ->whereIn('sos_team_members.team_id', $teamIds)
+                                                                ->where('sos_team_members.resort_id', $this->resort_id)
+                                                                ->where('e.resort_id', $this->resort_id)
+                                                                ->select('e.device_token', 'e.id','e.Emp_id','sos_team_members.team_id', 'ra.id as admin_id')
+                                                                ->get();
+
+                $teamHistoryInsertData                  =   [];
+                $memberActivityData                     =   [];
+                foreach ($teamIds as $teamId) {
+                    $teamHistoryInsertData[]            =   ['sos_history_id' => $sosHistory->id, 'team_id' => $teamId, 'created_at' => $now, 'updated_at' => $now];
+                    foreach ($getTeamMemeber->where('team_id', $teamId) as $member) {
+                        $memberActivityData[]           =   [
+                            'sos_history_id'            =>  $sosHistory->id,
+                            'team_id'                   =>  $teamId,
+                            'emp_id'                    =>  $member->admin_id,
+                            'status'                    =>  'Unacknowledged',
+                            'created_at'                =>  $now,
+                            'updated_at'                =>  $now,
+                        ];
+                    }
+                }
+                ChildSosHistory::insert($teamHistoryInsertData);
+                if ($memberActivityData) {
+                    SosTeamMemberActivity::insert($memberActivityData);
+                }
+
+                ChildSOSHistoryStatus::create([
+                    'sos_history_id'                    =>  $sosHistory->id,
+                    'sos_status'                        =>  'team_notifications_sent',
+                ]);
+            }
+
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::emergency("File: " . $e->getFile());
+            \Log::emergency("Line: " . $e->getLine());
+            \Log::error($e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Server error'], 500);
+        }
+
+        // ---- Notifications, after the commit; a failure here never undoes the decision. ----
+        try {
+            $emergencyName                              =   SOSEmergencyTypesModel::where('id', $sosHistory->emergency_id)->value('name');
             // Web dashboard real-time alert — same event as SOSStore(), now
             // reflecting the Approved/Rejected/Dispatched transition.
             try {
@@ -288,7 +390,7 @@ class SOSController extends Controller
                     $this->resort_id,
                     $sosHistory->id,
                     $sosHistory->status,
-                    SOSEmergencyTypesModel::where('id', $sosHistory->emergency_id)->value('name'),
+                    $emergencyName,
                     $sosHistory->location,
                     $sosInitiatorName ? trim($sosInitiatorName->first_name . ' ' . $sosInitiatorName->last_name) : null
                 ));
@@ -296,170 +398,53 @@ class SOSController extends Controller
                 \Log::warning('SosTriggered broadcast failed on handleSOSActionWithTeam: ' . $e->getMessage());
             }
 
-            // Get initiator details. Was filtered to status='Active' — the
-            // person who raised THIS specific SOS is looked up by their own
-            // id, not as part of a broad employee list, so their current
-            // employment status shouldn't decide whether they're found at
-            // all. An Inactive/Onboarding initiator (5 such employees exist
-            // for at least one real resort) made this resolve to null, and
-            // every usage below did array-offset access on it with no
-            // guard — "Trying to access array offset on value of type
-            // null", caught as the generic 500.
+            // Looked up by id, whatever their employment status (an Inactive initiator used to null-crash this).
             $empInitiatedDeviceToken                    =   Employee::where('resort_id', $this->resort_id)
                                                                 ->where('id', $sosHistory->emp_initiated_by)
                                                                 ->first();
+            $actorName                                  =   trim(($this->user->first_name ?? '') . ' ' . ($this->user->last_name ?? ''));
 
-            $empName                                    =   Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
-                                                                ->where('employees.resort_id', $this->resort_id)
-                                                                ->where('employees.id', $employee_id)
-                                                                ->select('ra.first_name', 'ra.last_name')
-                                                                ->first();
-
-            // Handle Rejected or Drill-Rejected
-            if (in_array($request->action, ['Rejected', 'Drill-Rejected'])) {
-                $sosStatus                              = 'Rejected';
-                $body                                   = "{$empName->first_name} {$empName->last_name} SOS {$sosStatus}";
+            if ($isReject) {
+                $body                                   =   "{$actorName} SOS Rejected";
                 if ($empInitiatedDeviceToken) {
-                    Common::sendPushNotificationForMobile([$empInitiatedDeviceToken['device_token']], $title, $body, $moduleName, $sosStatus, null, null,NULL);
+                    Common::sendPushNotificationForMobile([$empInitiatedDeviceToken['device_token']], $title, $body, $moduleName, 'Rejected', null, null,NULL);
                     Common::sendMobileNotification($this->resort_id,2,null, null, $title, $body, $moduleName, [$empInitiatedDeviceToken['id']], $sosHistory->id,false,'sos-status-update');
                 }
-                return response()->json([
-                    'success'                           =>  true, 
-                    'message'                           =>  "SOS {$request->action} successfully.", 
-                    'data'                              =>  $sosHistory
-                ], 200);
-            }
+            } else {
+                // Audit M2: the real emergency type, not always "Fire".
+                $body                                   =   "SOS Active : " . ($emergencyName ?: 'Emergency') . ". Please proceed to the nearest assembly point";
+                $deviceTokens                           =   $getTeamMemeber->pluck('device_token')->unique()->filter()->values()->toArray();
+                $empIds                                 =   $getTeamMemeber->pluck('id')->unique()->values()->toArray();
 
-            // Handle Active / Drill-Active
-            $sosStatus                                  =   'Active';
-            $body                                       =   "SOS {$sosStatus} : Fire. Please proceed to the nearest assembly point";
+                //Send in app and push notification to the team member
+                Common::sendPushNotificationForMobile($deviceTokens, $title, $request->team_message, $moduleName,'Active',$sound,$custom_sound_channel,NULL);
+                Common::sendMobileNotification($this->resort_id,2,null,null, $title,$request->team_message,$moduleName,$empIds,$sosHistory->id,false,'sos-team-alert');
 
-            ChildSOSHistoryStatus::insert([
-                ['sos_history_id' => $sosHistory->id, 'sos_status' => 'sos_activation'],
-                ['sos_history_id' => $sosHistory->id, 'sos_status' => 'manager_acknowledgement']
-            ]);
-
-            // Insert SosHistoryEmployeeStatus in bulk
-            $employees                                  =   Employee::where('resort_id', $this->resort_id)
-                                                                ->where('status', 'Active')
-                                                                ->select('id', 'latitude', 'longitude', 'device_token')
-                                                                ->get();
-
-            $now                                        =   now();
-            $statusInsertData                           =   $employees->map(function ($emp) use ($sosHistory, $now) {
-                return [
-                    'latitude'                          =>  $emp->latitude,
-                    'longitude'                         =>  $emp->longitude,
-                    'sos_history_id'                    =>  $sosHistory->id,
-                    'emp_id'                            =>  $emp->id,
-                    'status'                            =>  'Unknown',
-                    'created_at'                        =>  $now,
-                    'updated_at'                        =>  $now,
-                ];
-            })->toArray();
-
-            DB::table('sos_history_employee_status')->insert($statusInsertData);
-
-
-            $getTeamMemeber                             =   SOSTeamMemeberModel::join('resort_admins as ra', 'ra.id', '=', 'sos_team_members.emp_id')
-                                                                ->join('employees as e', 'e.Admin_Parent_id', '=', 'ra.id')
-                                                                ->whereIn('sos_team_members.team_id', $request->team_id)
-                                                                ->where('sos_team_members.resort_id', $this->resort_id)
-                                                                ->select('e.device_token', 'e.id','e.Emp_id','sos_team_members.team_id', 'ra.id as admin_id')
-                                                                ->get();
-
-            $teamHistoryInsertData                      =   [];
-            $memberActivityData                         =   [];
-
-            foreach ($request->team_id as $teamId) {
-                // child sos history
-                $teamHistoryInsertData[]                =   [
-                    'sos_history_id'                    =>  $request->sos_id,
-                    'team_id'                           =>  $teamId,
-                    'created_at'                        =>  now(),
-                    'updated_at'                        =>  now(),
-                ];
-                
-                // log each team member activity
-                $members                                =   $getTeamMemeber->where('team_id', $teamId);
-
-                foreach ($members as $member) {
-
-                    $memberActivityData[]               =   [
-                        'sos_history_id'                =>  $request->sos_id,
-                        'team_id'                       =>  $teamId,
-                        'emp_id'                        =>  $member->admin_id,
-                        'status'                        =>  'Unacknowledged',
-                        // ::insert() is a raw bulk query, not ::create() — it
-                        // never auto-populates Eloquent timestamps, unlike
-                        // $teamHistoryInsertData above which sets them
-                        // explicitly. Every row inserted here previously got
-                        // a permanent NULL updated_at, crashing any view
-                        // calling ->diffForHumans() on it.
-                        'created_at'                    =>  now(),
-                        'updated_at'                    =>  now(),
-                    ];
+                //Send in app and push notification to the who initiated the SOS
+                if ($empInitiatedDeviceToken) {
+                    Common::sendPushNotificationForMobile([$empInitiatedDeviceToken['device_token']], $title, $body, $moduleName,'Active',$sound,$custom_sound_channel,NULL);
+                    Common::sendMobileNotification($this->resort_id,2,null,null,$title, $body,$moduleName,[$empInitiatedDeviceToken['id']],$sosHistory->id,false,'sos-status-update');
                 }
+
+                // Every other active employee: sent after the response (audit M6), like the all-clear.
+                $resortId                               =   $this->resort_id;
+                $sosId                                  =   $sosHistory->id;
+                $employeeMessage                        =   $request->employee_message ?? 'Please help us, SOS Alert has been raised.';
+                dispatch(function () use ($resortId, $employee_id, $sosId, $title, $employeeMessage, $moduleName, $sound, $custom_sound_channel) {
+                    $allEmp                             =   Employee::where('resort_id', $resortId)->where('status', 'Active')->where('id', '!=', $employee_id)->get(['id', 'device_token']);
+                    Common::sendPushNotificationForMobile($allEmp->pluck('device_token')->filter()->values()->all(), $title, $employeeMessage, $moduleName, 'Active', $sound, $custom_sound_channel, NULL);
+                    Common::sendMobileNotification($resortId, 2, null, null, $title, $employeeMessage, $moduleName, $allEmp->pluck('id')->all(), $sosId, false, 'sos-team-alert');
+                })->afterResponse();
             }
-
-            // Bulk insert
-            ChildSosHistory::insert($teamHistoryInsertData);
-            SosTeamMemberActivity::insert($memberActivityData);
-
-            // extract device tokens & employee IDs
-            $deviceTokens                               =   $getTeamMemeber->pluck('device_token')->unique()->filter()->values()->toArray();
-            $empIds                                     =   $getTeamMemeber->pluck('id')->unique()->values()->toArray();
-
-            //Send in app and push notification to the team member
-            Common::sendPushNotificationForMobile($deviceTokens, $title, $request->team_message, $moduleName,$sosStatus,$sound,$custom_sound_channel,NULL);
-            Common::sendMobileNotification($this->resort_id,2,null,null, $title,$request->team_message,$moduleName,$empIds,$sosHistory->id,false,'sos-team-alert');
-
-            //Send in app and push notification to the who initiated the SOS
-            if ($empInitiatedDeviceToken) {
-                Common::sendPushNotificationForMobile([$empInitiatedDeviceToken['device_token']], $title, $body, $moduleName,'Active',$sound,$custom_sound_channel,NULL);
-                Common::sendMobileNotification($this->resort_id,2,null,null,$title, $body,$moduleName,[$empInitiatedDeviceToken['id']],$sosHistory->id,false,'sos-status-update');
-            }
-
-            //Send push notification to the employee same resort
-            $allEmpDeviceId                             =   Employee::where('resort_id',$this->resort_id)->where('status','Active')
-                                                                ->where('device_token','!=',null)
-                                                                ->where('device_token','!=','')
-                                                                ->where('id','!=',$employee_id)
-                                                                ->pluck('device_token');
-
-            $allEmpId                                   =   Employee::where('resort_id',$this->resort_id)
-                                                                ->where('status','Active')
-                                                                ->where('id','!=',$employee_id)
-                                                                ->pluck('id');
-
-            Common::sendPushNotificationForMobile($allEmpDeviceId->toArray(), $title, $request->employee_message ?? 'Please help us, SOS Alert has been raised.', $moduleName,'Active',$sound,$custom_sound_channel,NULL);
-            // Was a raw Collection, not ->toArray() — unlike $allEmpDeviceId
-            // just above. sendMobileNotification() casts $sendto with
-            // (array), which on a Collection object mangles its protected
-            // $items property into a single nested-array element instead of
-            // a flat id list, corrupting the downstream whereIn() binding
-            // ("SQLSTATE[HY093]: Invalid parameter number").
-            Common::sendMobileNotification($this->resort_id,2,null,null,$title, $request->employee_message ?? 'Please help us, SOS Alert has been raised.',$moduleName,$allEmpId->toArray(),$sosHistory->id,false,'sos-team-alert');
-
-            ChildSOSHistoryStatus::create([
-                'sos_history_id'                        =>  $sosHistory->id,
-                'sos_status'                            =>  'team_notifications_sent',
-            ]);
-
-            // DB::commit();
-            return response()->json([
-                'success'                               =>  true,
-                'message'                               =>  "SOS {$request->action} successfully.",
-                'data'                                  =>  $sosHistory,
-            ], 200);
-
-        } catch (\Exception $e) {
-            DB::rollBack();
-            \Log::emergency("File: " . $e->getFile());
-            \Log::emergency("Line: " . $e->getLine());
-            \Log::error($e->getMessage());
-            return response()->json(['success' => false, 'message' => 'Server error'], 500);
+        } catch (\Throwable $e) {
+            \Log::warning('SOS dispatch notifications failed: ' . $e->getMessage());
         }
+
+        return response()->json([
+            'success'                                   =>  true,
+            'message'                                   =>  "SOS {$request->action} successfully.",
+            'data'                                      =>  $sosHistory,
+        ], 200);
     }
 
     public function SOSTeamListing()
@@ -506,6 +491,14 @@ class SOSController extends Controller
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
+        // Audit C1: the SOS must be this organization's and live — the posted id was trusted, so an employee
+        // could write into (and alert the teams of) another organization's SOS, or a closed one.
+        $liveSos                                        =   SOSHistoryModel::where('id', $request->sos_history_id)
+                                                                ->where('resort_id', $this->resort_id)
+                                                                ->first();
+        if (!Common::isSosLive($liveSos)) {
+            return response()->json(['success' => false, 'message' => 'SOS event not found or no longer active.'], 404);
+        }
         try {
             // updateOrCreate, not find-or-404: the row only pre-exists here
             // because handleSOSActionWithTeam() bulk-seeds one per employee
@@ -540,15 +533,14 @@ class SOSController extends Controller
                 $dispatchedTeamEmpIds                   =   SosTeamMemberActivity::join('resort_admins as ra', 'ra.id', '=', 'sos_team_member_activity.emp_id')
                                                                 ->join('employees as e', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->where('sos_team_member_activity.sos_history_id', $sosHistoryEmployeeStatus->sos_history_id)
+                                                                ->where('e.resort_id', $this->resort_id)
                                                                 ->pluck('e.id');
-
-                $smEmployee                             =   Common::findActiveSecurityManager($this->resort_id);
 
                 $recipientIds                           =   $dispatchedTeamEmpIds
                                                                 ->merge(Common::getResortHrEmployeeIds($this->resort_id))
                                                                 ->merge(Common::getResortSecurityEmployeeIds($this->resort_id))
                                                                 ->merge(Common::getResortGmEmployeeIds($this->resort_id))
-                                                                ->when($smEmployee, fn ($c) => $c->push($smEmployee['id']))
+                                                                ->merge(Common::sosApproverIds($this->resort_id))
                                                                 ->unique()
                                                                 ->reject(fn ($id) => (int) $id === (int) $this->user->GetEmployee->id)
                                                                 ->values()
@@ -671,18 +663,9 @@ class SOSController extends Controller
 
         $sosId                                          =   base64_decode($sosId);
         $employee                                       =   $this->user->GetEmployee;
-        $rank                                           =   config('settings.Position_Rank');
-        $current_rank                                   =   $employee->rank ?? null;
-        $available_rank                                 =   $rank[$current_rank] ?? '';
-        // The generic rank->"HOD" mapping (rank 2) doesn't distinguish a
-        // regular department HOD from the Security Manager — both happen to
-        // share rank 2 — so this was quietly scoping the Security Manager
-        // down to only their own department's subordinates for every SOS
-        // incident, when SOS safety data is resort-wide by nature, not
-        // department-scoped.
-        $positionTitle                                  =   optional($employee->position)->position_title;
-        $isSecurityManager                              =   $positionTitle === 'Security Manager';
-        $isHOD                                          =   ($available_rank === "HOD") && !$isSecurityManager;
+        // SOS rule 8 (audit M8): positions are seen only by approvers, Security staff, the HR head and the GM.
+        // Everyone else — a department HOD or a dispatched responder included — sees only their own entry.
+        $canSeePositions                                =   Common::canSeeSosPositions($this->user);
 
         try {
             // No resort ownership check at all — any authenticated user,
@@ -708,7 +691,7 @@ class SOSController extends Controller
                 return response()->json([
                     'success'                           =>  false,
                     'sos_status'                        =>  $pending ? 'Pending' : null,
-                    'message'                           =>  $pending ? 'This SOS is waiting for the Security Manager to approve or reject it.' : 'No employee location found'
+                    'message'                           =>  $pending ? 'This SOS is waiting for an SOS approver to approve or reject it.' : 'No employee location found'
                 ], 200);
             }
 
@@ -732,35 +715,8 @@ class SOSController extends Controller
                                                                     'e.Admin_Parent_id',
                                                                     'rd.name as department',
                                                                 );
-                                                                // SO-01: everyone except a plain department HOD got the
-                                                                // full, unfiltered list — every employee's live GPS,
-                                                                // name and photo for this SOS, not just responders/
-                                                                // management. HR/GM/HR-dept-HOD and the Security Manager
-                                                                // legitimately need resort-wide visibility for incident
-                                                                // command; a regular HOD is already scoped to their own
-                                                                // subordinates above; everyone else (ordinary employee,
-                                                                // supervisor, etc.) only gets their own entry.
-                                                                // SO-01 correction: was scoping the HOD branch to
-                                                                // Common::getSubordinates() ($this->underEmp_id, direct
-                                                                // reports only) instead of the department-wide scope
-                                                                // every other dept-scoped controller uses (CLAUDE.md
-                                                                // dept-access invariant) — a HOD's own peers/other
-                                                                // reporting lines in the same department were invisible
-                                                                // during an emergency. Also: a responding team member
-                                                                // dispatched to THIS sos_id (not a HOD/SM/HR/GM) fell
-                                                                // into the "everyone else" branch and saw only their own
-                                                                // entry, not the people they were sent to check on —
-                                                                // the query is already hard-scoped to this one sos_id
-                                                                // above, so this never reopens resort-wide visibility.
-                                                                $isResponder = SosTeamMemberActivity::where('sos_history_id', $sosId)
-                                                                    ->where('emp_id', $this->user->id)
-                                                                    ->exists();
-                                                                if($isHOD) {
-                                                                    $deptIds = Common::getScopedDepartmentIds($employee);
-                                                                    if ($deptIds !== null) {
-                                                                        $sosHistoryEmployeeStatus->whereIn('e.Dept_id', $deptIds);
-                                                                    }
-                                                                } elseif (!$isSecurityManager && !$isResponder && !Common::hasFullDataAccess($employee)) {
+                                                                // SO-01 / audit M8: see $canSeePositions above.
+                                                                if (!$canSeePositions) {
                                                                     $sosHistoryEmployeeStatus->where('e.id', $employee->id);
                                                                 }
 
@@ -776,6 +732,7 @@ class SOSController extends Controller
                                                                 ->leftJoin('resort_departments as rd', 'rd.id', '=', 'e.Dept_id')
                                                                 ->where('sos_team_member_activity.sos_history_id', $sosId)
                                                                 ->where('sos_team_member_activity.status','!=', 'Unacknowledged')
+                                                                ->when(!$canSeePositions, fn ($q) => $q->where('sos_team_member_activity.emp_id', $this->user->id))
                                                                 ->select(
                                                                     // 'sos_team_member_activity.*',
                                                                     'sos_team_member_activity.id as team_member_id',
@@ -832,14 +789,13 @@ class SOSController extends Controller
             // wrongly 404'd the Security Manager for every incident they
             // weren't personally on a response team for.
             $employee                                   =   $this->user->GetEmployee ?? null;
-            $positionTitle                              =   $employee ? optional($employee->position)->position_title : null;
-            $isSecurityManager                          =   $positionTitle === 'Security Manager' || (int) ($this->user->is_master_admin ?? 0) === 1;
+            $isSecurityManager                          =   Common::isSosApprover($this->user); // audit C2: named approvers / HR head
 
             $sosData                                    =   SOSHistoryModel::leftJoin('sos_team_member_activity as stma', function ($join) {
                                                                     $join->on('sos_history.id', '=', 'stma.sos_history_id')
                                                                         ->where('stma.emp_id', $this->user->id);
                                                                 })
-                                                                ->join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+                                                                ->leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->where('sos_history.id', $sosId)
                                                                 ->where('sos_history.resort_id', $this->resort_id)
                                                                 // 'Real-Active' (a genuine, non-drill emergency — see
@@ -849,7 +805,7 @@ class SOSController extends Controller
                                                                 // most, returning a misleading "No employee location
                                                                 // found" instead.
                                                                 ->whereIn('sos_history.status', Common::sosOpenStatuses())
-                                                                ->select('sos_history.*','stma.status as team_member_status', 'stma.address as team_member_address', 'stma.latitude as team_member_latitude', 'stma.longitude as team_member_longitude','stma.id as team_member_id','stma.emp_id as team_member_emp_id','set.name as emergency_name')
+                                                                ->select('sos_history.*','stma.status as team_member_status', 'stma.address as team_member_address', 'stma.latitude as team_member_latitude', 'stma.longitude as team_member_longitude','stma.id as team_member_id','stma.emp_id as team_member_emp_id',DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"))
                                                                 ->first();
             if (!$sosData) {
                 return response()->json([
@@ -874,6 +830,8 @@ class SOSController extends Controller
             $sosHistoryEmployees                        =   SosHistoryEmployeeStatus::join('employees as e', 'sos_history_employee_status.emp_id', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->where('sos_history_employee_status.sos_history_id', $sosId)
+                                                                // SOS rule 8 (audit M8): other people's positions only for approvers, Security, HR head, GM.
+                                                                ->when(!Common::canSeeSosPositions($this->user), fn ($q) => $q->where('e.id', optional($employee)->id))
                                                                 ->select(
                                                                     'sos_history_employee_status.id',
                                                                     'sos_history_employee_status.sos_history_id',
@@ -969,6 +927,16 @@ class SOSController extends Controller
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
+        // Audit H3 / SOS rule 6: a closed SOS is final — a late acknowledgement is refused and never reopens it.
+        $sosForAck                                      =   SOSHistoryModel::where('id', $request->sos_history_id)
+                                                                ->where('resort_id', $this->resort_id)
+                                                                ->first();
+        if (!$sosForAck) {
+            return response()->json(['success' => false, 'message' => 'SOS event not found.'], 404);
+        }
+        if (!Common::isSosLive($sosForAck)) {
+            return response()->json(['success' => false, 'code' => 'SOS_CLOSED', 'message' => 'This SOS is closed. Acknowledgements are no longer accepted.'], 200);
+        }
         try {
             $sosAcknowledged                            =   SosTeamMemberActivity::where('sos_history_id', $request->sos_history_id)
                                                             ->where('emp_id', $this->user->id)
@@ -1003,7 +971,9 @@ class SOSController extends Controller
                 'sos_status'                            =>  'acknowledgements_received_from_team_members',
             ]);
 
-            SOSHistoryModel::where('id', $request->sos_history_id)->update(['status' => 'In-Progress']);
+            // Only from a dispatched phase; the drill mark lives in is_drill, so it survives (audit H4).
+            SOSHistoryModel::where('id', $sosForAck->id)->where('resort_id', $this->resort_id)
+                ->whereIn('status', ['Active', 'Real-Active', 'Drill-Active'])->update(['status' => 'In-Progress']);
 
             // The person who raised the SOS had no way to know a team member
             // acknowledged and is responding.
@@ -1049,15 +1019,11 @@ class SOSController extends Controller
      */
     private function isAuthorizedForSOSHistory(): bool
     {
-        if ((int) ($this->user->is_master_admin ?? 0) === 1) {
+        if (Common::isSosApprover($this->user)) { // audit C2: named approvers / HR head / master admin
             return true;
         }
         $employee = $this->user->GetEmployee ?? null;
-        if (!$employee) {
-            return false;
-        }
-        $positionTitle = optional($employee->position)->position_title;
-        return $positionTitle === 'Security Manager' || Common::isSecurityDepartment($employee->Dept_id);
+        return $employee && Common::isSecurityDepartment($employee->Dept_id);
     }
 
     public function SOSHistoryListing()
@@ -1070,7 +1036,7 @@ class SOSController extends Controller
         }
 
         try {
-            $sosHistoryData                             =   SOSHistoryModel::join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+            $sosHistoryData                             =   SOSHistoryModel::leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
@@ -1078,7 +1044,7 @@ class SOSController extends Controller
                                                                 ->orderBy('sos_history.created_at', 'desc')
                                                                 ->select(
                                                                     'sos_history.*',
-                                                                    'set.name as emergency_name',
+                                                                    DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"),
                                                                     'ra.first_name',
                                                                     'ra.last_name',
                                                                     'ra.profile_picture'
@@ -1116,14 +1082,14 @@ class SOSController extends Controller
         }
         $sosId                                          =   base64_decode($sosId);
         try {
-            $sosHistoryData                             =   SOSHistoryModel::join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+            $sosHistoryData                             =   SOSHistoryModel::leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->leftJoin('resort_positions as rp', 'e.position_id', '=', 'rp.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
                                                                 ->select(
                                                                     'sos_history.*',
-                                                                    'set.name as emergency_name',
+                                                                    DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"),
                                                                     'ra.first_name',
                                                                     'ra.last_name',
                                                                     'ra.profile_picture',
@@ -1169,24 +1135,7 @@ class SOSController extends Controller
                                                                     'ra.id as resort_admin_id',
                                                                     'st.name as team_name',
                                                                 )
-                                                                ->get()->map(function ($item) {
-                                                                    $item->team_member_division    =   Employee::join('resort_divisions as rd', 'rd.id', '=', 'employees.division_id')
-                                                                                                            ->where('Admin_Parent_id', $item->resort_admin_id)
-                                                                                                            ->select('rd.name as division_name', 'employees.rank')
-                                                                                                            ->first();
-
-                                                                    if ($item->team_member_division) {
-                                                                        $empRank        =   $item->team_member_division->rank ?? null;
-                                                                        $rankConfig     =   config('settings.Position_Rank');
-                                                                        $rankType       =   array_key_exists($empRank, $rankConfig) ? $rankConfig[$empRank] : null;
-                                                                        $item->team_member_division->rank_type  =   $rankType;
-                                                                    } else {
-                                                                        $item->team_member_division = null;
-                                                                    }
-
-                                                                    $item->profile_picture = Common::getResortUserPicture($item->resort_admin_id);
-                                                                    return $item;
-                                                                });
+                                                                ->get()->pipe(fn ($items) => $this->withTeamMemberDivisions($items));
 
             $sosHistoryData->sos_team_total_count       =   (int) ($teamMemberStats->total ?? 0);
             $sosHistoryData->sos_team_acknowledged_count =   (int) ($teamMemberStats->acknowledged ?? 0);
@@ -1261,10 +1210,10 @@ class SOSController extends Controller
             $SOSEmergencyTypesModel                     =   SOSHistoryModel::join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->join('resort_positions as rp', 'e.position_id', '=', 'rp.id')
-                                                                ->join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+                                                                ->leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
                                                                 ->whereNotIn('sos_history.status', Common::sosClosedStatuses())
-                                                                ->select('sos_history.*', 'set.name as emergency_name', 'ra.first_name', 'ra.last_name', 'ra.profile_picture','rp.position_title', 'e.Admin_Parent_id')
+                                                                ->select('sos_history.*', DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"), 'ra.first_name', 'ra.last_name', 'ra.profile_picture','rp.position_title', 'e.Admin_Parent_id')
                                                                 ->orderByDesc('sos_history.id')->first();
             if (!$SOSEmergencyTypesModel) {
                 return response()->json(['success' => false, 'message' => 'SOS not found'], 200);
@@ -1340,7 +1289,7 @@ class SOSController extends Controller
             $openIncidents                              =   SOSHistoryModel::join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->join('resort_positions as rp', 'e.position_id', '=', 'rp.id')
-                                                                ->join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+                                                                ->leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
                                                                 ->whereIn('sos_history.status', Common::sosOpenStatuses())
                                                                 ->whereNotExists(function ($query) use ($employeeId) {
@@ -1350,7 +1299,7 @@ class SOSController extends Controller
                                                                         ->where('sos_history_employee_status.emp_id', $employeeId)
                                                                         ->whereIn('sos_history_employee_status.status', ['Safe', 'Unsafe']);
                                                                 })
-                                                                ->select('sos_history.*', 'set.name as emergency_name', 'ra.first_name', 'ra.last_name', 'ra.profile_picture', 'rp.position_title', 'e.Admin_Parent_id')
+                                                                ->select('sos_history.*', DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"), 'ra.first_name', 'ra.last_name', 'ra.profile_picture', 'rp.position_title', 'e.Admin_Parent_id')
                                                                 ->orderByDesc('sos_history.id')
                                                                 ->get();
 
@@ -1430,23 +1379,7 @@ class SOSController extends Controller
                                                                         'ra.id as resort_admin_id',
                                                                         'st.name as team_name',
                                                                     )
-                                                                    ->get()->map(function ($item) {
-                                                                         $item->team_member_division    =   Employee::join('resort_divisions as rd', 'rd.id', '=', 'employees.division_id')
-                                                                                                            ->where('Admin_Parent_id', $item->resort_admin_id)
-                                                                                                            ->select('rd.name as division_name', 'employees.rank')
-                                                                                                            ->first();
-
-                                                                    if ($item->team_member_division) {
-                                                                        $empRank        =   $item->team_member_division->rank ?? null;
-                                                                        $rankConfig     =   config('settings.Position_Rank');
-                                                                        $rankType       =   array_key_exists($empRank, $rankConfig) ? $rankConfig[$empRank] : null;
-                                                                        $item->team_member_division->rank_type  =   $rankType;
-                                                                    } else {
-                                                                        $item->team_member_division = null;
-                                                                    }
-                                                                        $item->profile_picture = Common::getResortUserPicture($item->resort_admin_id);
-                                                                        return $item;
-                                                                    });
+                                                                    ->get()->pipe(fn ($items) => $this->withTeamMemberDivisions($items));
 
             $sosTeamMemberUnacknowledged                =   SosTeamMemberActivity::join('resort_admins as ra', 'sos_team_member_activity.emp_id', '=', 'ra.id')
                                                                     ->where('sos_team_member_activity.sos_history_id', $sosId)
@@ -1460,23 +1393,7 @@ class SOSController extends Controller
                                                                         'ra.id as resort_admin_id',
                                                                         'st.name as team_name',
                                                                     )
-                                                                    ->get()->map(function ($item) {
-                                                                         $item->team_member_division    =   Employee::join('resort_divisions as rd', 'rd.id', '=', 'employees.division_id')
-                                                                                                            ->where('Admin_Parent_id', $item->resort_admin_id)
-                                                                                                            ->select('rd.name as division_name', 'employees.rank')
-                                                                                                            ->first();
-
-                                                                    if ($item->team_member_division) {
-                                                                        $empRank        =   $item->team_member_division->rank ?? null;
-                                                                        $rankConfig     =   config('settings.Position_Rank');
-                                                                        $rankType       =   array_key_exists($empRank, $rankConfig) ? $rankConfig[$empRank] : null;
-                                                                        $item->team_member_division->rank_type  =   $rankType;
-                                                                    } else {
-                                                                        $item->team_member_division = null;
-                                                                    }
-                                                                        $item->profile_picture = Common::getResortUserPicture($item->resort_admin_id);
-                                                                        return $item;
-                                                                    });
+                                                                    ->get()->pipe(fn ($items) => $this->withTeamMemberDivisions($items));
 
             
 
@@ -1521,8 +1438,13 @@ class SOSController extends Controller
             if (!$sosHistory) {
                 return response()->json(['success' => false, 'message' => 'SOS Not Found'], 200);
             }
+            // SOS rule 2: the HR head classifies only once the alert has escalated (same gate as handleSOSActionWithTeam).
+            if (!Common::isSosApprover($this->user, false) && !$sosHistory->escalated_at) {
+                return response()->json(['success' => false, 'message' => 'This alert is still with the SOS approvers. You can act on it once it has been escalated to you.'], 403);
+            }
 
             $sosHistory->status                         =   $request->action;
+            $sosHistory->is_drill                       =   $request->action === 'Drill-Active'; // audit H4: the drill flag, kept to the end
             $sosHistory->save();
 
             // The initiating employee had no way to know whether their alert
@@ -1562,6 +1484,7 @@ class SOSController extends Controller
         $validator = Validator::make($request->all(), [
             'sos_id'                                    => 'required',
             'status'                                    => 'required|in:Completed',
+            'closing_note'                              => 'nullable|string|max:2000',
         ]);
 
         if ($validator->fails()) {
@@ -1580,9 +1503,33 @@ class SOSController extends Controller
             if (!$sosHistory) {
                 return response()->json(['success' => false, 'message' => 'SOS Not Found'], 200);
             }
+            // SOS rule 6: an alert nobody approved can only be Rejected (no "under control" message for it).
+            if (!$sosHistory->sos_approved_by) {
+                return response()->json(['success' => false, 'message' => 'This SOS was never approved. Reject it instead of closing it.'], 422);
+            }
 
-            $sosHistory->status                         =   $request->status;
+            // Audit M1 / rule 6: the manager sees Safe / Unsafe / Unknown first; a note is required when
+            // anyone is Unsafe or Unknown.
+            $counts                                     =   SosHistoryEmployeeStatus::where('sos_history_id', $sosHistory->id)
+                                                                ->selectRaw("SUM(status = 'Safe') as safe, SUM(status = 'Unsafe') as unsafe, SUM(status NOT IN ('Safe','Unsafe') OR status IS NULL) as unknown")
+                                                                ->first();
+            $counts                                     =   ['safe' => (int) ($counts->safe ?? 0), 'unsafe' => (int) ($counts->unsafe ?? 0), 'unknown' => (int) ($counts->unknown ?? 0)];
+            if (($counts['unsafe'] + $counts['unknown']) > 0 && !filled($request->closing_note)) {
+                return response()->json([
+                    'success'                           =>  false,
+                    'code'                              =>  'CLOSING_NOTE_REQUIRED',
+                    'message'                           =>  "{$counts['unsafe']} Unsafe and {$counts['unknown']} Unknown. Add a closing note to close this SOS.",
+                    'data'                              =>  ['counts' => $counts],
+                ], 422);
+            }
+
+            // A drill ends as Drill-Completed (rule 4, audit H4); who closed it, when and why are kept (M9).
+            $sosHistory->status                         =   Common::sosClosedStatusFor($sosHistory);
+            $sosHistory->closed_by                      =   $this->user->GetEmployee->id;
+            $sosHistory->closed_at                      =   now();
+            $sosHistory->closing_note                   =   $request->closing_note;
             $sosHistory->save();
+            $sosHistory->setAttribute('counts', $counts);
 
             ChildSOSHistoryStatus::create([
                 'sos_history_id'                        =>  $sosHistory->id,
@@ -1644,24 +1591,29 @@ class SOSController extends Controller
         }
 
         try {
+            // One members query for all teams instead of one per team (audit L4).
+            $members                                     =   SOSTeamMemeberModel::join('resort_admins as ra', 'sos_team_members.emp_id', '=', 'ra.id')
+                                                                ->leftJoin('sos_role_management as role', 'sos_team_members.role_id', '=', 'role.id')
+                                                                ->where('sos_team_members.resort_id', $this->resort_id)
+                                                                ->select(
+                                                                    'sos_team_members.id',
+                                                                    'sos_team_members.team_id',
+                                                                    'ra.id as resort_admin_id',
+                                                                    'ra.first_name',
+                                                                    'ra.last_name',
+                                                                    'role.name as role_name'
+                                                                )
+                                                                ->get()
+                                                                ->map(function ($member) {
+                                                                    $member->profile_picture = Common::getResortUserPicture($member->resort_admin_id);
+                                                                    return $member;
+                                                                })
+                                                                ->groupBy('team_id');
             $teams                                       =   SOSTeamManagementModel::where('resort_id', $this->resort_id)
                                                                 ->get()
-                                                                ->map(function ($team) {
-                                                                    $team->members = SOSTeamMemeberModel::join('resort_admins as ra', 'sos_team_members.emp_id', '=', 'ra.id')
-                                                                        ->leftJoin('sos_role_management as role', 'sos_team_members.role_id', '=', 'role.id')
-                                                                        ->where('sos_team_members.team_id', $team->id)
-                                                                        ->select(
-                                                                            'sos_team_members.id',
-                                                                            'ra.id as resort_admin_id',
-                                                                            'ra.first_name',
-                                                                            'ra.last_name',
-                                                                            'role.name as role_name'
-                                                                        )
-                                                                        ->get()
-                                                                        ->map(function ($member) {
-                                                                            $member->profile_picture = Common::getResortUserPicture($member->resort_admin_id);
-                                                                            return $member;
-                                                                        });
+                                                                ->map(function ($team) use ($members) {
+                                                                    $team->members = ($members->get($team->id) ?? collect())
+                                                                        ->map(fn ($m) => collect($m->toArray())->except('team_id'))->values();
                                                                     return $team;
                                                                 });
 
@@ -1680,9 +1632,8 @@ class SOSController extends Controller
     }
 
     /**
-     * Open/active SOS incidents for Security-staffed roles (position_title
-     * containing "Security" — there's no dedicated rank/role for this,
-     * confirmed against config('settings.Position_Rank')).
+     * Open/active SOS incidents for Security department staff (sos.security
+     * middleware: Common::isSecurityDepartment). View only.
      */
     public function securityStaffDashboard()
     {
@@ -1691,7 +1642,7 @@ class SOSController extends Controller
         }
 
         try {
-            $activeSos                                  =   SOSHistoryModel::join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+            $activeSos                                  =   SOSHistoryModel::leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
@@ -1699,7 +1650,7 @@ class SOSController extends Controller
                                                                 ->orderBy('sos_history.created_at', 'desc')
                                                                 ->select(
                                                                     'sos_history.*',
-                                                                    'set.name as emergency_name',
+                                                                    DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"),
                                                                     'ra.first_name',
                                                                     'ra.last_name',
                                                                     'e.Admin_Parent_id'
@@ -1727,10 +1678,9 @@ class SOSController extends Controller
     }
 
     /**
-     * Live dashboard for the Security Manager — pending SOS awaiting
-     * approve/reject/team-assignment (see SOSStore's rank=4 +
-     * position_title='Security Manager' routing) plus a count of
-     * currently-active incidents.
+     * Live dashboard for the SOS approvers (Common::isSosApprover, sos.manager
+     * middleware) — alerts awaiting approve/reject/team-assignment, the
+     * currently-active incidents and the live SOS blocking new approvals.
      */
     public function managerDashboard()
     {
@@ -1739,16 +1689,19 @@ class SOSController extends Controller
         }
 
         try {
-            $pendingSos                                  =   SOSHistoryModel::join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+            $pendingSos                                  =   SOSHistoryModel::leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->leftJoin('resort_positions as rp', 'e.position_id', '=', 'rp.id')
                                                                 ->where('sos_history.resort_id', $this->resort_id)
-                                                                ->where('sos_history.status', 'Pending')
+                                                                // Classified (drill/real) but never approved alerts wait here too, so a
+                                                                // forgotten drill is visible and can be rejected (audit H1).
+                                                                ->whereIn('sos_history.status', ['Pending', 'Drill-Active', 'Real-Active'])
+                                                                ->whereNull('sos_history.sos_approved_by')
                                                                 ->orderBy('sos_history.created_at', 'desc')
                                                                 ->select(
                                                                     'sos_history.*',
-                                                                    'set.name as emergency_name',
+                                                                    DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"),
                                                                     'ra.first_name',
                                                                     'ra.last_name',
                                                                     'rp.position_title',
@@ -1759,7 +1712,7 @@ class SOSController extends Controller
                                                                     return $item;
                                                                 });
 
-            $activeSos                                  =   SOSHistoryModel::join('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
+            $activeSos                                  =   SOSHistoryModel::leftJoin('sos_emergency_types as set', 'sos_history.emergency_id', '=', 'set.id')
                                                                 ->join('employees as e', 'sos_history.emp_initiated_by', '=', 'e.id')
                                                                 ->join('resort_admins as ra', 'e.Admin_Parent_id', '=', 'ra.id')
                                                                 ->leftJoin('resort_positions as rp', 'e.position_id', '=', 'rp.id')
@@ -1771,7 +1724,7 @@ class SOSController extends Controller
                                                                 ->orderBy('sos_history.created_at', 'desc')
                                                                 ->select(
                                                                     'sos_history.*',
-                                                                    'set.name as emergency_name',
+                                                                    DB::raw("COALESCE(`set`.name, '(deleted type)') as emergency_name"),
                                                                     'ra.first_name',
                                                                     'ra.last_name',
                                                                     'rp.position_title',
@@ -1790,6 +1743,10 @@ class SOSController extends Controller
                     'pending_approval'                   =>  $pendingSos,
                     'active_sos_count'                   =>  $activeSos->count(),
                     'active_sos'                          =>  $activeSos,
+                    // The SOS blocking new approvals (rule 3), with its age, so a forgotten one gets closed (audit H1).
+                    'live_sos'                            =>  ($live = Common::activeSosForResort($this->resort_id))
+                                                                ? ['sos_id' => $live->id, 'status' => $live->status, 'is_drill' => (bool) $live->is_drill, 'raised_at' => optional($live->created_at)->toDateTimeString(), 'age' => optional($live->created_at)->diffForHumans()]
+                                                                : null,
                 ],
             ], 200);
 
@@ -1814,6 +1771,10 @@ class SOSController extends Controller
         }
 
         $sosId                                          =   base64_decode($sosId);
+        // SOS rule 5 (audit H5): only the people involved in this SOS read its chat.
+        if (!$this->isInvolvedInSos(SOSHistoryModel::where('id', $sosId)->where('resort_id', $this->resort_id)->first())) {
+            return response()->json(['success' => false, 'message' => 'SOS event not found.'], 404);
+        }
         try {
             $messages                                   =   \App\Models\SosChatMessage::join('resort_admins as ra', 'sos_chat_messages.sender_id', '=', 'ra.id')
                                                                 ->where('sos_chat_messages.resort_id', $this->resort_id)
@@ -1847,9 +1808,8 @@ class SOSController extends Controller
      * Ordered history (newest first) of mass instructions sent for an
      * incident — the web side writes to sos_mass_instructions (a real
      * history table) instead of overwriting sos_history.mass_instructions
-     * as it used to. Any authenticated employee can see what was sent, not
-     * just whoever had the app open at send time, same access posture as
-     * sosChatLogs() above.
+     * as it used to. Readable by the people involved in the SOS
+     * (isInvolvedInSos), same as sosChatLogs() above.
      */
     public function sosMassInstructions($sosId)
     {
@@ -1858,6 +1818,10 @@ class SOSController extends Controller
         }
 
         $sosId                                          =   base64_decode($sosId);
+        // SOS rule 5 (audit H5): same people as the chat.
+        if (!$this->isInvolvedInSos(SOSHistoryModel::where('id', $sosId)->where('resort_id', $this->resort_id)->first())) {
+            return response()->json(['success' => false, 'message' => 'SOS event not found.'], 404);
+        }
         try {
             $instructions                               =   \App\Models\SosMassInstruction::join('resort_admins as ra', 'sos_mass_instructions.created_by', '=', 'ra.id')
                                                                 ->where('sos_mass_instructions.resort_id', $this->resort_id)
@@ -1908,8 +1872,12 @@ class SOSController extends Controller
         // insert — a message could be attached to another resort's SOS
         // event log.
         $sosHistory                                      =   SOSHistoryModel::where('id', $request->sos_history_id)->where('resort_id', $this->resort_id)->first();
-        if (!$sosHistory) {
+        if (!$sosHistory || !$this->isInvolvedInSos($sosHistory)) {
             return response()->json(['success' => false, 'message' => 'SOS event not found.'], 404);
+        }
+        // SOS rule 5 (audit H5): messages only while the SOS is live.
+        if (!Common::isSosLive($sosHistory)) {
+            return response()->json(['success' => false, 'code' => 'SOS_CLOSED', 'message' => 'This SOS is not live. Messages can no longer be sent.'], 200);
         }
 
         try {
@@ -1932,18 +1900,19 @@ class SOSController extends Controller
             // whoever ISN'T the sender instead: the initiator texts the SM,
             // the SM (or any other responder) texts the initiator back.
             $senderEmpId                                 =   $this->user->GetEmployee->id ?? null;
-            if ($senderEmpId && (int) $senderEmpId === (int) $sosHistory->emp_initiated_by) {
-                $recipient                               =   Common::findActiveSecurityManager($this->resort_id);
-            } else {
-                $initiator                               =   Employee::where('resort_id', $this->resort_id)
-                                                                ->where('id', $sosHistory->emp_initiated_by)
-                                                                ->first(['id', 'device_token']);
-                $recipient                               =   $initiator ? $initiator->toArray() : null;
-            }
+            $recipientIds                                =   ($senderEmpId && (int) $senderEmpId === (int) $sosHistory->emp_initiated_by)
+                                                                ? Common::sosApproverIds($this->resort_id)
+                                                                : [(int) $sosHistory->emp_initiated_by];
+            $recipientIds                                =   array_values(array_diff($recipientIds, [(int) $senderEmpId]));
 
-            if ($recipient) {
-                Common::sendPushNotificationForMobile([$recipient['device_token']], 'Security Instructions', $request->message, 'SOS', 'Active', 'siren_sound', 'custom_sound_channel', NULL);
-                Common::sendMobileNotification($this->resort_id, 2, null, null, 'Security Instructions', $request->message, 'SOS', [$recipient['id']], $sosHistory->id, false, 'sos-chat-message');
+            if ($recipientIds) {
+                // Audit H5: the sender's real name and role, not an official-looking "Security Instructions".
+                $senderName                              =   trim(($this->user->first_name ?? '') . ' ' . ($this->user->last_name ?? ''));
+                $senderRole                              =   optional(optional($this->user->GetEmployee)->position)->position_title;
+                $chatTitle                               =   'SOS message from ' . ($senderName ?: 'a colleague') . ($senderRole ? " ({$senderRole})" : '');
+                $tokens                                  =   Employee::where('resort_id', $this->resort_id)->whereIn('id', $recipientIds)->pluck('device_token')->filter()->values()->all();
+                Common::sendPushNotificationForMobile($tokens, $chatTitle, $request->message, 'SOS', 'Active', null, null, NULL);
+                Common::sendMobileNotification($this->resort_id, 2, null, null, $chatTitle, $request->message, 'SOS', $recipientIds, $sosHistory->id, false, 'sos-chat-message');
             }
 
             return response()->json([
@@ -1958,6 +1927,38 @@ class SOSController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * Division, rank and photo of each team-member row in one query instead of one per row (audit L4).
+     * Same shape as before: team_member_division = {division_name, rank, rank_type} or null.
+     */
+    private function withTeamMemberDivisions($items)
+    {
+        $rankConfig = config('settings.Position_Rank');
+        $divisions  = Employee::join('resort_divisions as rd', 'rd.id', '=', 'employees.division_id')
+            ->whereIn('employees.Admin_Parent_id', $items->pluck('resort_admin_id')->filter()->unique()->all())
+            ->get(['employees.Admin_Parent_id', 'rd.name as division_name', 'employees.rank'])
+            ->keyBy('Admin_Parent_id');
+        return $items->map(function ($item) use ($divisions, $rankConfig) {
+            $d = $divisions->get($item->resort_admin_id);
+            $item->team_member_division = $d ? (object) ['division_name' => $d->division_name, 'rank' => $d->rank, 'rank_type' => $rankConfig[$d->rank] ?? null] : null;
+            $item->profile_picture = Common::getResortUserPicture($item->resort_admin_id);
+            return $item;
+        });
+    }
+
+    /**
+     * SOS rule 5 (audit H5): the people involved in an SOS — the person who raised it, its dispatched team
+     * members, the approvers and HR head, Security staff and the GM.
+     */
+    private function isInvolvedInSos($sos): bool
+    {
+        if (!$sos) return false;
+        $employee = $this->user->GetEmployee ?? null;
+        if ($employee && (int) $employee->id === (int) $sos->emp_initiated_by) return true;
+        if (SosTeamMemberActivity::where('sos_history_id', $sos->id)->where('emp_id', $this->user->id)->exists()) return true;
+        return Common::canSeeSosPositions($this->user); // approvers, HR head, Security staff, GM, master admin
     }
 
 }

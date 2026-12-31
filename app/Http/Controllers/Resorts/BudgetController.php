@@ -3027,6 +3027,22 @@ class BudgetController extends Controller
             return response()->json(['success' => false, 'msg' => 'Unauthorized access'], 403);
         }
 
+        // WFP audit H4 (rule 6): every figure 0 or more, months 1-12.
+        $validator = Validator::make($request->all(), [
+            'basic_salary' => 'required|array',
+            'basic_salary.*.smrpChildId' => 'required|integer',
+            'basic_salary.*.value' => 'required|numeric|min:0',
+            'ProposedBasicsalary' => 'required|array',
+            'ProposedBasicsalary.*.value' => 'required|numeric|min:0',
+            'month_data' => 'required|array',
+            'month_data.*.*.month' => 'sometimes|integer|between:1,12',
+            'month_data.*.*.salary' => 'sometimes|nullable|numeric|min:0',
+            'grand_total' => 'nullable|numeric|min:0',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
         try
         {
             $ProposedBasicsalary= $request->ProposedBasicsalary;
@@ -3034,12 +3050,23 @@ class BudgetController extends Controller
             $monthdata= $request->month_data;
             $Total_Department_budget= $request->grand_total;
             $parent_id =0;
+            $parentIds = [];
             // Sibling of ManningResponseController::updateBudgetData/
             // updateParentTotal — same StoreManningResponseChild/Parent
             // entities, same missing-filter shape: smrpChildId was a bare
             // client id with no resort check, letting a caller rewrite
             // another resort's budget line item.
             $resortId = $this->resort->resort_id;
+
+            // WFP audit C1 (rule 1): refuse before writing anything if any of these lines is in an approved budget.
+            $lockBudgetIds = StoreManningResponseParent::where('Resort_id', $resortId)
+                ->whereIn('id', StoreManningResponseChild::whereIn('id', collect($basic_salary)->pluck('smrpChildId'))->pluck('Parent_SMRP_id'))
+                ->pluck('Budget_id');
+            foreach ($lockBudgetIds as $lockBudgetId) {
+                if (Common::budgetIsLocked($resortId, $lockBudgetId)) {
+                    return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+                }
+            }
 
             foreach($basic_salary as $key=>$basic)
             {
@@ -3063,19 +3090,27 @@ class BudgetController extends Controller
                         $StoreManningResponseChild->save();
 
                         $parent_id = $StoreManningResponseChild->Parent_SMRP_id;
+                        $parentIds[$parent_id] = true;
                     }
             }
 
-            StoreManningResponseParent::where("id",$parent_id)
-                ->where('Resort_id', $resortId)
-                ->update(["Total_Department_budget"=>$Total_Department_budget]);
+            // WFP audit H4: every parent touched (was only the last one seen). The posted total is the page's own
+            // sum of the rows it shows (salaries + vacant months); a server-side total is new feature N4.
+            if (!empty($parentIds) && $Total_Department_budget !== null) {
+                StoreManningResponseParent::whereIn("id", array_keys($parentIds))
+                    ->where('Resort_id', $resortId)
+                    ->update(["Total_Department_budget"=>$Total_Department_budget]);
+            }
 
             try {
                 Common::notifyEmployees(
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Updated',
-                    'Position-wise budget figures were edited.',
+                    // WFP audit L4: say who changed which department's budget, and the new total.
+                    'Position-wise budget figures of ' . (optional(\App\Models\ResortDepartment::find(StoreManningResponseParent::where('id', $parent_id)->value('Department_id')))->name ?? 'a department')
+                        . ' were edited by ' . ($this->resort->full_name ?? 'someone')
+                        . ($Total_Department_budget !== null ? '; new department total ' . Common::formatCurrency($Total_Department_budget, 'USD') : '') . '.',
                     'WorkForce Planning',
                     $parent_id ?: null
                 );
@@ -4796,12 +4831,17 @@ class BudgetController extends Controller
         }
 
         try {
+            // WFP audit H4 (rule 6): months 1-12, salaries and cost values 0 or more.
             $validator = Validator::make($request->all(), [
                 'employee_id' => 'required|integer',
                 'position_id' => 'required|integer',
                 'department_id' => 'required|integer',
                 'year' => 'required|integer',
-                'monthly_data' => 'required|array'
+                'monthly_data' => 'required|array',
+                'monthly_data.*.month' => 'required|integer|between:1,12',
+                'monthly_data.*.current_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.proposed_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.cost_configurations.*.value' => 'nullable|numeric|min:0',
             ]);
 
             if ($validator->fails()) {
@@ -4824,6 +4864,10 @@ class BudgetController extends Controller
             // before writing anything.
             if (!Employee::where('id', $employeeId)->where('resort_id', $resortId)->exists()) {
                 return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+            }
+            // WFP audit C1 (rule 1): locked once the GM approved this department's budget.
+            if (Common::budgetIsLocked($resortId, null, $departmentId, $year, 'Permanent')) {
+                return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
             }
 
             // Per-month salary override — write to resort_employee_monthly_salaries
@@ -4996,7 +5040,8 @@ class BudgetController extends Controller
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Cell Updated',
-                    "Employee monthly budget for year {$year} was updated.",
+                    // WFP audit L4: who and which department/employee.
+                    "Employee monthly budget for year {$year} (" . (optional(\App\Models\ResortDepartment::find($departmentId))->name ?? 'department') . ', ' . (optional(Employee::with('resortAdmin')->find($employeeId)?->resortAdmin)->full_name ?? 'employee') . ') was updated by ' . ($this->resort->full_name ?? 'someone') . '.',
                     'WorkForce Planning',
                     $employeeId
                 );
@@ -5034,7 +5079,11 @@ class BudgetController extends Controller
                 'position_id' => 'required|integer',
                 'department_id' => 'required|integer',
                 'year' => 'required|integer',
-                'monthly_data' => 'required|array'
+                'monthly_data' => 'required|array',
+                'monthly_data.*.month' => 'required|integer|between:1,12',
+                'monthly_data.*.current_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.proposed_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.cost_configurations.*.value' => 'nullable|numeric|min:0',
             ]);
 
             if ($validator->fails()) {
@@ -5050,6 +5099,11 @@ class BudgetController extends Controller
             $year = $request->year;
             $resortId = auth()->guard('resort-admin')->user()->resort_id;
             $details = $request->input('details');
+
+            // WFP audit C1 (rule 1): locked once the GM approved this department's budget.
+            if (Common::budgetIsLocked($resortId, null, $departmentId, $year, 'Permanent')) {
+                return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+            }
 
             // Update vacant budget cost record with details if provided
             if ($details) {
@@ -5241,7 +5295,7 @@ class BudgetController extends Controller
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Cell Updated',
-                    "Vacant position monthly budget for year {$year} was updated.",
+                    "Vacant position monthly budget for year {$year} (" . (optional(\App\Models\ResortDepartment::find($departmentId))->name ?? 'department') . ') was updated by ' . ($this->resort->full_name ?? 'someone') . '.',
                     'WorkForce Planning',
                     $vacantBudgetCostId
                 );

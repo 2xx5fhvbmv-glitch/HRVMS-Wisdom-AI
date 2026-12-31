@@ -163,6 +163,8 @@
         });
     });
 
+    function escV(v) { return String(v == null ? '' : v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
     function renderForm() {
         var html = '';
         if (!Array.isArray(formStructure)) return;
@@ -191,16 +193,16 @@
 
             switch(field.type) {
                 case 'text':
-                    html += '<input type="text" name="' + fieldName + '" value="' + value + '" ' + disabled + '>';
+                    html += '<input type="text" name="' + fieldName + '" value="' + escV(value) + '" ' + disabled + '>';
                     break;
                 case 'textarea':
-                    html += '<textarea name="' + fieldName + '" rows="4" ' + disabled + '>' + value + '</textarea>';
+                    html += '<textarea name="' + fieldName + '" rows="4" ' + disabled + '>' + escV(value) + '</textarea>';
                     break;
                 case 'number':
-                    html += '<input type="number" name="' + fieldName + '" value="' + value + '" ' + disabled + '>';
+                    html += '<input type="number" name="' + fieldName + '" value="' + escV(value) + '" ' + disabled + '>';
                     break;
                 case 'date':
-                    html += '<input type="date" name="' + fieldName + '" value="' + value + '" ' + disabled + '>';
+                    html += '<input type="date" name="' + fieldName + '" value="' + escV(value) + '" ' + disabled + '>';
                     break;
                 case 'select':
                 case 'radio-group':
@@ -242,12 +244,12 @@
                     break;
                 case 'starRating':
                     var max = field.maxRating || 5;
-                    html += '<div class="rating-stars" data-name="' + fieldName + '" data-value="' + value + '">';
+                    html += '<div class="rating-stars" data-name="' + fieldName + '" data-value="' + escV(value) + '">';
                     for (var i = 1; i <= max; i++) {
                         var active = (i <= parseInt(value || 0)) ? 'active' : '';
                         html += '<span class="' + active + '" data-val="' + i + '">&#9733;</span>';
                     }
-                    html += '<input type="hidden" name="' + fieldName + '" value="' + value + '"></div>';
+                    html += '<input type="hidden" name="' + fieldName + '" value="' + escV(value) + '"></div>';
                     break;
                 case 'ratingTable':
                     var cols = (field.columnHeadings || '').split(',').map(function(s){return s.trim();}).filter(Boolean);
@@ -261,14 +263,14 @@
                         cols.forEach(function(c, ci) {
                             var cellName = fieldName + '_' + ri + '_' + ci;
                             var cellVal = existingData[cellName] || '';
-                            html += '<td><input type="text" name="' + cellName + '" value="' + cellVal + '" ' + disabled + '></td>';
+                            html += '<td><input type="text" name="' + cellName + '" value="' + escV(cellVal) + '" ' + disabled + '></td>';
                         });
                         html += '</tr>';
                     });
                     html += '</tbody></table></div>';
                     break;
                 default:
-                    html += '<input type="text" name="' + fieldName + '" value="' + value + '" ' + disabled + '>';
+                    html += '<input type="text" name="' + fieldName + '" value="' + escV(value) + '" ' + disabled + '>';
             }
             html += '<div class="field-error">This field is required.</div>';
             html += '</div>';

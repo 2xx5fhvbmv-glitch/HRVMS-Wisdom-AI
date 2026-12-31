@@ -338,14 +338,14 @@ class EmployeeResignationController extends Controller
             // Loose equality on ids — both sides are numeric employees.id
             // values but the DB driver returns them as strings on some
             // hosts. === would silently miss those cases.
-            if ($rank === 2 && $userId == $hodId) {
+            if ($userId == $hodId) {
                 $is_hod = true;
             }
-            if ($rank === 3 && $userId == $hrId) {
+            if (Common::isHR($user) && $userId == $hrId) {
                 $is_hr = true;
             }
-            // GM (rank 8) / EXCOM (rank 1) — senior override.
-            if (in_array($rank, [1, 8], true)) {
+            // GM (rank 8) only — senior override (rule 8).
+            if ($rank === 8) {
                 if ($hodStatus === 'Pending') {
                     $is_hod = true;
                 }
@@ -360,6 +360,13 @@ class EmployeeResignationController extends Controller
             if (!$is_hr && $hrId && \App\Helpers\Common::hasDelegationAuthority($userId, $hrId, $this->resort->resort_id)) {
                 $is_hr = true;
             }
+            // Same refusals as updateStatus(): own resignation, or both steps by one person.
+            if ($userId == (int) $employeeResignation->employee_id) {
+                $is_hod = $is_hr = false;
+            }
+            if ($is_hr && $hodId !== $hrId && $userId === (int) ($employeeResignation->hod_decided_by ?: $hodId)) {
+                $is_hr = false;
+            }
         }
 
         $withdrawStage = $this->withdrawalStage($employeeResignation, $user);
@@ -371,6 +378,8 @@ class EmployeeResignationController extends Controller
 
     public function updateStatus(Request $request)
     {
+        // Audit M6 M1: an unknown status used to be saved and treated as Rejected.
+        $request->validate(['status' => 'required|in:Approved,Rejected,On Hold']);
 
         $resignationId = base64_decode($request->resignation_id);
         $status = $request->status;
@@ -394,20 +403,22 @@ class EmployeeResignationController extends Controller
         $hodStatus = $employeeResignation->hod_status ?: 'Pending';
         $hrStatus  = $employeeResignation->hr_status  ?: 'Pending';
 
+        // Rule 8 (audit M6 H3): nobody decides their own resignation.
+        if (!$user || (int) $user->id === (int) $employeeResignation->employee_id) {
+            return response()->json(['success' => false, 'message' => 'You cannot decide your own resignation.'], 403);
+        }
+
         if (Common::isHR($user) && $employeeResignation->hr_id == $user->id) {
             $is_hr = true;
         }
 
-        if ($user->rank == 2 && $employeeResignation->hod_id == $user->id) {
+        // The assigned HOD step owner (the department head may be an EXCOM, rank 1).
+        if ($employeeResignation->hod_id == $user->id) {
             $is_hod = true;
         }
 
-        // GM (rank 8) / EXCOM (rank 1) senior override — mirrors the
-        // show() controller. Lets leadership unblock a resignation when
-        // the assigned HOD/HR is unavailable. Without this, the show
-        // page renders the buttons (per its own override rule) but the
-        // server rejects the click as 403.
-        if (in_array((int) $user->rank, [1, 8], true)) {
+        // Rule 8: only the GM (rank 8) can stand in for either step — mirrors show().
+        if ((int) $user->rank === 8) {
             if ($hodStatus === 'Pending') {
                 $is_hod = true;
             }
@@ -447,6 +458,7 @@ class EmployeeResignationController extends Controller
                 // overall status.
             } else {
                 $employeeResignation->hod_status = $status;
+                $employeeResignation->hod_decided_by = $user->id;
                 $employeeResignation->hod_meeting_status = 'Completed';
                 $employeeResignation->hod_comments = $request->meeting_comment;
 
@@ -496,6 +508,12 @@ class EmployeeResignationController extends Controller
                 event(new \App\Events\ResortNotificationEvent($notificationHtml));
             }
         }elseif($hrStatus === 'Pending' && $is_hr == true) {
+            // Rule 8: one person never does both steps (unless the organization had nobody
+            // else and assigned the same person to both at submission).
+            $hodDecider = (int) ($employeeResignation->hod_decided_by ?: $employeeResignation->hod_id);
+            if ($hodDecider === (int) $user->id && (int) $employeeResignation->hod_id !== (int) $employeeResignation->hr_id) {
+                return response()->json(['success' => false, 'message' => 'You already decided the HOD step of this resignation; the HR step must be decided by someone else.'], 403);
+            }
             if($hodStatus == 'Approved'){
                 if ($isOnHold) {
                     $employeeResignation->status = 'On Hold';

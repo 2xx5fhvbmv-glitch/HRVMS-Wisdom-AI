@@ -71,6 +71,9 @@ guard only catches *that one* failure mode. Ask these six before shipping any ne
 ## Business-model notes worth knowing before touching a module
 
 - **Leave approval**: rank-based chain (Line Worker/Supervisor → reporting manager → HOD/EXCOM → GM), with HR/GM able to shortcut-approve. Clinic-staff (rank 12) stage can comment but never flips the leave to Rejected. No rank-override/skip-ahead exists anywhere.
+- **Leave balances** (`Common::getEmployeeLeaveBalance` → `leaveBucket`): Annual Leave runs on work years (joining date → day before the anniversary), 2.5 days per completed month, bookable after 6 months, usable until the end of the next work year; other types run on calendar years. Apply/approve checks go through `leaveApplyError` / `leaveFinalBalanceError` — don't count used days by calendar year.
+- **SOS approvers** = `sos_approvers` rows (fallback: the Security Manager title) via `Common::isSosApprover()`; the HR head may decide an alert only once `sos_history.escalated_at` is set (web and app). GM views only.
+- **Decided rules per module** live in `new_docs/consolidated-issues.md` ("Clarified business rules"); status of every point in `new_docs/consolidated-issues-coverage.md`.
 - **Island Pass approval order is `HOD → HR → SM`** (3 steps) — enforced by execution order in the DB, not by the order rows were inserted.
 - **Duty rosters**: geofence zone assignment is roster-level (one `duty_rosters` row = one employee's schedule block), not per-day or per-shift. It's a multi-select (JSON array of zone ids in `geofence_zone_id`, a `text` column — do not change it back to a scalar int).
 - **Benefit Grid**: per-employee level override exists — an employee's own assigned level always wins over their rank's default grid; multiple grids can share a rank.

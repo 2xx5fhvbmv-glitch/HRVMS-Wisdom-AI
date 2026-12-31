@@ -55,7 +55,9 @@ class FileShareController extends Controller
             // was a real employee — same gap department_ids.* already had.
             'employee_ids.*'       => [
                 'integer',
-                Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id),
+                // FM M5 (rule 10): nothing is shared with someone who has left.
+                Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)
+                    ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->whereNull('deleted_at'),
             ],
             'department_ids'       => 'required_if:scope_type,departments|array',
             // Validation-only gap: 'integer' only proves the id is
@@ -226,7 +228,10 @@ class FileShareController extends Controller
         if (!$this->resort) {
             return response()->json(['success' => false, 'message' => 'Not authenticated'], 401);
         }
-        $share = FileShare::where('id', $id)->where('shared_by', $this->resort->id)->first();
+        // FM M5 (rule 10): the HR head may revoke any share in the organization; anyone else only their own.
+        $share = FileShare::where('id', $id)->where('resort_id', $this->resort->resort_id)
+            ->when(!Common::isFileManagementPrivileged(), fn ($q) => $q->where('shared_by', $this->resort->id))
+            ->first();
         if (!$share) {
             return response()->json(['success' => false, 'message' => 'Share not found or not yours'], 404);
         }
@@ -301,7 +306,9 @@ class FileShareController extends Controller
 
         $shares = FileShare::where('shareable_type', $type)
             ->where('shareable_id', $id)
-            ->where('shared_by', $this->resort->id)
+            ->where('resort_id', $this->resort->resort_id)
+            // FM M5 (rule 10): the HR head sees every share on the item; anyone else only their own.
+            ->when(!Common::isFileManagementPrivileged(), fn ($q) => $q->where('shared_by', $this->resort->id))
             ->orderByDesc('id')
             ->get();
 
@@ -568,7 +575,12 @@ class FileShareController extends Controller
                 ->first(['Folder_Type']);
             $accessFlag = $parentFolder->Folder_Type ?? 'categorized';
             $accessCheck = Common::FilePermissions($file->unique_id, $this->resort, $accessFlag);
-            return is_array($accessCheck) && !empty($accessCheck['type']) && $accessCheck['type'] === true;
+            if (!is_array($accessCheck) || empty($accessCheck['type']) || $accessCheck['type'] !== true) {
+                return false;
+            }
+            // FM C1 (rule 2): what sits in a system folder is the HR head's alone, so only the HR head shares it.
+            return \App\Services\Files\FileAccess::isPrivileged($this->resort)
+                || !collect(\App\Services\Files\FileAccess::folderChain((int) $file->resort_id, (int) $file->Parent_File_ID))->contains(fn ($f) => $f->is_system_generated);
         }
         if ($type === 'folder') {
             $folder = FilemangementSystem::where('id', $id)
@@ -596,6 +608,9 @@ class FileShareController extends Controller
             // Verify-3 L3: the owner may share anything under their own root — walk UnderON up to it (resort-scoped,
             // bounded against a cycle in bad data), same rule as FileManageController::canManageFolder().
             for ($depth = 0; $folder && $depth < 20; $depth++) {
+                if ($folder->is_system_generated) {
+                    return false; // FM C1 (rule 2): system folders are the HR head's
+                }
                 if ((int) $folder->UnderON === 0) {
                     return $folder->Folder_Type === 'categorized' && $folder->Folder_Name === $actor->Emp_id;
                 }

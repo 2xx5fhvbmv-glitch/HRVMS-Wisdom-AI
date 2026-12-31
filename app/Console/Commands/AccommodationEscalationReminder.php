@@ -32,6 +32,7 @@ class AccommodationEscalationReminder extends Command
     public function handle()
     {
         $this->notifyOverdueMaintenance();
+        $this->autoCloseUnconfirmedRepairs();
         $this->notifyCriticalOccupancy();
         $this->checkInventory();
         $this->checkBedBuffer();
@@ -39,17 +40,16 @@ class AccommodationEscalationReminder extends Command
 
     /**
      * Tiered SLA: a request open longer than its priority's hours (policy accommodation.maintenance_sla_hours_high /
-     * _medium / _low) is escalated once to the assignee, the assignee's department HOD/EXCOM and HR. A resort's own
-     * Escalation Day row (Accommodation › Configuration), when set, caps every tier. Held / resolved / rejected
-     * requests are not escalated (On-Hold has its own expiry reminder).
+     * _medium / _low) is escalated to the assignee, the assignee's department HOD/EXCOM, the Engineering head and HR,
+     * again every period while it stays open (rule 9 / M7), and to the GM too once it is two periods late. A resort's own
+     * Escalation Day row (Accommodation › Configuration), when set, caps every tier. Only approved, live work is
+     * reminded (Open / Assigned / In-Progress): not pending, held, done, rejected or closed requests.
      */
     private function notifyOverdueMaintenance()
     {
         $escalationDays = [];
 
-        MaintanaceRequest::whereNotIn('Status', ['Closed', 'Rejected', 'ResolvedAwaiting', 'On-Hold'])
-            ->whereNull('escalation_notified_at')
-            // chunkById: rows drop out of the whereNull filter as they are notified; offset chunking skipped some.
+        MaintanaceRequest::whereIn('Status', ['Open', 'Assigned', 'In-Progress'])
             ->chunkById(100, function ($requests) use (&$escalationDays) {
                 foreach ($requests as $request) {
                     $resortId = (int) $request->resort_id;
@@ -65,12 +65,17 @@ class AccommodationEscalationReminder extends Command
                     $openedAt = Carbon::parse($request->getRawOriginal('created_at') ?: $request->date);
                     $hoursOpen = (int) $openedAt->diffInHours(now(), true);
                     if ($hoursOpen <= $limit) continue;
+                    // Repeat once per period, not every day and not only once.
+                    $last = $request->getRawOriginal('escalation_notified_at');
+                    if ($last && Carbon::parse($last)->diffInHours(now(), true) < $limit) continue;
 
                     $assigneeDept = $request->Assigned_To ? Employee::where('id', $request->Assigned_To)->where('resort_id', $resortId)->value('Dept_id') : null;
                     $recipients = array_values(array_unique(array_filter(array_merge(
                         [$request->Assigned_To],
                         Common::getDepartmentHodExcomEmployeeIds($resortId, $assigneeDept),
-                        Common::getResortHrEmployeeIds($resortId)
+                        Common::engineeringHeadIds($resortId),
+                        Common::getResortHrEmployeeIds($resortId),
+                        $hoursOpen >= 2 * $limit ? Common::getResortGmEmployeeIds($resortId) : []
                     ))));
                     if (empty($recipients)) continue;
 
@@ -87,6 +92,31 @@ class AccommodationEscalationReminder extends Command
                         $request->update(['escalation_notified_at' => now()]);
                     } catch (\Exception $e) {
                         \Log::warning('Maintenance escalation notification failed for request ' . $request->id . ': ' . $e->getMessage());
+                    }
+                }
+            });
+    }
+
+    /**
+     * Rule 9 (N5): a finished repair the requester has not confirmed within 3 days closes itself, noted
+     * "auto-closed, no reply", and the requester is told. "Finished" is dated by the request's last update.
+     */
+    private function autoCloseUnconfirmedRepairs()
+    {
+        MaintanaceRequest::where('Status', 'Resolvedawaiting')->where('updated_at', '<=', now()->subDays(3))
+            ->chunkById(100, function ($requests) {
+                foreach ($requests as $request) {
+                    try {
+                        DB::transaction(function () use ($request) {
+                            $request->update(['Status' => 'Closed']);
+                            \App\Models\ChildMaintananceRequest::create(['maintanance_request_id' => $request->id, 'resort_id' => $request->resort_id,
+                                'ApprovedBy' => 0, 'Status' => 'Closed', 'comments' => 'auto-closed, no reply', 'date' => date('Y-m-d')]);
+                        });
+                        Common::notifyEmployees((int) $request->resort_id, [(int) $request->Raised_By], 'Maintenance Request Closed',
+                            "Maintenance request {$request->Request_id} was closed automatically: the repair was finished and not confirmed within 3 days.",
+                            'Accommodation', $request->id);
+                    } catch (\Throwable $e) {
+                        \Log::warning('Maintenance auto-close failed for request ' . $request->id . ': ' . $e->getMessage());
                     }
                 }
             });

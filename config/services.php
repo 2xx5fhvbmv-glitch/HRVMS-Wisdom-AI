@@ -66,7 +66,8 @@ return [
     */
     'openrouter' => [
         'key'      => env('OPENROUTER_API_KEY'),
-        'model'    => env('OPENROUTER_MODEL', 'meta-llama/llama-3.3-70b-instruct'),
+        // No default (Wisdom AI owner rule 7): set OPENROUTER_MODEL=anthropic/claude-haiku-5.5; Wisdom AI refuses when it is empty.
+        'model'    => env('OPENROUTER_MODEL'),
         'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
         'max_tokens' => (int) env('OPENROUTER_MAX_TOKENS', 2000),   // answers with tables need ~1-2k; 800 cut them off
         // Hidden reasoning budget for reasoning models (low | medium | high; empty = provider default).
@@ -164,7 +165,8 @@ return [
         'max_in_flight' => 2,
         // Monthly AI spend cap per resort in USD (resorts.wisdom_monthly_budget
         // overrides). Null = no cap. Alert mail goes out at 80%.
-        'resort_monthly_budget' => env('WISDOM_RESORT_MONTHLY_BUDGET'),
+        // USD per organization per month (owner rule 4); a per-organization value in the admin console overrides it.
+        'resort_monthly_budget' => env('WISDOM_RESORT_MONTHLY_BUDGET', 10),
         'budget_alert_email'    => env('WISDOM_BUDGET_ALERT_EMAIL'),
     ],
     // Browser-side Maps JS key (public by design — restrict it to the app's domains in Google Cloud).

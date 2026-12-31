@@ -94,7 +94,7 @@
                 </div>
             </div>
             <!-- data-Table  -->
-            <table id="SOSHistoryTable" class="table data-Table  table-sosHistory w-100">
+            <table id="SOSHistoryTable" class="table data-Table own-data  table-sosHistory w-100">
                 <thead>
                     <tr>
                         <th>SOS Type</th>
@@ -299,19 +299,20 @@
                 type: 'POST',
                 data: {
                     _token: '{{ csrf_token() }}',
-                    type: type
+                    type: type,
+                    sos_id: '{{ $pendingSosId ?? '' }}'
                 },
                 success: function (response) {
                     if (response.success) {
-                        toastr.success(response.msg);
+                        toastr.success(response.message || response.msg);
                         $('#drillSOSmodal').modal('hide');
                         $('#SOSHistoryTable').DataTable().ajax.reload();
                     } else {
-                        toastr.error(response.msg);
+                        toastr.error(response.message || response.msg);
                     }
                 },
                 error: function (xhr) {
-                    toastr.error(xhr.responseJSON?.msg || "Unexpected error occurred");
+                    toastr.error(xhr.responseJSON?.message || xhr.responseJSON?.msg || "Unexpected error occurred");
                 }
             });
         });

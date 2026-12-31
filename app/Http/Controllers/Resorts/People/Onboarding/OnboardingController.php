@@ -129,6 +129,7 @@ class OnboardingController extends Controller
                 $employee = Employee::with(['resortAdmin', 'department', 'position'])
                     ->where('resort_id', $resort_id)
                     ->where('passport_number', $a->passport_no)
+                    ->whereNotIn('status', Employee::LEAVER_STATUSES)   // re-hire = new record (audit M6 M5)
                     ->first();
             }
             if (!$employee && !empty($a->email)) {
@@ -137,6 +138,7 @@ class OnboardingController extends Controller
                 $employee = Employee::with(['resortAdmin', 'department', 'position'])
                     ->where('resort_id', $resort_id)
                     ->whereHas('resortAdmin', fn($q) => $q->where('email', $a->email))
+                    ->whereNotIn('status', Employee::LEAVER_STATUSES)
                     ->first();
             }
 
@@ -272,8 +274,18 @@ class OnboardingController extends Controller
         $overrideEmail = trim((string) $request->input('override_email'));
         $applicantEmail = $overrideEmail !== '' ? $overrideEmail : trim((string) $applicant->email);
 
+        $releaseEmailOf = null;
         if ($applicantEmail !== '') {
             $emailOwner = ResortAdmin::where('email', $applicantEmail)->first();
+            // Rule 12 (audit M6 M5): the email of a former employee of this organization (every
+            // employee record on that login has left) moves to the new record; the old login keeps
+            // its history under a parked address.
+            if ($emailOwner && (int) $emailOwner->resort_id === (int) $resort_id
+                && Employee::where('Admin_Parent_id', $emailOwner->id)->exists()
+                && !Employee::where('Admin_Parent_id', $emailOwner->id)->whereNotIn('status', Employee::LEAVER_STATUSES)->exists()) {
+                $releaseEmailOf = $emailOwner;
+                $emailOwner = null;
+            }
             if ($emailOwner) {
                 // Distinguish "the TA email itself collides" from "the HR-typed
                 // replacement also collides" so the prompt copy can adapt.
@@ -309,6 +321,11 @@ class OnboardingController extends Controller
 
         try {
             DB::beginTransaction();
+
+            if ($releaseEmailOf) {
+                // email is NOT NULL + UNIQUE: park the old address under a prefixed, undeliverable form.
+                $releaseEmailOf->forceFill(['email' => substr('former-' . $releaseEmailOf->id . '-' . $releaseEmailOf->email, 0, 255)])->save();
+            }
 
             // ResortAdmin (the person / login record). An empty applicant
             // email is stored as null — '' would itself collide on the unique
@@ -462,9 +479,12 @@ class OnboardingController extends Controller
         }
 
         if (!empty($applicant->passport_no)) {
+            // Rule 12 (audit M6 M5): a former employee (Inactive / Terminated) is re-hired as a
+            // new record, so only a current record counts as "already exists".
             $employee = Employee::with(['resortAdmin'])
                 ->where('resort_id', $resort_id)
                 ->where('passport_number', $applicant->passport_no)
+                ->whereNotIn('status', Employee::LEAVER_STATUSES)
                 ->first();
             if ($employee) {
                 return $employee;
@@ -475,6 +495,7 @@ class OnboardingController extends Controller
             $employee = Employee::with(['resortAdmin'])
                 ->where('resort_id', $resort_id)
                 ->whereHas('resortAdmin', fn($q) => $q->where('email', $applicant->email))
+                ->whereNotIn('status', Employee::LEAVER_STATUSES)
                 ->first();
             if ($employee) {
                 return $employee;
@@ -1337,6 +1358,10 @@ class OnboardingController extends Controller
                 'participants.*.*.exists' => 'One or more selected participants do not exist.',
             ]);
 
+            // Audit M6 H11: this organization's own option ids, matched by the option's name
+            // (not the fixed ids 1-4 from config), against the field the form really sends.
+            $transportIds = $this->transportOptionIds();
+
             // Main validation rules
             $validatedData = $request->validate([
                 'employee_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
@@ -1356,43 +1381,43 @@ class OnboardingController extends Controller
                 'domestic_flight_date' => [
                     'nullable',
                     'date_format:d/m/Y',
-                    function ($attribute, $value, $fail) use ($request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.domestic_flight') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['domestic_flight'] && empty($value)) {
                             $fail('Domestic flight date is required for this transportation type.');
                         }
                     }
                 ],
-                'domestic_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.domestic_flight'),
-                'domestic_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.domestic_flight'),
+                'domestic_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['domestic_flight'],
+                'domestic_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['domestic_flight'],
 
                 // Speedboat details (conditionally required)
                 'speedboat_date' => [
                     'nullable',
                     'date_format:d/m/Y',
-                    function ($attribute, $value, $fail) use ($request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.speedboat') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['speedboat'] && empty($value)) {
                             $fail('Speedboat date is required for this transportation type.');
                         }
                     }
                 ],
-                'speedboat_name' => 'nullable|string|max:255|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.speedboat'),
-                'speedboat_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.speedboat'),
-                'speedboat_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.speedboat'),
-                'captain_number' => 'nullable|string|max:255|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.speedboat'),
+                'speedboat_name' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'speedboat_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'speedboat_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'captain_number' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
 
                 // Seaplane details (conditionally required)
                 'seaplane_date' => [
                     'nullable',
                     'date_format:d/m/Y',
-                    function ($attribute, $value, $fail) use ($request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.seaplane') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['seaplane'] && empty($value)) {
                             $fail('Seaplane date is required for this transportation type.');
                         }
                     }
                 ],
-                'seaplane_name' => 'nullable|string|max:255|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.seaplane'),
-                'seaplane_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.seaplane'),
-                'seaplane_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.seaplane'),
+                'seaplane_name' => 'nullable|string|max:255',   // no such field on the form
+                'seaplane_departure_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['seaplane'],
+                'seaplane_arrival_time' => 'nullable|date_format:H:i|required_if:resort_transportaion_id,'.$transportIds['seaplane'],
 
                 // Hotel details — hotel_id field is hidden on the form, so it is
                 // no longer a required input; the rest stay required.
@@ -1422,7 +1447,7 @@ class OnboardingController extends Controller
                 'entry_pass_file' => (\App\Services\OnboardingService::track($employee) === 'local' ? 'nullable' : 'required') . '|file|mimes:pdf',
                 'flight_ticket_file' => (\App\Services\OnboardingService::track($employee) === 'local' ? 'nullable' : 'required') . '|file|mimes:pdf',
                 'pickup_chat_link' => 'nullable|url:http,https|max:500',
-                'domestic_flight_ticket' => 'nullable|file|mimes:pdf|required_if:resort_transportation_id,'.config('settings.ReverseTransportations.domestic_flight'),
+                'domestic_flight_ticket' => 'nullable|file|mimes:pdf|required_if:resort_transportaion_id,'.$transportIds['domestic_flight'],
 
                 // Meetings
                 'meeting_date.*' => ['required', 'date_format:d/m/Y'],
@@ -1432,7 +1457,13 @@ class OnboardingController extends Controller
             ]);
 
             DB::beginTransaction();
-            // dd($validatedData); // Debugging line, remove after testing
+            // Audit M6 M3: one itinerary per new hire (the picker hides onboarded people, a
+            // repeated or direct post must not create a second one and a second set of notices).
+            Employee::whereKey($employee->id)->lockForUpdate()->first();
+            if (EmployeeItineraries::where('resort_id', $this->resort->resort_id)->where('employee_id', $employee->id)->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'An itinerary already exists for this employee. Edit it instead.'], 422);
+            }
             // Create the main itinerary record
             $onboardingItinerary = EmployeeItineraries::create([
                 'resort_id' => $employee->resort_id,
@@ -1582,6 +1613,23 @@ class OnboardingController extends Controller
         }
     }
 
+    /**
+     * Audit M6 H11: map seaplane / speedboat / domestic_flight / international_flight to this
+     * organization's resort_transportations ids by option name (ids differ per organization).
+     * An unmatched type maps to 0, which no posted id equals, so its fields stay optional.
+     */
+    private function transportOptionIds(): array
+    {
+        $ids = array_fill_keys(array_keys(config('settings.ReverseTransportations')), 0);
+        foreach (\DB::table('resort_transportations')->where('resort_id', $this->resort->resort_id)->get(['id', 'transportation_option']) as $opt) {
+            $key = str_replace(' ', '_', strtolower(trim((string) $opt->transportation_option)));
+            if (array_key_exists($key, $ids) && !$ids[$key]) {
+                $ids[$key] = (int) $opt->id;
+            }
+        }
+        return $ids;
+    }
+
     private function uploadFile($file, $employee)
     {
         // dd($employee,$file);
@@ -1595,7 +1643,11 @@ class OnboardingController extends Controller
             $employee->Emp_id
         );
 
-        return $path['status'] ? $path['Chil_file_id'] : null;
+        // Audit M6 M3: a failed upload is an error (the caller rolls back), never a silent null.
+        if (empty($path['status']) || empty($path['Chil_file_id'])) {
+            throw new \RuntimeException('File upload failed: ' . ($path['msg'] ?? 'unknown error'));
+        }
+        return $path['Chil_file_id'];
     }
 
     private function sendOnboardingNotifications($onboardingItinerary, $isUpdate = false)
@@ -1948,6 +2000,8 @@ class OnboardingController extends Controller
                 'participants.*.*.exists' => 'One or more selected participants do not exist.',
             ]);
 
+            $transportIds = $this->transportOptionIds();   // audit M6 H11
+
             // Main validation rules
             $validatedData = $request->validate([
                 'greeting_message' => 'required|string|max:500',
@@ -1971,8 +2025,8 @@ class OnboardingController extends Controller
                 'domestic_flight_date' => [
                     'nullable', 
                     'date_format:Y-m-d', 
-                    function ($attribute, $value, $fail) use ($employee, $request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.domestic_flight') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($employee, $request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['domestic_flight'] && empty($value)) {
                             $fail('Domestic flight date is required for this transportation type.');
                             return;
                         }
@@ -1989,15 +2043,15 @@ class OnboardingController extends Controller
                         }
                     }
                 ],
-                'domestic_departure_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.domestic_flight'),
-                'domestic_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.domestic_flight'),
+                'domestic_departure_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['domestic_flight'],
+                'domestic_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['domestic_flight'],
 
                 // Speedboat details (conditionally required)
                 'speedboat_date' => [
                     'nullable', 
                     'date_format:Y-m-d', 
-                    function ($attribute, $value, $fail) use ($employee, $request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.speedboat') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($employee, $request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['speedboat'] && empty($value)) {
                             $fail('Speedboat date is required for this transportation type.');
                             return;
                         }
@@ -2014,18 +2068,18 @@ class OnboardingController extends Controller
                         }
                     }
                 ],
-                'speedboat_name' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.speedboat'),
-                'speedboat_departure_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.speedboat'),
-                'speedboat_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.speedboat'),
-                'captain_number' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.speedboat'),
-                'location' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.speedboat'),
+                'speedboat_name' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'speedboat_departure_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'speedboat_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'captain_number' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
+                'location' => 'nullable|string|max:255|required_if:resort_transportaion_id,'.$transportIds['speedboat'],
 
                 // Seaplane details (conditionally required)
                 'seaplane_date' => [
                     'nullable',
                     'date_format:Y-m-d',
-                    function ($attribute, $value, $fail) use ($employee, $request) {
-                        if ($request->input('resort_transportaion_id') == config('settings.ReverseTransportations.seaplane') && empty($value)) {
+                    function ($attribute, $value, $fail) use ($employee, $request, $transportIds) {
+                        if ($request->input('resort_transportaion_id') == $transportIds['seaplane'] && empty($value)) {
                             $fail('Seaplane date is required for this transportation type.');
                             return;
                         }
@@ -2042,8 +2096,8 @@ class OnboardingController extends Controller
                         }
                     }
                 ],
-                'seaplane_departure_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.seaplane'),
-                'seaplane_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.seaplane'),
+                'seaplane_departure_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['seaplane'],
+                'seaplane_arrival_time' => 'nullable|required_if:resort_transportaion_id,'.$transportIds['seaplane'],
 
                 // Hotel details — hotel_id field is hidden on the form, so it is
                 // no longer a required input; the rest stay required.
@@ -2083,7 +2137,8 @@ class OnboardingController extends Controller
                 'entry_pass_file' => 'sometimes|file|mimes:pdf',
                 'flight_ticket_file' => 'sometimes|file|mimes:pdf',
                 'pickup_chat_link' => 'nullable|url:http,https|max:500',
-                'domestic_flight_ticket' => 'nullable|file|mimes:pdf|required_if:resort_transportaion_id,'.config('settings.ReverseTransportations.domestic_flight'),
+                // A ticket already on file counts; only a missing one must be uploaded.
+                'domestic_flight_ticket' => 'nullable|file|mimes:pdf' . (EmployeeItineraries::where('resort_id', $this->resort->resort_id)->whereKey($id)->value('domestic_flight_ticket') ? '' : '|required_if:resort_transportaion_id,'.$transportIds['domestic_flight']),
 
                 // Meetings
                 'meeting_date.*' => ['required', 'date_format:Y-m-d'],
@@ -2140,13 +2195,13 @@ class OnboardingController extends Controller
             // Add transportation-specific fields
             $transportationType = $request->resort_transportaion_id;
             
-            if ($transportationType == config('settings.ReverseTransportations.domestic_flight')) {
+            if ($transportationType == $transportIds['domestic_flight']) {
                 $updateData['domestic_flight_date'] = $request->domestic_flight_date;
                 $updateData['domestic_departure_time'] = $request->domestic_departure_time;
                 $updateData['domestic_arrival_time'] = $request->domestic_arrival_time;
                 $updateData['domestic_flight_ticket'] = $domesticFlightTicket;
             } 
-            elseif ($transportationType == config('settings.ReverseTransportations.speedboat')) {
+            elseif ($transportationType == $transportIds['speedboat']) {
                 $updateData['speedboat_name'] = $request->speedboat_name;
                 $updateData['captain_number'] = $request->captain_number;
                 $updateData['location'] = $request->location;
@@ -2154,7 +2209,7 @@ class OnboardingController extends Controller
                 $updateData['speedboat_departure_time'] = $request->speedboat_departure_time;
                 $updateData['speedboat_arrival_time'] = $request->speedboat_arrival_time;
             }
-            elseif ($transportationType == config('settings.ReverseTransportations.seaplane')) {
+            elseif ($transportationType == $transportIds['seaplane']) {
                 $updateData['seaplane_date'] = $request->seaplane_date;
                 $updateData['seaplane_departure_time'] = $request->seaplane_departure_time;
                 $updateData['seaplane_arrival_time'] = $request->seaplane_arrival_time;

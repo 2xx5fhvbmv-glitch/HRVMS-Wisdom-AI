@@ -16,6 +16,9 @@ class DisciplinaryController extends Controller
 {
     protected $user;
     protected $resort_id;
+
+    /** Audit 2026-12-23 M7: case fields the employee's app never needs (committee, who filed it, routing flags). */
+    private const INTERNAL_FIELDS = ['Committee_id', 'created_by', 'modified_by', 'SendtoHr', 'Assigned'];
   
     public function __construct()
     {
@@ -59,7 +62,9 @@ class DisciplinaryController extends Controller
                                                                         ->where('resort_id', $this->resort_id) //show all and history of all the committe members
                                                                         ->where('Employee_id',$employee_id)
                                                                         ->orderByDesc('id')
-                                                                        ->get();
+                                                                        ->get()
+                                                                        // Audit 2026-12-23 M7: internal workflow fields stay server-side.
+                                                                        ->each->makeHidden(self::INTERNAL_FIELDS);
 
             $response['status']                                 =   true;
             $response['message']                                =   'Disciplinary Dashboard Retrieved successfully';
@@ -102,6 +107,11 @@ class DisciplinaryController extends Controller
                                                                         ->where('Employee_id',$employee_id)
                                                                         ->where('id',$disciplinary_id)
                                                                         ->first();
+            // Audit 2026-12-23 L2: not this employee's case (or no such case) is a 404, not a 500.
+            if (!$DisciplinaryModel) {
+                return response()->json(['success' => false, 'message' => 'Disciplinary case not found.'], 404);
+            }
+            $DisciplinaryModel->makeHidden(self::INTERNAL_FIELDS);
 
             $DisciplinaryModel->GetEmployee->resortAdmin->profile_picture =   Common::getResortUserPicture( $DisciplinaryModel->GetEmployee->resortAdmin->id);
 
@@ -115,8 +125,14 @@ class DisciplinaryController extends Controller
             $path = config('settings.DisciplinaryAttachments');
             $Path = $path."/".$this->user->resort->resort_id."/".$DisciplinaryModel->Disciplinary_id;
 
-            $DisciplinaryModel->Attachements =  URL::asset($Path . "/" . $DisciplinaryModel->Attachements);
-            $DisciplinaryModel->upload_signed_document =  URL::asset($Path . "/" . $DisciplinaryModel->upload_signed_document);
+            // M7 / invariant 2: the files are saved through StorageHelper (Wasabi in prod) — URL::asset() pointed at
+            // the web root and several attachments were glued into one path. One signed link per file now;
+            // Attachements keeps the first link for older app builds.
+            $signed = fn ($name) => \App\Helpers\StorageHelper::temporaryUrl($Path . '/' . $name, 60);
+            $attachmentNames = array_values(array_filter(array_map('trim', explode(',', (string) $DisciplinaryModel->Attachements))));
+            $DisciplinaryModel->attachment_urls = array_map($signed, $attachmentNames);
+            $DisciplinaryModel->Attachements = $DisciplinaryModel->attachment_urls[0] ?? null;
+            $DisciplinaryModel->upload_signed_document = $DisciplinaryModel->upload_signed_document ? $signed($DisciplinaryModel->upload_signed_document) : null;
 
             $response['status']                                 =   true;
             $response['message']                                =   'Disciplinary Details Retrieved successfully';

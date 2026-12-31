@@ -577,7 +577,7 @@
         var url = $(this).data('url');
         $.ajax({
             url: url,
-            type: 'GET',
+            type: 'POST',
             success: function (response) {
                 if (response.success) {
                     toastr.success(response.message, "Success", {

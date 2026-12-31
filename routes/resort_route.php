@@ -72,8 +72,9 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     /*** Logout ***/
     Route::get( '/logout', ['App\Http\Controllers\Resorts\ResortLoginController','logout'] )->name('resort.logout');
 
-    /*** Wisdom AI chatbot — available to any logged-in resort user; the
-     *   controller/WisdomAccess enforces the three-tier access model.
+    /*** Wisdom AI chatbot — reachable by any logged-in user, but
+     *   WisdomAccess::tier() lets only the HR department's EXCOM and HOD in
+     *   (everyone else gets 403).
      *   Page-permission middleware is skipped (these are widget endpoints,
      *   not menu pages). ***/
     Route::withoutMiddleware('checkResortPermission')->group(function () {
@@ -1429,8 +1430,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
     Route::post('/feedback-form/update/{id}', 'Learning\FeedbackFormController@update')->name('feedback-form.update');
     Route::delete('/feedback-form/delete/{id}', 'Learning\FeedbackFormController@delete')->name('feedback-form.delete');
 
-    Route::get('/feedback-form/{position_id}/{applicant_id}','Learning\FeedbackFormController@show')->name('feedback-form.show');
-    Route::post('/feedback-form/{id}/response', 'Learning\FeedbackFormController@saveResponse')->name('feedback-form.saveResponse');
+    // L&D L3: feedback-form.show / feedback-form.saveResponse removed (interview-module copies that crashed).
     Route::get('/feedback-form/view/{formId}/{responseId}', 'Learning\FeedbackFormController@viewResponse')->name('feedback-form.viewResponse');
 
     Route::get('/evaluation-form/create', 'Learning\EvaluationFormController@create')->name('evaluation-form.create');
@@ -1469,7 +1469,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       //Support Module
       Route::get('support/index', 'Support\SupportController@index')->name('support.index');
       Route::get('support/get-data', 'Support\SupportController@getSupportData')->name('support.get.data');
-      Route::post('support/store', 'Support\SupportController@store')->name('support.store');
+      Route::post('support/store', 'Support\SupportController@store')->middleware('throttle:10,1')->name('support.store'); // Support L5: at most 10 new tickets a minute per user
 
       Route::get('support/chat/{support_id}', 'Support\SupportChatController@index')->name('support.chat.system');
       Route::post('support/chat/send-message', 'Support\SupportChatController@sendMessage')->name('support.chat.sendMessage');
@@ -1519,7 +1519,6 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::get('file-manage/audit-logs/dashboard-list', 'FileManagment\DashboardController@AuditLogsDashboardList')->name('FileManage.AuditLogsDashboardList');
       Route::get('file-manage/audit-logs/list', 'FileManagment\FileManageController@AuditLogsList')->name('FileManage.AuditLogsList');
 
-      Route::post('file-manage/audit-log/store', 'FileManagment\FileManageController@AuditlogStore')->name('FileManage.AuditlogStore');
       // Wave B: server-served, access-checked and logged download.
       Route::get('file-manage/download/{uniqueId}', 'FileManagment\FileDownloadController@download')->name('FileManage.download');
 
@@ -1762,6 +1761,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
    Route::get('/incidents/hod-pending-approvals', 'Incident\DashboardController@getPendingResolutionApprovalsforHOD')->name('incident.hod-pending-approvals');
    Route::post('/incidents/approve', 'Incident\IncidentController@approve')->name('incident.investigation.approve');
    Route::post('/incidents/approve-or-reject', 'Incident\IncidentController@approveOrReject')->name('incident.investigation.approvedorreject');
+   Route::post('/incidents/resolve', 'Incident\IncidentController@resolve')->name('incident.resolve');
    Route::get('/incidents/{id}/download-report-pdf', 'Incident\IncidentController@downloadIncidentReportPdf')->name('incident.downloadReportPdf');
 
        //People module start
@@ -2133,7 +2133,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
 
       Route::post('people/exit-clearance/employee-certificate/{id}', 'People\ExitClearance\ExitClearanceController@employementCertificate')->name('people.exit-clearance.employement-certificate');
       Route::post('people/exit-clearance/draft-letter/{id}', 'People\ExitClearance\ExitClearanceController@draftLetter')->name('people.exit-clearance.draft-letter');
-      Route::get('people/exit-clearance/send-reminder/{id}', 'People\ExitClearance\ExitClearanceController@sendReminder')->name('people.exit-clearance.sendReminder');
+      Route::post('people/exit-clearance/send-reminder/{id}', 'People\ExitClearance\ExitClearanceController@sendReminder')->name('people.exit-clearance.sendReminder');
 
       Route::get('people/exit-clearance/get-status', 'People\ExitClearance\ExitClearanceController@getStatus')->name('people.exit-clearance.get-status');
     // Exit Clearance End
@@ -2179,6 +2179,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
 
     // SOS Emergency Contact Numbers (Police/Fire/MNDF, used by the mobile Receive SOS screen's Call buttons)
     Route::post('sos/emergency-contacts/store', 'SOS\ConfigurationController@EmergencyContactsStore')->name('sos.config.EmergencyContactsStore');
+    Route::post('sos/approvers/store', 'SOS\ConfigurationController@SOSApproversStore')->name('sos.config.SOSApproversStore');
 
     // SOS Dashboard
     Route::get('sos/dashboard', 'SOS\DashboardController@index')->name('sos.dashboard.index');
@@ -2218,6 +2219,7 @@ Route::get('people/advance-salary/{id}/download-approval-pdf','People\Employee\A
 
 
     Route::get('report/edit/{id}', 'ReportController@edit')->name('reports.edit');
+    Route::post('report/update/{id}', 'ReportController@update')->name('reports.update'); // QA M2: edit saves the same report
 
     Route::post('report/ai-inside', 'ReportController@AiInsideReport')->name('reports.AiInsideReport');
 

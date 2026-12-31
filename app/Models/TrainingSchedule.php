@@ -14,6 +14,7 @@ class TrainingSchedule extends Model {
     protected $fillable = [
         'resort_id',
         'training_id',
+        'learning_request_id',
         'start_date',
         'end_date',
         'start_time',

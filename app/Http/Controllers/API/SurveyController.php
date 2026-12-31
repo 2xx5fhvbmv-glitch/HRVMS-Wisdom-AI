@@ -176,17 +176,28 @@ class SurveyController extends Controller
                 return response()->json(['success' => false, 'message' => 'Survey not found or you are not a participant'], 200);
             }
 
-            $parent = ParentSurvey::join("resort_admins as t2", "t2.id", "=", "parent_surveys.created_by")
-                ->join('employees as t1', "t1.Admin_Parent_id", "=", "t2.id")
-                ->join('resort_positions as rp', "rp.id", "=", "t1.Position_id")
+            // M4: the creator is looked up with LEFT joins — a survey made by the master admin
+            // (no employee row) must still open. ->select() keeps parent_surveys.id from being shadowed.
+            $parent = ParentSurvey::leftJoin("resort_admins as t2", "t2.id", "=", "parent_surveys.created_by")
+                ->leftJoin('employees as t1', "t1.Admin_Parent_id", "=", "t2.id")
+                ->leftJoin('resort_positions as rp', "rp.id", "=", "t1.Position_id")
                 ->where("parent_surveys.id", $id)
                 ->where("parent_surveys.resort_id", $this->resort_id)
                 ->first(['parent_surveys.*', 't2.first_name', 't2.last_name', 't2.id as ParentId', 'rp.position_title']);
             if (!$parent) {
                 return response()->json(['success' => false, 'message' => 'Survey not found'], 200);
             }
+            // H4 / rule 5: drafts are invisible; a survey that is not yet open (or closed) shows no questions,
+            // except a completed person may read back their own answers through employeeSurveyResponses().
+            if (!in_array($parent->Status, ['Publish', 'OnGoing', 'Complete'], true)) {
+                return response()->json(['success' => false, 'message' => 'Survey not found'], 200);
+            }
+            if ($parent->Start_date && Carbon::parse($parent->Start_date)->startOfDay()->isFuture()) {
+                return response()->json(['success' => false, 'message' => 'This survey opens on ' . Common::formatDate($parent->Start_date) . '.'], 200);
+            }
 
-            $parent->EmployeeName                       =   ucfirst($parent->first_name . ' ' .  $parent->last_name);
+            $parent->EmployeeName                       =   trim(($parent->first_name ?? '') . ' ' . ($parent->last_name ?? '')) !== ''
+                                                                ? ucfirst($parent->first_name . ' ' .  $parent->last_name) : 'Master admin';
             $parent->profileImg                         =   Common::getResortUserPicture($parent->ParentId);
             // Privacy hints for the mobile client so it can render the right
             // banner before the participant starts answering.
@@ -287,13 +298,20 @@ class SurveyController extends Controller
         // that cron has run yet).
         $targetSurvey = ParentSurvey::where('id', $request->parent_survey_id[0])
             ->where('resort_id', $this->resort_id)
-            ->first(['id', 'Status', 'End_date']);
+            ->first(['id', 'Status', 'Start_date', 'End_date', 'Allow_edit', 'survey_privacy_type', 'Surevey_title']);
         if (!$targetSurvey) {
             return response()->json(['success' => false, 'message' => 'Survey not found'], 200);
         }
-        $isExpired = $targetSurvey->Status === 'Complete'
-            || \Carbon\Carbon::parse($targetSurvey->End_date)->endOfDay()->isPast();
-        if ($isExpired) {
+        // H4 / rule 5: answers only while the survey is published and today is between the start
+        // date and the end date (end date included until 23:59). Drafts never accept answers.
+        if (!in_array($targetSurvey->Status, ['Publish', 'OnGoing'], true)) {
+            return response()->json(['success' => false, 'message' => $targetSurvey->Status === 'Complete'
+                ? 'This survey has closed and no longer accepts responses.' : 'Survey not found'], 200);
+        }
+        if ($targetSurvey->Start_date && Carbon::parse($targetSurvey->Start_date)->startOfDay()->isFuture()) {
+            return response()->json(['success' => false, 'message' => 'This survey is not open yet.'], 200);
+        }
+        if (Carbon::parse($targetSurvey->End_date)->endOfDay()->isPast()) {
             return response()->json(['success' => false, 'message' => 'This survey has closed and no longer accepts responses.'], 200);
         }
 
@@ -340,6 +358,22 @@ class SurveyController extends Controller
             }
         }
 
+        // H3 / rule 4: every answer must fit its question — a rating is a number on the 1-10 scale,
+        // a choice is one of the listed options.
+        $questions = SurveyQuestion::where('Parent_survey_id', $firstSurveyId)->get()->keyBy('id');
+        foreach ($request->question_id as $index => $qid) {
+            if ($error = $this->surveyAnswerError($questions[(int) $qid], (string) $request->emp_ans[$index])) {
+                return response()->json(['success' => false, 'message' => $error], 422);
+            }
+        }
+
+        // Rule 4: after completing, changes are allowed only when the survey allows edits.
+        $participantRow = SurveyEmployee::where('id', (int) $request->survey_emp_ta_id[0])->first(['id', 'emp_status']);
+        $wasCompleted = $participantRow && $participantRow->emp_status === 'yes';
+        if ($wasCompleted && $targetSurvey->Allow_edit !== 'yes') {
+            return response()->json(['success' => false, 'message' => 'You have already completed this survey and it does not allow edits.'], 200);
+        }
+
         DB::beginTransaction();
         try {
 
@@ -363,9 +397,13 @@ class SurveyController extends Controller
                 );
             }
 
-            $survEmp = SurveyResult::where('Parent_survey_id', $request->parent_survey_id[0])
-                ->where('Survey_emp_ta_id', $request->survey_emp_ta_id[0])
-                ->count();
+            // H3 / rule 4: completed only when every compulsory question has an answer.
+            $answeredIds = SurveyResult::where('Parent_survey_id', $firstSurveyId)
+                ->where('Survey_emp_ta_id', (int) $request->survey_emp_ta_id[0])
+                ->where('Emp_Ans', '!=', '')
+                ->pluck('Question_id')->map(fn ($q) => (int) $q)->all();
+            $compulsoryIds = $questions->where('Question_Complusory', 'yes')->keys()->map(fn ($q) => (int) $q)->all();
+            $isComplete = empty(array_diff($compulsoryIds, $answeredIds)) && !empty($answeredIds);
 
             $existingTime = SurveyEmployee::where('Parent_survey_id', $request->parent_survey_id[0])
                 ->where('Emp_id', $employee_id)
@@ -391,47 +429,48 @@ class SurveyController extends Controller
                 }
             }
 
-            // Add times together
-            $totalTimeInSeconds                         =   $newTimeInSeconds + $existingTimeInSeconds;
-            $finalTime                                  =   gmdate("H:i:s", $totalTimeInSeconds); // Convert back to HH:MM:SS
+            // Add times together. M3: written as H:i:s without gmdate(), which wrapped after 24 hours
+            // (the TIME column holds up to 838 hours).
+            $totalTimeInSeconds                         =   min($newTimeInSeconds + $existingTimeInSeconds, 838 * 3600);
+            $finalTime                                  =   sprintf('%02d:%02d:%02d', intdiv($totalTimeInSeconds, 3600), intdiv($totalTimeInSeconds % 3600, 60), $totalTimeInSeconds % 60);
 
             // Update the survey result with the new complete_time
             $updateCompleteTime                         =   SurveyEmployee::where('Parent_survey_id', $request->parent_survey_id[0])
                                                                 ->where('Emp_id', $employee_id)
                                                                 ->update(['Complete_time' => $finalTime]);
 
-            $surveyQuestionAnsData                      =   ParentSurvey::find($request->parent_survey_id[0]);
-
-            if ($surveyQuestionAnsData && $surveyQuestionAnsData->Min_response <= $survEmp) {
-
-                $updateEmpStatus                        =   SurveyEmployee::where('id', $request->survey_emp_ta_id[0])
+            $justCompleted = false;
+            if ($isComplete && !$wasCompleted) {
+                $justCompleted = SurveyEmployee::where('id', $request->survey_emp_ta_id[0])
                                                                 ->where('Parent_survey_id', $request->parent_survey_id[0])
                                                                 ->where('Emp_id', $employee_id)
-                                                                ->update(['emp_status' => "yes"]);
-            }
-
-            // FindResortHR() only ever returns the first HR match (->first())
-            // — a resort with more than one HR/HOD/EXCOM in the HR
-            // department silently left everyone but that one person with no
-            // "survey completed" notification.
-            $hrEmployeeIds = Common::getResortHrEmployeeIds($this->resort_id);
-            if (!empty($hrEmployeeIds)) {
-                Common::sendMobileNotification(
-                    $this->resort_id,
-                    2,
-                    null,
-                    null,
-                    'Survey Completed',
-                    '📝 A survey has been completed by ' . $this->user->first_name . ' ' . $this->user->last_name . '.',
-                    'Survey',
-                    $hrEmployeeIds,
-                    $request->parent_survey_id[0],
-                    false,
-                    'survey-completed',
-                );
+                                                                ->where('emp_status', 'no')
+                                                                ->update(['emp_status' => "yes"]) > 0;
             }
 
             DB::commit();
+
+            // H2 / rule 2: HR hears once, when the person completes — never on a partial save or an
+            // edit, and never for an Anonymous survey (its counts show on the results page).
+            if ($justCompleted && $targetSurvey->survey_privacy_type !== 'Anonymous') {
+                try {
+                    $hrEmployeeIds = Common::getResortHrEmployeeIds($this->resort_id);
+                    if (!empty($hrEmployeeIds)) {
+                        Common::notifyEmployees(
+                            $this->resort_id,
+                            $hrEmployeeIds,
+                            'Survey Completed',
+                            'The survey "' . $targetSurvey->Surevey_title . '" has been completed by ' . trim($this->user->first_name . ' ' . $this->user->last_name) . '.',
+                            'Survey',
+                            (int) $targetSurvey->id,
+                            'survey-completed'
+                        );
+                    }
+                } catch (\Exception $ne) {
+                    \Log::warning('Survey completed notification failed: ' . $ne->getMessage());
+                }
+            }
+
             return response()->json(['success' => true, 'message' => 'Survey answers saved successfully']);
           
         } catch (\Exception $e) {
@@ -441,6 +480,35 @@ class SurveyController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * Rule 4: the refusal for an answer that does not fit its question, or null. Rating = a number
+     * from 1 to 10 (the scale the survey builder shows); Single-Choice = one listed option;
+     * Multi-Choice = listed options (one option, a JSON list, or a comma-separated list).
+     */
+    private function surveyAnswerError($question, string $answer): ?string
+    {
+        $answer = trim($answer);
+        $label = '"' . \Illuminate\Support\Str::limit((string) $question->Question_Text, 60) . '"';
+        if ($answer === '') {
+            return $question->Question_Complusory === 'yes' ? 'Please answer ' . $label . '.' : null;
+        }
+        if ($question->Question_Type === 'Rating') {
+            return (is_numeric($answer) && (float) $answer >= 1 && (float) $answer <= 10) ? null : 'The answer to ' . $label . ' must be a rating from 1 to 10.';
+        }
+        if (in_array($question->Question_Type, ['Single-Choice', 'Multi-Choice'], true)) {
+            $options = array_map(fn ($o) => trim((string) $o), json_decode((string) $question->Total_Option_Json, true) ?: []);
+            if (in_array($answer, $options, true)) return null;
+            if ($question->Question_Type === 'Multi-Choice') {
+                $picked = json_decode($answer, true);
+                $picked = is_array($picked) ? $picked : explode(',', $answer);
+                $picked = array_filter(array_map(fn ($p) => trim((string) $p), $picked), 'strlen');
+                if ($picked && !array_diff($picked, $options)) return null;
+            }
+            return 'The answer to ' . $label . ' must be one of its options.';
+        }
+        return null;
     }
 
     /**

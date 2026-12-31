@@ -11,8 +11,7 @@
     ][$appeal->status] ?? 'badge-secondary';
     $isClosed = in_array($appeal->status, ['Resolved', 'Rejected', 'Withdrawn'], true);
     $grv = $appeal->grievance;
-    $submitterAdmin = optional(optional($appeal->submitter)->resortAdmin);
-    $submitterName  = trim(($submitterAdmin->first_name ?? '') . ' ' . ($submitterAdmin->last_name ?? '')) ?: '—';
+    // $submitterName comes from the controller, masked for a confidential grievance (audit 2026-12-23 C1).
 @endphp
 
 @section('content')

@@ -469,8 +469,22 @@ class InventoryController extends Controller
     public function Inventoryupdated(Request $request)
     {
         $id = base64_decode($request->id);
+        $resortId = $this->resort->resort_id;
+        $item = InventoryModule::where('resort_id', $resortId)->where('id', $id)->first();
+        if (!$item) {
+            return response()->json(['success' => false, 'message' => 'Item not found'], 404);
+        }
+        // "In use" is counted from the rooms (rule 7): nobody types it, and stock can't go below it.
+        $inUse = (int) ($item->Occupied ?? 0);
+        $v = Validator::make($request->all(), [
+            'qty' => ['required', 'integer', 'min:' . $inUse, 'max:1000000'],
+            'Inv_Cat_id' => ['nullable', Rule::exists('inventory_category_models', 'id')->where('resort_id', $resortId)],
+        ], ['qty.min' => "Quantity can't be below the {$inUse} in use in rooms."]);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'errors' => $v->errors(), 'message' => $v->errors()->first()], 422);
+        }
         // Saving the stock count is the inspection: the daily inspection reminder counts from last_inspected_at.
-        $updateData = ['Quantity' => $request->qty, 'last_inspected_at' => now()];
+        $updateData = ['Quantity' => (int) $request->qty, 'last_inspected_at' => now()];
 
         if ($request->filled('ItemName')) {
             $updateData['ItemName'] = $request->ItemName;
@@ -480,9 +494,6 @@ class InventoryController extends Controller
         }
         if ($request->filled('Inv_Cat_id')) {
             $updateData['Inv_Cat_id'] = $request->Inv_Cat_id;
-        }
-        if ($request->has('Occupied')) {
-            $updateData['Occupied'] = $request->Occupied;
         }
         if ($request->filled('assignment_type')) {
             $updateData['assignment_type'] = $request->assignment_type;
@@ -501,16 +512,7 @@ class InventoryController extends Controller
         // caller's own resort_id anyway; use the authenticated one instead.
         $resort_id = $this->resort->resort_id;
 
-        // Helper to decrement inventory when unassigning
-        $decrementInventory = function ($availableAId) {
-            $roomItems = AvailableAccommodationInvItem::where('Available_Acc_id', $availableAId)->with('inventoryModule')->get();
-            foreach ($roomItems as $item) {
-                if ($item->inventoryModule && $item->inventoryModule->Occupied > 0) {
-                    $item->inventoryModule->Occupied = $item->inventoryModule->Occupied - 1;
-                    $item->inventoryModule->save();
-                }
-            }
-        };
+        // Inventory "In use" = units placed in rooms (rule 7); unassigning a person never changes it.
 
         // If a specific bed/employee is selected, unassign only that one
         if ($request->filled('assignId')) {
@@ -519,7 +521,6 @@ class InventoryController extends Controller
 
             if ($bed) {
                 $unassignedEmpId = $bed->emp_id;
-                $decrementInventory($bed->available_a_id);
                 Common::recordAccommodationHistory(
                     $resort_id,
                     $unassignedEmpId,
@@ -564,7 +565,6 @@ class InventoryController extends Controller
 
         // If only 1 employee, unassign directly
         if ($assignedBeds->count() === 1) {
-            $decrementInventory($assignedBeds->first()->available_a_id);
             Common::recordAccommodationHistory(
                 $resort_id,
                 $assignedBeds->first()->numeric_emp_id,

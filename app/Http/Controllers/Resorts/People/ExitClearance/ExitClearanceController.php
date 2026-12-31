@@ -430,6 +430,12 @@ class ExitClearanceController extends Controller
         $assignedDeptNames = [];   // newly created OR existing-updated
         $missingTemplates  = [];   // dept ids with no department form
 
+        // Audit M6 M7: a missing / malformed deadline or department list used to 500.
+        $request->validate([
+            'deadline_date'   => 'required|date_format:d/m/Y',
+            'department_id'   => 'required|array|min:1',
+            'department_id.*' => 'integer',
+        ]);
         $deadLineDate = Carbon::createFromFormat('d/m/Y', $request->input('deadline_date'))->format('Y-m-d');
 
         // Cross-tenant guard: employee_resignation_id is client-supplied
@@ -446,6 +452,14 @@ class ExitClearanceController extends Controller
                 'status'  => 'invalid_resignation',
                 'message' => 'Resignation record not found for this organization.',
             ], 404);
+        }
+        // Audit M6 M7: clearance forms only for an approved resignation (not Pending / Rejected / Withdrawn).
+        if ($employeeResignationForAssignment->status !== 'Approved') {
+            return response()->json([
+                'success' => false,
+                'status'  => 'invalid_resignation',
+                'message' => 'Exit clearance forms can be assigned only for an approved resignation.',
+            ], 422);
         }
 
         foreach ($request->department_id as $department_id) {
@@ -489,7 +503,7 @@ class ExitClearanceController extends Controller
                     'form_id'=> $template->id,
                     'assigned_to_type' => 'department',
                     'assigned_to_id' => $employee ? $employee->id : null,
-                    'assigned_by' => Auth::guard('resort-admin')->user()->id,
+                    'assigned_by' => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                     'assigned_date' => Carbon::now(),
                     'deadline_date' => $deadLineDate,
                     'status' => 'Pending',
@@ -670,8 +684,7 @@ class ExitClearanceController extends Controller
 
         $resort_id = $this->resort->resort_id;
    
-        $employee = $this->resort->GetEmployee;
-
+        $request->validate(['deadline_date' => 'required|date_format:d/m/Y']);   // audit M6 M7
         $deadLineDate = Carbon::createFromFormat('d/m/Y', $request->input('deadline_date'))->format('Y-m-d');
 
         // Cross-tenant guard — see assignmentSubmitDepartment() above for
@@ -683,6 +696,9 @@ class ExitClearanceController extends Controller
             ->first();
         if (!$employeeResignationForAssignment) {
             return redirect()->back()->with('error', 'Resignation record not found for this organization.');
+        }
+        if ($employeeResignationForAssignment->status !== 'Approved') {   // audit M6 M7
+            return redirect()->back()->with('error', 'Exit clearance forms can be assigned only for an approved resignation.');
         }
 
         $template = ExitClearanceForm::where('resort_id', $resort_id)
@@ -703,8 +719,10 @@ class ExitClearanceController extends Controller
                     'emp_resignation_id' => $request->employee_resignation_id,
                     'form_id'=> $template->id,
                     'assigned_to_type' => 'employee',
-                    'assigned_to_id' => $employee ? $employee->id : null,
-                    'assigned_by' => Auth::guard('resort-admin')->user()->id,
+                    // Audit M6 L1: the resigning employee fills this form (was the HR user's own id, so the
+                    // mobile formSubmit, which matches assigned_to_id, never found it).
+                    'assigned_to_id' => $employeeResignationForAssignment->employee_id,
+                    'assigned_by' => optional($this->resort->GetEmployee)->id,   // employees.id, as the API stores
                     'assigned_date' => Carbon::now(),
                     'deadline_date' => $deadLineDate,
                     'status' => 'Pending',
@@ -914,6 +932,9 @@ class ExitClearanceController extends Controller
         if (!$this->canAnswerAssignment($exitClearanceFormAssignment)) {
             return response()->json(['success' => false, 'message' => 'This clearance form is not assigned to you.'], 403);
         }
+        if ($exitClearanceFormAssignment->status === 'Completed') {   // rule 13 (audit M6 M4)
+            return response()->json(['success' => false, 'message' => 'This form has already been submitted and is locked.'], 422);
+        }
 
         $exitClearanceForm = ExitClearanceForm::where('id', $exitClearanceFormAssignment->form_id)
             ->where('resort_id', $resort_id)
@@ -976,7 +997,7 @@ class ExitClearanceController extends Controller
             $exitClearanceFormResponse = ExitClearanceFormResponse::create([
                     'assignment_id' => $exitClearanceFormAssignment->id,
                     'response_data' => json_encode($responseData),
-                    'submitted_by' => Auth::guard('resort-admin')->user()->id,
+                    'submitted_by' => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                     'submitted_date' => Carbon::now(),
                 ]);
         }
@@ -1082,6 +1103,9 @@ class ExitClearanceController extends Controller
         if (!$this->canAnswerAssignment($exitClearanceFormAssignment)) {
             return response()->json(['success' => false, 'message' => 'This clearance form is not assigned to you.'], 403);
         }
+        if ($exitClearanceFormAssignment->status === 'Completed') {   // rule 13 (audit M6 M4)
+            return response()->json(['success' => false, 'message' => 'This form has already been submitted and is locked.'], 422);
+        }
 
         $exitClearanceForm = ExitClearanceForm::where('id', $exitClearanceFormAssignment->form_id)
             ->where('resort_id', $resort_id)
@@ -1132,7 +1156,7 @@ class ExitClearanceController extends Controller
             ExitClearanceFormResponse::create([
                 'assignment_id'  => $exitClearanceFormAssignment->id,
                 'response_data'  => json_encode($responseData),
-                'submitted_by'   => Auth::guard('resort-admin')->user()->id,
+                'submitted_by'   => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                 'submitted_date' => Carbon::now(),
             ]);
         }
@@ -1194,6 +1218,17 @@ class ExitClearanceController extends Controller
             ->where('resort_id', $resort_id)
             ->where('status', '!=', 'Completed')
             ->exists();
+        $hasForms = ExitClearanceFormAssignment::where('emp_resignation_id', $id)
+            ->where('resort_id', $resort_id)
+            ->exists();
+
+        // Rule 9 (audit M6 H1): only an approved resignation, with forms assigned and all done.
+        if ($employeeResignation->status !== 'Approved') {
+            return back()->with('error', 'Only an approved resignation can be marked as completed.');
+        }
+        if (!$hasForms) {
+            return back()->with('error', 'Assign the exit clearance forms before marking it as completed.');
+        }
 
         if (!$hasOpenForms) {
             // Signature snapshot — HR marking exit clearance complete IS the
@@ -1217,21 +1252,10 @@ class ExitClearanceController extends Controller
             // Follow-up HR tasks: accommodation decision (never auto-released) + visa deposit refund (W3 hook).
             \App\Services\PeopleService::onExitClearanceCompleted($employeeResignation);
 
-            // Now that exit clearance is signed off, transition the
-            // employee from 'Offboarding' to 'Terminated'. ProbationController
-            // (and any future resignation-approve flow) should set the
-            // employee to 'Offboarding' on initiation — this is the
-            // counterpart that finalises the lifecycle.
+            // Rule 9 (audit M6 H1/H2): the employee stays Offboarding, with access, until the
+            // last working day; employees:apply-last-working-day then makes them Inactive,
+            // ends access and frees the seat.
             $employee = Employee::find($employeeResignation->employee_id);
-            if ($employee && $employee->status === 'Offboarding') {
-                $employee->update(['status' => 'Terminated']);
-                // Cut off mobile/web API access immediately (S4-01).
-                try {
-                    Common::revokeAllApiTokens($employee->resortAdmin);
-                } catch (\Exception $e) {
-                    \Log::warning('revokeAllApiTokens failed on exit clearance: ' . $e->getMessage());
-                }
-            }
 
             // Auto-generate the Experience Certificate so HR doesn't
             // have to chase the "Issue Certificate" button afterwards
@@ -1508,10 +1532,10 @@ class ExitClearanceController extends Controller
         $exitClearanceFormAssignments = ExitClearanceFormAssignment::where('emp_resignation_id', $employeeResignation->id)
             ->where('resort_id', $resort_id)
             ->where('status','Pending')
+            ->whereNotNull('assigned_to_id')   // audit M6 L2: nobody to remind
             ->get();
 
         foreach ($exitClearanceFormAssignments as $assignment) {
-            $assignedEmployee = \App\Models\Employee::find($assignment->assigned_to_id);
 
             $message = "📢 Exit Clearance Reminder: Please fill up the exit clearance form for " 
                 . optional($employeeResignation->employee->resortAdmin)->full_name . ".";

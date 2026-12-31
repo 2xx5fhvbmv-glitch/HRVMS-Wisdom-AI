@@ -59,37 +59,7 @@
                                 <button type="submit" class="btn btn-theme SendToGM" {{ $isBudgetCompleted ? '' : 'disabled' }}>Send To GM</button>
                             @endif
                             --}}
-                            @if($employeeRankPosition['position'] == 'GM')
-                                {{-- Was type="submit" inside this shared form —
-                                     that posted to resort.SendToFinance.manning.notification
-                                     (the HR→Finance / Finance→GM "forward" endpoint), which
-                                     for the GM branch left budget_process_status
-                                     unset/blanked instead of 'Approved' and never wrote a real
-                                     'Approved' BudgetStatus row. approveBudget() (below) is the
-                                     endpoint that actually does this correctly and captures the
-                                     GM's signature — it just had no button calling it. --}}
-                                <button type="button" class="btn btn-theme approve-budget-btn"
-                                        data-budget_id="{{ $deptData->Budget_id }}"
-                                        data-dept_id="{{ $deptData->department->id }}"
-                                        data-year="{{ $year }}">Approve Budget</button>
-
-                                <a href="#revise-budgetmodal"
-                                    class="open-revise-modal btn btn-white ms-3"
-                                    style="background: var(--teal-soft);"
-                                    data-budget_id="{{ $deptData->Budget_id }}"
-                                    data-dept_id="{{ $deptData->department->id }}"
-                                    data-bs-toggle="modal">
-                                        <span class="badge badge-danger">
-                                            <i class="fa-solid fa-clock-rotate-left"></i> Revise Budget
-                                        </span>
-                                </a>
-                            @endif
-                            @if(!empty($deptData->Budget_id))
-                                <a href="{{ route('resort.budget.downloadApprovalPdf', $deptData->Budget_id) }}"
-                                   target="_blank" class="wai-btn wai-btn-ctx ms-3">
-                                    <i class="fa-regular fa-file-pdf" aria-hidden="true"></i>Download Approval Record
-                                </a>
-                            @endif
+                            {{-- GM's Approve / Revise and the approval record are per department: see vmDeptBlock() below. --}}
                             {{-- @if($employeeRankPosition['position'] == 'Corporate Office')
                                 <button type="submit" class="btn btn-theme SendToHR" >Send To HR</button>
                             @endif --}}
@@ -290,11 +260,14 @@
 @section('import-scripts')
 @include('resorts._dropdown_script')
 @php
-    $vmCanRevise = in_array($employeeRankPosition['position'] ?? '', ['HR', 'Finance'], true);
+    $vmCanRevise = in_array($employeeRankPosition['position'] ?? '', ['HR', 'Finance'], true) || ($employeeRankPosition['rank'] ?? null) === 'GM';
 @endphp
 <script>
 (function () {
     var VM_CAN_REVISE = @json($vmCanRevise);
+    var VM_CAN_APPROVE = @json(($employeeRankPosition['rank'] ?? null) === 'GM');
+    var VM_YEAR = @json($year);
+    var VM_RECORD_URL = @json(route('resort.budget.downloadApprovalPdf', '__ID__'));
     var VM_SECTIONS = @json($vmSections);
 
     function vmEsc(s) { return $('<div>').text(s == null ? '' : String(s)).html(); }
@@ -345,12 +318,19 @@
         var revise = VM_CAN_REVISE
             ? '<a href="#revise-budgetmodal" class="open-revise-modal vm-revise" data-bs-toggle="modal" data-budget_id="' + vmEsc(d.budgetId) + '" data-dept_id="' + vmEsc(d.deptId) + '">' + vmRevIcon + 'Revise Budget</a>'
             : '';
+        // The GM approves one department at a time (BudgetController::approveBudget).
+        var approve = VM_CAN_APPROVE && d.budgetId
+            ? '<button type="button" class="btn btn-theme approve-budget-btn ms-2" data-budget_id="' + vmEsc(d.budgetId) + '" data-dept_id="' + vmEsc(d.deptId) + '" data-year="' + vmEsc(VM_YEAR) + '">Approve Budget</button>'
+            : '';
+        var record = VM_CAN_APPROVE && d.budgetId
+            ? '<a href="' + VM_RECORD_URL.replace('__ID__', encodeURIComponent(d.budgetId)) + '" target="_blank" class="wai-btn wai-btn-ctx ms-2"><i class="fa-regular fa-file-pdf" aria-hidden="true"></i>Approval Record</a>'
+            : '';
         return '<div class="vm-dept' + (d.open ? ' open' : '') + '" data-i="' + idx + '">' +
             '<div class="vm-dhd">' +
                 '<span class="vm-chev">' + vmChevIcon + '</span>' +
                 '<div><div class="vm-dname">' + vmEsc(d.name) + '</div><div class="vm-dmeta">' + meta + '</div></div>' +
                 '<div class="vm-sp"></div>' +
-                revise +
+                revise + approve + record +
             '</div>' +
             '<div class="vm-dbody">' +
                 '<table>' +
@@ -397,7 +377,7 @@
             // toggling the accordion — the existing .open-revise-modal
             // handler below is document-delegated, so it still needs this
             // click to bubble; we just skip OUR OWN toggle for it.
-            if (e.target.closest('.vm-revise')) return;
+            if (e.target.closest('a, button')) return;
             el.classList.toggle('open');
         });
     });

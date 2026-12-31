@@ -98,6 +98,73 @@ class CalendarController extends Controller
         }
     }
 
+    /**
+     * Module 15 H5 / M8 / H4 (rule 2 and 3): one rule set for create and update — no past date, a real HH:MM time,
+     * a fixed reminder (none/1h/1d/1w; older app builds still send reminder_days as a day count), and an invite list
+     * of working staff only, no duplicates, the head's own department unless the creator is HR.
+     * Returns [$data, $inviteeIds] or a JSON error response.
+     */
+    private function validatedEvent(Request $request, bool $partial)
+    {
+        $req = $partial ? 'sometimes|required' : 'required';
+        $validator = Validator::make($request->all(), [
+            'title'         =>  $req . '|string|max:255',
+            'date'          =>  $req . '|date_format:Y-m-d|after_or_equal:today',
+            'time'          =>  [$partial ? 'sometimes' : 'required', 'required', 'regex:/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/'],
+            'description'   =>  'nullable',
+            'location'      =>  'nullable',
+            'reminder'      =>  'nullable|in:none,1h,1d,1w',
+            'reminder_days' =>  'nullable|integer|min:0|max:365',
+            // Audience scope, not a display category — was previously
+            // 'required' with no allowed-value check, so an arbitrary string
+            // (e.g. a UI category label) silently stored as an empty string
+            // instead of failing validation.
+            'events_for'    =>  $req . '|in:organization,department,employee',
+            'category'      =>  'nullable|string|max:100',
+            'employees'     =>  $req . '|array|min:1',
+            'employees.*'   =>  ['integer', \Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
+        ], ['time.regex' => 'The time must be a valid time (HH:MM).']);
+
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 400);
+        }
+        $data = $validator->validated();
+
+        if (array_key_exists('reminder', $data) || array_key_exists('reminder_days', $data)) {
+            $days = $data['reminder_days'] ?? null;
+            $data['reminder'] = $data['reminder'] ?? ($days === null || (int) $days <= 0 ? 'none' : ((int) $days >= 7 ? '1w' : '1d'));
+            $data['reminder_days'] = ['none' => 0, '1h' => 0, '1d' => 1, '1w' => 7][$data['reminder']];
+        }
+
+        $invitees = null;
+        if (isset($data['employees'])) {
+            $me = $this->user->GetEmployee;
+            $ids = array_values(array_unique(array_map('intval', $data['employees'])));
+            $working = Employee::where('resort_id', $this->resort_id)->whereIn('id', $ids)
+                ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES);
+            if (!Common::isHRDepartment($me->Dept_id ?? null, $this->resort_id)) {
+                $working->where('Dept_id', $me->Dept_id ?? 0);
+            }
+            $invitees = $working->pluck('id')->map(fn ($i) => (int) $i)->all();
+            $refused = array_diff($ids, $invitees);
+            if ($refused) {
+                return response()->json(['success' => false, 'message' => 'You can only invite working staff of your own department (HR can invite anyone in the organization).', 'refused_employees' => array_values($refused)], 422);
+            }
+        }
+        unset($data['employees']);
+
+        return [$data, $invitees];
+    }
+
+    private function notifyEventPeople(Events $event, array $employeeIds, string $message): void
+    {
+        try {
+            Common::notifyEmployees($this->resort_id, $employeeIds, $event->title . ' Event', $message, 'Calendar', $event->id, 'calendar-event-created');
+        } catch (\Throwable $e) {
+            \Log::warning('Calendar event notification failed: ' . $e->getMessage());
+        }
+    }
+
     public function createEvent(Request $request)
     {
 
@@ -105,31 +172,15 @@ class CalendarController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
-        $validator = Validator::make($request->all(), [
-            'title'                                             =>  'required',
-            'date'                                              =>  'required|date_format:Y-m-d',
-            'time'                                              =>  'required',
-            'description'                                       =>  'nullable',
-            'location'                                          =>  'nullable',
-            'reminder_days'                                     =>  'required',
-            // Audience scope, not a display category — was previously
-            // 'required' with no allowed-value check, so an arbitrary string
-            // (e.g. a UI category label) silently stored as an empty string
-            // instead of failing validation.
-            'events_for'                                        =>  'required|in:organization,department,employee',
-            'category'                                          =>  'nullable|string|max:100',
-            'employees'                                         =>  'required|array',
-            'employees.*'                                       =>  [\Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        $checked = $this->validatedEvent($request, false);
+        if (!is_array($checked)) {
+            return $checked;
         }
+        [$data, $invitees] = $checked;
 
         DB::beginTransaction();
 
         try {
-            $data = $validator->validated();
             $event = Events::create([
                 'resort_id'                                     =>  $this->resort_id,
                 'title'                                         =>  $data['title'],
@@ -137,28 +188,22 @@ class CalendarController extends Controller
                 'time'                                          =>  $data['time'],
                 'description'                                   =>  $data['description'] ?? null,
                 'location'                                      =>  $data['location'] ?? null,
-                'reminder_days'                                 =>  $data['reminder_days'],
+                'reminder_days'                                 =>  $data['reminder_days'] ?? 0,
+                'reminder'                                      =>  $data['reminder'] ?? 'none',
                 'events_for'                                    =>  $data['events_for'],
                 'category'                                      =>  $data['category'] ?? null,
                 'status'                                        =>  'accept'
             ]);
 
-            foreach ($request->employees as $key => $value) {
+            foreach ($invitees as $value) {
                 ChildEvents::create([
                     'event_id'                                  =>  $event->id,
                     'resort_id'                                 =>  $this->resort_id,
                     'employee_id'                               =>  $value,
                 ]);
-                Common::sendMobileNotification($this->resort_id,2,null,null,$data['title'] .' Event','A new event has been created by ' . $this->user->first_name . ' ' . $this->user->last_name . ' on ' . $data['date'] .  ' at ' . $data['time'] . '.','Calendar',[$value],$event->id,false,'calendar-event-created');
             }
 
             DB::commit();
-            return response()->json([
-                'message'                                       => 'Event created successfully',
-                'data'                                          => $event,
-            ], 201);
-
-
         } catch(\Exception $e) {
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
@@ -166,6 +211,96 @@ class CalendarController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+
+        // After the commit: a failed push no longer rolls the event back.
+        $this->notifyEventPeople($event, $invitees, 'A new event has been created by ' . $this->user->first_name . ' ' . $this->user->last_name . ' on ' . $data['date'] .  ' at ' . $data['time'] . '.');
+
+        return response()->json([
+            'message'                                       => 'Event created successfully',
+            'data'                                          => $event,
+        ], 201);
+    }
+
+    /** Module 15 M8: the creator or HR may change or cancel an event; returns the event or a JSON error. */
+    private function editableEvent($id)
+    {
+        $event = Events::where('resort_id', $this->resort_id)->where('id', $id)->first();
+        if (!$event) {
+            return response()->json(['success' => false, 'message' => 'Event not found.'], 404);
+        }
+        $me = $this->user->GetEmployee;
+        $isHR = $me && Common::isHRDepartment($me->Dept_id, $this->resort_id);
+        if (!$me || ((int) $event->created_by !== (int) $me->id && !$isHR)) {
+            return response()->json(['success' => false, 'message' => 'Only the creator or HR can change this event.'], 403);
+        }
+        if ($event->status === 'cancelled') {
+            return response()->json(['success' => false, 'message' => 'This event has been cancelled.'], 422);
+        }
+        return $event;
+    }
+
+    /** POST calendar/event/{id}/update — any subset of the create fields; every invited person is told. */
+    public function updateEvent(Request $request, $id)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $event = $this->editableEvent($id);
+        if (!$event instanceof Events) {
+            return $event;
+        }
+        $checked = $this->validatedEvent($request, true);
+        if (!is_array($checked)) {
+            return $checked;
+        }
+        [$data, $invitees] = $checked;
+
+        $before = ChildEvents::where('event_id', $event->id)->pluck('employee_id')->map(fn ($i) => (int) $i)->all();
+        DB::beginTransaction();
+        try {
+            $event->fill($data);
+            // Moved, or a different reminder: the reminder follows the new time and may fire again.
+            if ($event->isDirty(['date', 'time', 'reminder'])) {
+                $event->reminder_sent_at = null;
+            }
+            $event->save();
+            if ($invitees !== null) {
+                ChildEvents::where('event_id', $event->id)->whereNotIn('employee_id', $invitees)->delete();
+                foreach (array_diff($invitees, $before) as $empId) {
+                    ChildEvents::create(['event_id' => $event->id, 'resort_id' => $this->resort_id, 'employee_id' => $empId]);
+                }
+            }
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('updateEvent: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Server error'], 500);
+        }
+
+        $now = $invitees ?? $before;
+        $this->notifyEventPeople($event, $now, 'The event has been updated: ' . $event->date . ' at ' . $event->time . '.');
+        if ($removed = array_diff($before, $now)) {
+            $this->notifyEventPeople($event, $removed, 'You are no longer invited to this event.');
+        }
+
+        return response()->json(['success' => true, 'message' => 'Event updated successfully', 'data' => $event->fresh()]);
+    }
+
+    /** POST calendar/event/{id}/cancel — status cancelled (hidden from every calendar); every invited person is told. */
+    public function cancelEvent(Request $request, $id)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $event = $this->editableEvent($id);
+        if (!$event instanceof Events) {
+            return $event;
+        }
+        $event->status = 'cancelled';
+        $event->save();
+        $this->notifyEventPeople($event, ChildEvents::where('event_id', $event->id)->pluck('employee_id')->all(), 'The event on ' . $event->date . ' has been cancelled.');
+
+        return response()->json(['success' => true, 'message' => 'Event cancelled.']);
     }
 
     public function eventsCalender(Request $request)
@@ -366,28 +501,14 @@ class CalendarController extends Controller
                 $month                                      =   $request->month;
                 $year                                       =   $request->year;
 
-                $queries['leaves']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->whereMonth('from_date', $month)
-                                                            ->whereYear('from_date',  $year)
-                                                            ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('to_date', $month)
-                                                            ->whereYear('to_date',  $year);
-                    });
-                });
+                $queries['leaves']->where(fn ($q) => $this->overlaps($q, 'from_date', 'to_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
               
                $queries['attendance']                       ->where(function($q) use ($month, $year) {
                     $q                                      ->whereMonth('date', $month)
                                                             ->whereYear('date',  $year);
                 });
 
-                $queries['travel']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->whereMonth('departure_date', $month)
-                                                            ->whereYear('departure_date',  $year)
-                                                            ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('arrival_date', $month)
-                                                            ->whereYear('arrival_date',  $year);
-                    });
-                });
+                $queries['travel']->where(fn ($q) => $this->overlaps($q, 'departure_date', 'arrival_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['holidays']                        ->whereMonth('PublicHolidaydate', (int)$data['month'])
                                                             ->whereYear('PublicHolidaydate', $data['year']);
@@ -395,25 +516,9 @@ class CalendarController extends Controller
                 $queries['disciplinary']                    ->whereMonth('Expiry_date', (int)$data['month'])
                                                             ->whereYear('Expiry_date', $data['year']);
 
-                $queries['learning']                        ->where(function($q) use ($month, $year) {
-                    $q                                      ->where(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('start_date', $month)
-                                                            ->whereYear('start_date',  $year);
-                    })                                      ->orWhere(function($q3) use ($month, $year) {
-                    $q3                                     ->whereMonth('end_date', $month)
-                                                            ->whereYear('end_date',  $year);
-                    });
-                });
+                $queries['learning']->where(fn ($q) => $this->overlaps($q, 'start_date', 'end_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
                 
-                $queries['survey']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->where(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('Start_date', $month)
-                                                            ->whereYear('Start_date',  $year);
-                    })                                      ->orWhere(function($q3) use ($month, $year) {
-                    $q3                                     ->whereMonth('End_date', $month)
-                                                            ->whereYear('End_date',  $year);
-                    });
-                });
+                $queries['survey']->where(fn ($q) => $this->overlaps($q, 'Start_date', 'End_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['events']                          ->whereMonth('date', $month)
                                                             ->whereYear('date', $year);
@@ -501,28 +606,14 @@ class CalendarController extends Controller
                 $month                                      =   $request->month;
                 $year                                       =   $request->year;
 
-                $queries['leaves']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->whereMonth('from_date', $month)
-                                                            ->whereYear('from_date',  $year)
-                                                            ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('to_date', $month)
-                                                            ->whereYear('to_date',  $year);
-                    });
-                });
+                $queries['leaves']->where(fn ($q) => $this->overlaps($q, 'from_date', 'to_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
               
                 $queries['attendance']                       ->where(function($q) use ($month, $year) {
                     $q                                      ->whereMonth('date', $month)
                                                             ->whereYear('date',  $year);
                 });
 
-                $queries['travel']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->whereMonth('departure_date', $month)
-                                                            ->whereYear('departure_date',  $year)
-                                                            ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('arrival_date', $month)
-                                                            ->whereYear('arrival_date',  $year);
-                    });
-                });
+                $queries['travel']->where(fn ($q) => $this->overlaps($q, 'departure_date', 'arrival_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['holidays']                        ->whereMonth('PublicHolidaydate', $month)
                                                             ->whereYear('PublicHolidaydate', $year);
@@ -530,25 +621,9 @@ class CalendarController extends Controller
                 $queries['disciplinary']                    ->whereMonth('Expiry_date', $month)
                                                             ->whereYear('Expiry_date', $year);
 
-                $queries['learning']                        ->where(function($q) use ($month, $year) {
-                    $q                                      ->where(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('start_date', $month)
-                                                            ->whereYear('start_date',  $year);
-                    })                                      ->orWhere(function($q3) use ($month, $year) {
-                    $q3                                     ->whereMonth('end_date', $month)
-                                                            ->whereYear('end_date',  $year);
-                    });
-                });
+                $queries['learning']->where(fn ($q) => $this->overlaps($q, 'start_date', 'end_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
                 
-                $queries['survey']                          ->where(function($q) use ($month, $year) {
-                    $q                                      ->where(function($q2) use ($month, $year) {
-                    $q2                                     ->whereMonth('Start_date', $month)
-                                                            ->whereYear('Start_date',  $year);
-                    })                                      ->orWhere(function($q3) use ($month, $year) {
-                    $q3                                     ->whereMonth('End_date', $month)
-                                                            ->whereYear('End_date',  $year);
-                    });
-                });
+                $queries['survey']->where(fn ($q) => $this->overlaps($q, 'Start_date', 'End_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['events']                          ->whereMonth('date', $month)
                                                             ->whereYear('date', $year);
@@ -636,29 +711,17 @@ class CalendarController extends Controller
 
                 [$start, $end]                              = $this->getDateRange($data['filter']);
 
-                $queries['leaves']                          ->where(function($q) use ($start, $end) {
-                $q                                          ->whereBetween('from_date', [$start, $end])
-                                                            ->orWhereBetween('to_date', [$start, $end]);
-                });
+                $queries['leaves']->where(fn ($q) => $this->overlaps($q, 'from_date', 'to_date', $start, $end));
                 $queries['attendance']                      ->whereBetween('date', [$start, $end]);
 
-                $queries['travel']                          ->where(function($q) use ($start, $end) {
-                $q                                          ->whereBetween('departure_date', [$start, $end])
-                                                            ->orWhereBetween('arrival_date', [$start, $end]);
-                });
+                $queries['travel']->where(fn ($q) => $this->overlaps($q, 'departure_date', 'arrival_date', $start, $end));
 
                 $queries['holidays']                        ->whereBetween('PublicHolidaydate', [$start, $end]);
                 $queries['disciplinary']                    ->whereBetween('Expiry_date',    [$start, $end]);
 
-                $queries['learning']->where(function($q) use ($start, $end) {
-                    $q                                      ->whereBetween('start_date',        [$start, $end])
-                                                            ->orWhereBetween('end_date',        [$start, $end]);
-                    });
+                $queries['learning']->where(fn ($q) => $this->overlaps($q, 'start_date', 'end_date', $start, $end));
 
-                $queries['survey']->where(function($q) use ($start, $end) {
-                    $q                                          ->whereBetween('start_date',    [$start, $end])
-                                                                ->orWhereBetween('end_date',    [$start, $end]);
-                });
+                $queries['survey']->where(fn ($q) => $this->overlaps($q, 'start_date', 'end_date', $start, $end));
 
                 $queries['events']                              ->whereBetween('date',          [$start, $end]);
                 $queries['employee_probation']                  ->whereBetween('probation_end_date', [$start, $end]);
@@ -837,7 +900,8 @@ class CalendarController extends Controller
             }
 
             if ($merged->isEmpty()) {
-                return response()->json(['success' => false,'message' =>  'No events found',], 200);
+                // L2: an empty calendar is not a failure.
+                return response()->json(['success' => true,'message' =>  'No events found','employee_calendar_data' => []], 200);
             }
             
             return response()->json([
@@ -871,11 +935,19 @@ class CalendarController extends Controller
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
 
-        $rankConfig                                         =   config('settings.Position_Rank');
-        $currentRank                                        =   $this->user->GetEmployee->rank ?? null;
-        $availableRank                                      =   $rankConfig[$currentRank] ?? '';
-        $isHOD                                              =   ($availableRank === "HOD");
-        $isHR                                               =   ($availableRank === "HR");
+        // Module 15 C1/H1 (rule 1): the HR department (any rank) and the GM see the whole organization;
+        // other EXCOM/HOD/MGR (and Engineering head) see only their own department's people; everyone else is refused.
+        $me                                                 =   $this->user->GetEmployee;
+        $isHR                                               =   $me && (Common::isHRDepartment($me->Dept_id, $this->resort_id) || Common::isHR($me));
+        $isGM                                               =   $me && (int) $me->rank === 8;
+        $isHOD                                              =   !$isHR && !$isGM && $me && in_array((int) $me->rank, [1, 2, 4, 11], true);
+        if (!$isHR && !$isGM && !$isHOD) {
+            return response()->json(['success' => false, 'message' => 'You do not have access to the manager calendar.'], 403);
+        }
+        if ($isHOD) {
+            // Own department's people, not only direct reports.
+            $this->underEmp_id = Employee::where('resort_id', $this->resort_id)->where('Dept_id', $me->Dept_id)->pluck('id')->all();
+        }
 
         try{
             $data                                           =   $validator->validated();
@@ -1057,36 +1129,33 @@ class CalendarController extends Controller
                 $queries['passport_expiry']                     ->whereIn('employee_id', $this->underEmp_id);
                 $queries['employee_transfer']                   ->whereIn('employee_id', $this->underEmp_id);
                 $queries['upcoming_interviews']                 ->where('vacancies.department', $this->user->GetEmployee->Dept_id);
+                // C1: these were left organization-wide for heads.
+                $queries['employment_contract_date']            ->whereIn('id', $this->underEmp_id);
+                $queries['employee_itineraries']                ->whereIn('employee_itineraries.employee_id', $this->underEmp_id);
+                $queries['itinerary_meeting']                   ->whereIn('employee_itineraries.employee_id', $this->underEmp_id);
+                $queries['exit_clearance_form']                 ->whereIn('employee_resignation.employee_id', $this->underEmp_id);
+                $queries['resignation_meeting']                 ->whereIn('employee_resignation.employee_id', $this->underEmp_id);
+                $queries['payroll_processing']                  ->whereRaw('1 = 0');
+                $queries['promotion_date']                      ->whereIn('employee_id', $this->underEmp_id);
+                $queries['salary_increment']                    ->whereIn('employee_id', $this->underEmp_id);
             }
 
             if ($request->filled('filter')) {
                 [$start, $end]                                  =   $this->getDateRange($data['filter']);
 
-                $queries['leaves']                              ->where(function ($q) use ($start, $end) {
-                    $q                                          ->whereBetween('from_date', [$start, $end])
-                                                                ->orWhereBetween('to_date', [$start, $end]);
-                });
+                $queries['leaves']->where(fn ($q) => $this->overlaps($q, 'from_date', 'to_date', $start, $end));
 
                 $queries['attendance']                          ->whereBetween('parent_attendaces.date', [$start, $end]);
                 $queries['holidays']                            ->whereBetween('PublicHolidaydate',[$start, $end]);
               
-                $queries['travel']                              ->where(function ($q) use ($start, $end) {
-                    $q                                          ->whereBetween('departure_date', [$start, $end])
-                                                                ->orWhereBetween('arrival_date', [$start, $end]);
-                });
+                $queries['travel']->where(fn ($q) => $this->overlaps($q, 'departure_date', 'arrival_date', $start, $end));
                 
                 $queries['monthly']                             ->whereBetween('date_discussion', [$start, $end]);
                 $queries['disciplinary']                        ->whereBetween('Expiry_date', [$start, $end]);
                 
-                $queries['survey']                              ->where(function ($q) use ($start, $end) {
-                    $q                                          ->whereBetween('parent_surveys.Start_date', [$start, $end])
-                                                                ->orWhereBetween('parent_surveys.End_date', [$start, $end]);
-                });
+                $queries['survey']->where(fn ($q) => $this->overlaps($q, 'parent_surveys.Start_date', 'parent_surveys.End_date', $start, $end));
 
-                $queries['learning']                            ->where(function ($q) use ($start, $end) {
-                    $q                                          ->whereBetween('ts.start_date', [$start, $end])
-                                                                ->orWhereBetween('ts.end_date', [$start, $end]);
-                });
+                $queries['learning']->where(fn ($q) => $this->overlaps($q, 'ts.start_date', 'ts.end_date', $start, $end));
 
                 $queries['housekeeping']                       ->whereBetween('date',[$start, $end]);
 
@@ -1167,14 +1236,7 @@ class CalendarController extends Controller
                 $month                                          =   $request->month;
                 $year                                           =   $request->year;
 
-                $queries['leaves']                             ->where(function($q) use ($month, $year) {
-                    $q                                          ->whereMonth('from_date', $month)
-                                                                ->whereYear('from_date',  $year)
-                                                                ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                         ->whereMonth('to_date', $month)
-                                                                ->whereYear('to_date',  $year);
-                    });
-                });
+                $queries['leaves']->where(fn ($q) => $this->overlaps($q, 'from_date', 'to_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['attendance']                          ->whereMonth('parent_attendaces.date', (int)$data['month'])
                                                                 ->whereYear('parent_attendaces.date', $data['year']);
@@ -1182,14 +1244,7 @@ class CalendarController extends Controller
                 $queries['holidays']                            ->whereMonth('PublicHolidaydate', (int)$data['month'])
                                                                 ->whereYear('PublicHolidaydate', $data['year']);
 
-                $queries['travel']                              ->where(function($q) use ($month, $year) {
-                    $q                                          ->whereMonth('departure_date', $month)
-                                                                ->whereYear('departure_date',  $year)
-                                                                ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                         ->whereMonth('arrival_date', $month)
-                                                                ->whereYear('arrival_date',  $year);
-                    });
-                });
+                $queries['travel']->where(fn ($q) => $this->overlaps($q, 'departure_date', 'arrival_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['monthly']                             ->whereMonth('date_discussion', (int)$data['month'])
                                                                 ->whereYear('date_discussion', $data['year']);
@@ -1197,25 +1252,11 @@ class CalendarController extends Controller
                 $queries['disciplinary']                        ->whereMonth('Expiry_date', (int)$data['month'])
                                                                 ->whereYear('Expiry_date', $data['year']);
 
-                $queries['survey']                              ->where(function($q) use ($month, $year) {
-                    $q                                          ->whereMonth('parent_surveys.Start_date', $month)
-                                                                ->whereYear('parent_surveys.Start_date',  $year)
-                                                                ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                         ->whereMonth('parent_surveys.End_date', $month)
-                                                                ->whereYear('parent_surveys.End_date',  $year);
-                    });
-                });
+                $queries['survey']->where(fn ($q) => $this->overlaps($q, 'parent_surveys.Start_date', 'parent_surveys.End_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['housekeeping']                        ->whereMonth('date', $month)->whereYear('date',  $year);
 
-                $queries['learning']                            ->where(function($q) use ($month, $year) {
-                    $q                                          ->whereMonth('ts.start_date', $month)
-                                                                ->whereYear('ts.start_date',  $year)
-                                                                ->orWhere(function($q2) use ($month, $year) {
-                    $q2                                         ->whereMonth('ts.end_date', $month)
-                                                                ->whereYear('ts.end_date',  $year);
-                    });
-                });
+                $queries['learning']->where(fn ($q) => $this->overlaps($q, 'ts.start_date', 'ts.end_date', \Carbon\Carbon::create((int) $year, (int) $month, 1)->startOfMonth(), \Carbon\Carbon::create((int) $year, (int) $month, 1)->endOfMonth()));
 
                 $queries['events']                              ->whereMonth('events.date', (int)$data['month'])
                                                                 ->whereYear('events.date', $data['year']);
@@ -1448,7 +1489,7 @@ class CalendarController extends Controller
         ])->sortBy('date')->values();
 
             if($merged->isEmpty()) {
-                return response()->json(['success' => false,'message' =>  'No events found',], 200);
+                return response()->json(['success' => true,'message' =>  'No events found','manager_calendar_data' => []], 200);
             }
 
             return response()->json([
@@ -1465,6 +1506,13 @@ class CalendarController extends Controller
         }
     }
     
+    /** M7: a span (leave, pass, training, survey) shows on every day/month it covers, not only its two end months. */
+    private function overlaps($q, string $from, string $to, $start, $end)
+    {
+        return $q->whereDate($from, '<=', \Carbon\Carbon::parse($end)->toDateString())
+                 ->whereDate($to, '>=', \Carbon\Carbon::parse($start)->toDateString());
+    }
+
     private function getDateRange($filter)
     {
         return match ($filter) {

@@ -143,9 +143,9 @@ class SecurityRound2PeopleTest extends TestCase
         $this->assertNull(DB::table('grivance_submission_models')->where('id', $case)->value('deleted_at'));
 
         $this->as('hr');
-        $this->deleteJson(route('GrievanceAndDisciplinery.grivance.DeleteGrivance', base64_encode($case)))->assertOk();
-        $this->assertNotNull(DB::table('grivance_submission_models')->where('id', $case)->value('deleted_at'), 'kept, marked deleted');
-        $this->assertNull(\App\Models\GrivanceSubmissionModel::find($case), 'and gone from every list');
+        // Grievance rule 9: a filed case is never deleted, not even by HR.
+        $this->deleteJson(route('GrievanceAndDisciplinery.grivance.DeleteGrivance', base64_encode($case)))->assertStatus(422);
+        $this->assertNotNull(\App\Models\GrivanceSubmissionModel::find($case), 'the record stays');
     }
 
     public function test_m4_m5_people_settings_and_employee_records_are_hr_only_and_nobody_approves_their_own_change()

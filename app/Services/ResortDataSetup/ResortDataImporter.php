@@ -515,9 +515,6 @@ class ResortDataImporter
                 $titleRanks[self::key($v['position'])][] = $rank;
             }
 
-            if (($v['gender'] ?? '') === '') {
-                $this->warn('Gender missing — stored as "other".');
-            }
             $nationality = $this->nationality($v['nationality'] ?? '');
             [$first, $last] = array_pad(explode(' ', $v['name'], 2), 2, '');
 
@@ -548,6 +545,19 @@ class ResortDataImporter
                     $this->error($file, $row, "Employee {$empId} exists but has no login record.");
                     continue;
                 }
+                // Rule 2: on a repeat import a blank or missing cell keeps what is saved (QA M3-C2).
+                $blank = fn (string $k) => trim((string) ($v[$k] ?? '')) === '';
+                if ($blank('gender') || $existingAdmin->gender === $gender) {
+                    unset($adminData['gender'], $employeeData['title']);   // keep the saved gender and title (Mrs/Ms/Dr…)
+                }
+                foreach (['nationality' => 'nationality', 'hire_date' => 'joining_date', 'religion' => 'religion', 'section' => 'Section_id'] as $cell => $column) {
+                    if ($blank($cell) || ($employeeData[$column] ?? null) === null) {   // blank, or not recognised
+                        unset($employeeData[$column]);
+                    }
+                }
+                if (!array_key_exists('Section_id', $employeeData) && (int) $existing->Dept_id !== (int) $dept['id']) {
+                    $employeeData['Section_id'] = null;   // moved department: the old department's section can't stay
+                }
             } else {
                 $email = filter_var($v['email'] ?? '', FILTER_VALIDATE_EMAIL) ?: $this->placeholderEmail($empId);
                 if (!$email) {
@@ -571,7 +581,24 @@ class ResortDataImporter
                 // Dry run is rolled back: skip the slow bcrypt for every row.
                 $adminData += ['email' => $email, 'password' => $this->commit ? Hash::make($password) : '-',
                     'type' => 'sub', 'role_id' => 0, 'is_master_admin' => 0, 'is_employee' => 1, 'status' => 'Active'];
-                $employeeData += ['status' => 'Active', 'employment_type' => 'Full-Time', 'probation_status' => 'Confirmed'];
+                if (($v['gender'] ?? '') === '') {
+                    $this->warn('Gender missing — stored as "other".');
+                }
+                // Rule 7 (QA M3-H2): probation goes by hire date — joined less than the probation period ago = on
+                // probation until joining + that period; earlier = Confirmed. Casual/Intern stay Confirmed.
+                $probation = ['probation_status' => 'Confirmed'];
+                if (!$category) {
+                    if (!$hireDate) {
+                        $this->error($file, $row, "Hire date missing for {$empId} — needed to work out probation.");
+                        continue;
+                    }
+                    $months = (int) (\App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, $this->resortId) ?: 3);
+                    $probationEnd = Carbon::parse($hireDate)->addMonths($months);
+                    if ($probationEnd->isFuture()) {
+                        $probation = ['probation_status' => 'Active', 'probation_end_date' => $probationEnd->format('Y-m-d')];
+                    }
+                }
+                $employeeData += ['status' => 'Active', 'employment_type' => 'Full-Time'] + $probation;
                 if ($category) {
                     $password = null; // Casual/Intern have no app access: no credentials to hand out.
                 }
@@ -741,6 +768,11 @@ class ResortDataImporter
                     $fail("basic salary '{$v['basic_salary']}' is not a number.");
                     continue;
                 }
+                // Rule 3 (QA M3-C3): never assume US dollars.
+                if (($v['salary_currency'] ?? '') === '') {
+                    $fail("basic salary '{$v['basic_salary']}' has no salary currency — give USD or MVR.");
+                    continue;
+                }
                 $data['basic_salary'] = round((float) $salary, 2);
             }
             if (($v['salary_currency'] ?? '') !== '') {
@@ -779,19 +811,30 @@ class ResortDataImporter
         if (($v['account_no'] ?? '') === '' && ($v['iban'] ?? '') === '' && ($v['bank_name'] ?? '') === '') {
             return false;
         }
-        $currency = ($v['bank_currency'] ?? '') === '' ? 'USD' : self::currency($v['bank_currency']);
-        if (!$currency) {
+        $currency = ($v['bank_currency'] ?? '') === '' ? null : self::currency($v['bank_currency']);
+        if (($v['bank_currency'] ?? '') !== '' && !$currency) {
             $fail("bank currency '{$v['bank_currency']}' must be USD or MVR.");
             return false;
         }
         $bank = array_filter([
             'bank_name' => $v['bank_name'] ?? '', 'bank_branch' => $v['bank_branch'] ?? '', 'account_no' => $v['account_no'] ?? '',
             'IBAN' => $v['iban'] ?? '', 'IFSC_BIC' => $v['swift'] ?? '',
-        ], fn ($x) => $x !== '') + ['account_holder_name' => ($v['account_holder'] ?? '') ?: $name, 'currency' => $currency];
+        ], fn ($x) => $x !== '') + ['account_holder_name' => ($v['account_holder'] ?? '') ?: $name];
         $existing = DB::table('employee_bank_details')->where('employee_id', $employee->id)
             ->when(($v['account_no'] ?? '') !== '', fn ($q) => $q->where('account_no', $v['account_no']))->orderBy('id')->value('id');
+        // Rule 3 (QA M3-C3): never assume US dollars — a blank currency keeps an existing account's, and refuses a new one.
+        if ($currency) {
+            $bank['currency'] = $currency;
+        }
         if ($existing) {
+            if (($v['account_holder'] ?? '') === '') {
+                unset($bank['account_holder_name']);   // rule 2: blank keeps the saved holder name
+            }
             return $this->updateRow('details', 'employee_bank_details', $existing, $bank, $label);
+        }
+        if (!$currency) {
+            $fail('bank account ' . ($v['account_no'] ?? '') . ' has no bank currency — give USD or MVR.');
+            return false;
         }
         $this->insertRow('details', 'employee_bank_details', $bank + ['employee_id' => $employee->id, 'created_at' => now(), 'updated_at' => now()], $label);
         return true;

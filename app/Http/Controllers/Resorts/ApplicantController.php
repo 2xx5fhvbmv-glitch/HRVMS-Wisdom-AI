@@ -99,6 +99,10 @@ class ApplicantController extends Controller
         if (!$get_vacancies) {
             return redirect()->back()->with('error', 'Application link not found.');
         }
+        // TA audit H2 (rule 2): only an Active vacancy takes applications.
+        if ($get_vacancies->status !== 'Active') {
+            return redirect()->back()->with('error', 'This vacancy is no longer accepting applications.');
+        }
 
         // Pin resort_id/vacancy_id to the validated link for this browser
         // session — applicant_formStore / applicant_tempVideoStore trust
@@ -314,8 +318,9 @@ class ApplicantController extends Controller
             // Checked before validation so they aren't asked to fix fields
             // and re-upload files for a vacancy that can't accept them.
             $pinned = Session::get('applicant_link');
-            if ($pinned && Vacancies::where('id', $pinned['vacancy_id'])->where('status', 'Closed')->exists()) {
-                return response()->json(['success' => false, 'message' => 'This vacancy is closed and no longer accepting applications.'], 422);
+            // TA audit H2 (rule 2): anything but Active (Closed, Cancelled, Draft, Inactive) stops taking applications.
+            if ($pinned && !Vacancies::where('id', $pinned['vacancy_id'])->where('status', 'Active')->exists()) {
+                return response()->json(['success' => false, 'message' => 'This vacancy is no longer accepting applications.'], 422);
             }
 
             // Validation rules
@@ -370,6 +375,29 @@ class ApplicantController extends Controller
             }
             $request->merge(['resort_id' => $linkContext['resort_id'], 'vacancy_id' => $linkContext['vacancy_id']]);
             $vacancy_id = $request->vacancy_id;
+
+            // TA audit M5 (rule 9): 18 or older, and the passport valid for at least 12 more months, on the application date.
+            $dob = \Carbon\Carbon::createFromFormat('d/m/Y', $request->dob)->startOfDay();
+            if ($dob->gt(now()->subYears(18)->startOfDay())) {
+                return response()->json(['success' => false, 'message' => 'You must be 18 or older to apply.', 'errors' => ['dob' => ['You must be 18 or older to apply.']]], 422);
+            }
+            $passportExpiry = \Carbon\Carbon::createFromFormat('d/m/Y', $request->passport_expiry_date)->startOfDay();
+            if ($passportExpiry->lt(now()->addMonthsNoOverflow(12)->startOfDay())) {
+                return response()->json(['success' => false, 'message' => 'Your passport must be valid for at least 12 more months.', 'errors' => ['passport_expiry_date' => ['Your passport must be valid for at least 12 more months.']]], 422);
+            }
+
+            // TA audit H11 (rule 8): one application per person per vacancy, matched on email or passport number. This
+            // also keeps a person HR rejected from applying again to the same vacancy (a new vacancy is fine).
+            $alreadyApplied = Applicant_form_data::where('resort_id', $linkContext['resort_id'])
+                ->where('Parent_v_id', $vacancy_id)
+                ->where(function ($q) use ($request) {
+                    $q->whereRaw('LOWER(TRIM(email)) = ?', [mb_strtolower(trim((string) $request->email))])
+                        ->orWhereRaw('UPPER(REPLACE(passport_no, " ", "")) = ?', [strtoupper(str_replace(' ', '', (string) $request->passport_no))]);
+                })
+                ->exists();
+            if ($alreadyApplied) {
+                return response()->json(['success' => false, 'message' => 'You have already applied for this vacancy.'], 422);
+            }
 
             // Matches the DB::commit() below / rollBack() in the catch (the begin used to sit, dead, after the return).
             DB::beginTransaction();
@@ -452,6 +480,7 @@ class ApplicantController extends Controller
                
             
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->passport_img = $aws['path']; // Save relative file path
             }
 
@@ -460,6 +489,7 @@ class ApplicantController extends Controller
                 $file = $request->file('curriculum_file');
               
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
           
                 $applicant->curriculum_vitae = $aws['path']; // Save relative file path
             }
@@ -468,6 +498,7 @@ class ApplicantController extends Controller
             if ($request->hasFile('profile_picture')) {
                 $file = $request->file('profile_picture');
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->passport_photo = $aws['path']; // Save relative file path
             }
 
@@ -475,6 +506,7 @@ class ApplicantController extends Controller
             if ($request->hasFile('full_length_photo')) {
                 $file = $request->file('full_length_photo');
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->full_length_photo = $aws['path']; // Save relative file path
             }
 

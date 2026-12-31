@@ -313,7 +313,8 @@ class AdvanceSalaryController extends Controller
             return response()->json(['success' => false, 'message' => 'Advance salary request not found.'], 404);
         }
         $employee = Employee::where('id', $payroll_advance_data->employee_id)->first();
-        $amount = $payroll_advance_data->request_amount;
+        $amount = $this->outstandingPrincipal($payroll_advance_data);   // QA H12: only what is still owed
+        $total_months = max(1, (int) $total_months);
 
         $monthly_installment = round($amount / $total_months, 2);
         $remaining_balance = $amount;
@@ -386,7 +387,7 @@ class AdvanceSalaryController extends Controller
             return response()->json(['status' => 'error', 'message' => 'Advance salary request not found.'], 404);
         }
 
-        $amount = $payroll_advance_data->request_amount;
+        $amount = $this->outstandingPrincipal($payroll_advance_data);   // QA H12: only what is still owed
         $total_months = count($request->data);
         $remaining_balance = $amount;
         $total_amount = 0;
@@ -456,36 +457,53 @@ class AdvanceSalaryController extends Controller
         if ($payrollAdvance->hr_status !== 'Approved') {
             return response()->json(['success' => false, 'status' => 'error', 'message' => 'The request must be approved before a repayment schedule is set.'], 422);
         }
-        // A new schedule replaces the instalments not yet recovered; recovered (Paid) ones stay. Adding on top doubled
-        // what payroll recovered each month.
-        PayrollRecoverySchedule::where('payroll_advance_id', $payrollAdvanceId)->where('status', 'Pending')->delete();
-
-        // Check for duplicate months in repayment schedule
-        foreach($request->data as $key => $value){
-            
-
-            $monthYear = $value['month'];
-            $monthYearArray = explode(' ', $monthYear);
-            $month = $monthYearArray[0]; 
-            $year = $monthYearArray[1]; 
-            
-            $repayment_date = Carbon::parse("5 $month $year")->format('Y-m-d');
-
-            $actual_amount_without_interest = $value['installment'] / (1 + ($value['interest'] / 100));
-
-            $interest_amount = $value['installment'] - $actual_amount_without_interest;
-
-            $recovery_schedule = PayrollRecoverySchedule::create([
-                'payroll_advance_id' => $payrollAdvanceId,
-                'employee_id' => $payrollAdvance->employee_id,
-                'repayment_date' => $repayment_date,
-                'amount' => $value['installment'],
-                'interest' => $value['interest'],
-                'interest_amount' => $interest_amount,
-                'remaining_balance' => $value['remaining_balance'],
-                'status' => 'Pending',
-            ]);
+        if ($payrollAdvance->status === 'Rejected') {
+            return response()->json(['success' => false, 'status' => 'error', 'message' => 'This request was rejected.'], 422);
         }
+        // QA H12: only the months and interest rates are taken from the page; every amount is worked out here, from
+        // what is still owed (the request less the principal already recovered), with the same formula as
+        // paymentRescheduleCalculate(). Was: posted amounts saved as-is, starting from the full request amount, so a
+        // reschedule after some months were paid charged that money again.
+        $request->validate([
+            'data' => 'required|array|min:1|max:60',
+            'data.*.month' => 'required|date_format:F Y',
+            'data.*.interest' => 'nullable|numeric|min:0|max:100',
+        ]);
+        $months = array_map(fn ($v) => Carbon::createFromFormat('!F Y', $v['month'])->format('Y-m'), $request->data);
+        if (count($months) !== count(array_unique($months))) {
+            return response()->json(['success' => false, 'status' => 'error', 'message' => 'Each month can appear only once in the schedule.'], 422);
+        }
+        $outstanding = $this->outstandingPrincipal($payrollAdvance);
+        if ($outstanding <= 0) {
+            return response()->json(['success' => false, 'status' => 'error', 'message' => 'Nothing is left to recover on this request.'], 422);
+        }
+
+        DB::transaction(function () use ($request, $payrollAdvance, $payrollAdvanceId, $outstanding) {
+            // A new schedule replaces the instalments not yet recovered; recovered (Paid) ones stay. Adding on top
+            // doubled what payroll recovered each month.
+            PayrollRecoverySchedule::where('payroll_advance_id', $payrollAdvanceId)->where('status', 'Pending')->delete();
+
+            $n = count($request->data);
+            $principalEach = round($outstanding / $n, 2);
+            $remaining = $outstanding;
+            foreach (array_values($request->data) as $i => $value) {
+                $rate = (float) ($value['interest'] ?? 0);
+                // The last month takes the rounding remainder, so the principals add up to exactly what is owed.
+                $principal = $i === $n - 1 ? round($remaining, 2) : $principalEach;
+                $interestAmount = round($remaining * $rate / 100, 2);
+                $remaining = round($remaining - $principal, 2);
+                PayrollRecoverySchedule::create([
+                    'payroll_advance_id' => $payrollAdvanceId,
+                    'employee_id' => $payrollAdvance->employee_id,
+                    'repayment_date' => Carbon::createFromFormat('!F Y', $value['month'])->day(5)->format('Y-m-d'),
+                    'amount' => round($principal + $interestAmount, 2),
+                    'interest' => $rate,
+                    'interest_amount' => $interestAmount,
+                    'remaining_balance' => max(0, $remaining),
+                    'status' => 'Pending',
+                ]);
+            }
+        });
 
         // 🔔 Notify Employee 
         event(new ResortNotificationEvent(Common::nofitication(
@@ -507,6 +525,14 @@ class AdvanceSalaryController extends Controller
         return response()->json($response);
     }
 
+
+    /** QA H12: principal still owed — the request less the principal already recovered by Paid instalments. */
+    private function outstandingPrincipal(PayrollAdvance $advance): float
+    {
+        $recovered = PayrollRecoverySchedule::where('payroll_advance_id', $advance->id)->where('status', 'Paid')
+            ->get(['amount', 'interest_amount'])->sum(fn ($r) => (float) $r->amount - (float) $r->interest_amount);
+        return round(max(0, (float) $advance->request_amount - $recovered), 2);
+    }
 
     // HR is the resort's single point of contact for a loan request, so it
     // stays looped in on every stage's outcome (its own, Finance's, GM's) —
@@ -711,6 +737,10 @@ class AdvanceSalaryController extends Controller
 
                 }
             }elseif($request->action_by == 'finance' && $payrollAdvance->finance_status == 'Pending'){
+                // QA H11: the order HR → Finance → GM is enforced here, not only by which buttons the page shows.
+                if ($payrollAdvance->hr_status !== 'Approved' || $payrollAdvance->status === 'Rejected') {
+                    return response()->json(['success' => false, 'status' => 'error', 'message' => 'HR must approve this request first.'], 422);
+                }
 
                 $financeManagerTitles = ['Director of Finance', 'Finance Manager'];
                 $positionIds = ResortPosition::where('resort_id', $this->resort->resort_id)
@@ -758,6 +788,8 @@ class AdvanceSalaryController extends Controller
                     $this->notifyGM($payrollAdvance, $payrollAdvance->request_type . ' Approved (Finance)', "Finance approved {$employeeName}'s {$payrollAdvance->request_type} request for amount {$payrollAdvance->request_amount}.");
 
                 } elseif($request->status == 'Rejected'){
+                    // QA H11: a rejected request is not recovered — its not-yet-deducted instalments go.
+                    PayrollRecoverySchedule::where('payroll_advance_id', $payrollAdvance->id)->where('status', 'Pending')->delete();
                     $payrollAdvance->update([
                         'finance_status' => 'Rejected',
                         'reject_reason' => $request->reject_reason,
@@ -781,7 +813,11 @@ class AdvanceSalaryController extends Controller
 
                 }
             }elseif($request->action_by == 'gm' && $payrollAdvance->gm_status == 'Pending'){
-            
+                // QA H11: GM acts last, after HR and Finance.
+                if ($payrollAdvance->hr_status !== 'Approved' || $payrollAdvance->finance_status !== 'Approved' || $payrollAdvance->status === 'Rejected') {
+                    return response()->json(['success' => false, 'status' => 'error', 'message' => 'HR and Finance must approve this request first.'], 422);
+                }
+
                 // The GM, or someone covering for the GM today (same delegate bug as Finance above).
                 $me = $this->resort->GetEmployee->id ?? null;
                 $gmApprover = Employee::where('rank', 8)
@@ -792,8 +828,9 @@ class AdvanceSalaryController extends Controller
                     return response()->json(['success' => false, 'status' => 'error', 'message' => 'You are not authorized to approve as GM.'], 403);
                 }
 
-                $recovery_schedule = PayrollRecoverySchedule::where('payroll_advance_id', $payrollAdvance->id)
-                    ->update(['status' => 'Pending']);
+                // QA H11: was ->update(['status' => 'Pending']) on every instalment, approve or reject — instalments
+                // already recovered (Paid) were reset and deducted again. Paid rows are never touched; payroll only
+                // recovers once HR, Finance and GM have all approved (Common::recoverableInstalments).
 
                 if($request->status == 'Approved'){
                     $gmSignature = Common::snapshotSignature($this->resort->id, 'salary-advance', $payrollAdvance->id . '-gm');
@@ -825,6 +862,7 @@ class AdvanceSalaryController extends Controller
                     $this->notifyGM($payrollAdvance, $payrollAdvance->request_type . ' Approved (GM)', "GM approved {$employeeName}'s {$payrollAdvance->request_type} request for amount {$payrollAdvance->request_amount}.");
 
                 } elseif($request->status == 'Rejected'){
+                    PayrollRecoverySchedule::where('payroll_advance_id', $payrollAdvance->id)->where('status', 'Pending')->delete();   // QA H11
                     $payrollAdvance->update([
                     'gm_status' => 'Rejected',
                     'reject_reason' => $request->reject_reason,

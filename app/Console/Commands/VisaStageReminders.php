@@ -36,8 +36,8 @@ class VisaStageReminders extends Command
                 continue;
             }
             $hrIds = Common::getResortHrEmployeeIds($resortId);
-            $employees = Employee::with('resortAdmin')->where('resort_id', $resortId)->where('residency_type', 'expat')
-                ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))->get();
+            // Same people as every visa job: permanent-type expats who have not left (rules 7, 9).
+            $employees = Employee::with('resortAdmin')->where('resort_id', $resortId)->visaCovered()->get();
 
             foreach ($employees as $employee) {
                 foreach (self::DOCUMENTS as $category => $label) {

@@ -44,6 +44,12 @@
                                         <h3>{{ $page_title }}</h3>
                                     </div>
                                 </div>
+                                <div class="col-auto">
+                                    <select id="discCaseFilter" class="form-select form-select-sm" aria-label="Show cases">
+                                        <option value="0">Open cases</option>
+                                        <option value="1">Closed cases</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
 
@@ -89,7 +95,10 @@
             processing: true,
             serverSide: true,
             order:[[5, 'desc']],
-            ajax: '{{ route("GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex") }}',
+            ajax: {
+                url: '{{ route("GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex") }}',
+                data: function (d) { d.closed = $('#discCaseFilter').val(); }
+            },
             columns: [
                 { data: 'Disciplinary_Id', name: 'Disciplinary_Id', className: 'text-nowrap' },
                 { data: 'Category_name', name: 'Category_name', className: 'text-nowrap' },
@@ -101,7 +110,6 @@
                 { data: 'Action', name: 'Action', orderable: false, searchable: false },
             ]
         });
-
-     
+        $('#discCaseFilter').on('change', function () { DisciplineryCategory.ajax.reload(); });
 </script>
 @endsection

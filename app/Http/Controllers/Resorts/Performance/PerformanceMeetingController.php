@@ -239,6 +239,14 @@ class PerformanceMeetingController extends Controller
             abort(404, 'Meeting not found');
         }
 
+        // Rule 10: the guest list is visible only to the organiser, the guests and HR/GM.
+        $currentEmpId = optional($this->resort->GetEmployee)->id;
+        $isOrganiser = (int) $meeting->created_by === (int) $this->resort->id;
+        $isGuest = $currentEmpId && $meeting->participants()->where('employee_id', $currentEmpId)->exists();
+        if (!$isOrganiser && !$isGuest && !Common::hasFullDataAccess()) {
+            abort(403, 'You are not allowed to view this meeting.');
+        }
+
         $participants = $meeting->participants()->with('employee.resortAdmin', 'employee.position')->get()->map(function ($p) {
             return (object)[
                 'name' => optional($p->employee->resortAdmin)->first_name . ' ' . optional($p->employee->resortAdmin)->last_name,
@@ -341,7 +349,7 @@ class PerformanceMeetingController extends Controller
 {
     $validator = Validator::make($request->all(), [
         'title' => 'required|string|max:255',
-        'date' => 'required|date_format:m/d/Y',
+        'date' => 'required|date_format:m/d/Y|after_or_equal:today',
         'start_time' => 'required|date_format:H:i',
         'end_time' => 'required|date_format:H:i|after:start_time',
         'location' => 'nullable|string|max:255|required_without:conference_link',
@@ -351,6 +359,7 @@ class PerformanceMeetingController extends Controller
     ], [
         'title.required' => 'Please provide a meeting title.',
         'date.required' => 'Please provide a meeting date.',
+        'date.after_or_equal' => 'The meeting date cannot be in the past.',
         'start_time.required' => 'Please provide a start time.',
         'end_time.required' => 'Please provide an end time.',
         'end_time.after' => 'End time must be after start time.',
@@ -772,6 +781,15 @@ class PerformanceMeetingController extends Controller
         $meeting = $participant->meeting;
         $action = request('action', null);
 
+        if ($this->meetingHasEnded($meeting)) {
+            return view('resorts.Performance.Meeting.response', [
+                'error' => 'This meeting has already taken place, so the link no longer works.',
+                'meeting' => null,
+                'participant' => null,
+                'action' => null
+            ]);
+        }
+
         // PF-08: this GET handler used to silently accept the meeting the
         // instant the page loaded (`?action=accept` + status still pending)
         // — a link-scanner/prefetcher following the emailed link, or the
@@ -794,6 +812,10 @@ class PerformanceMeetingController extends Controller
 
         if (!$participant) {
             return back()->with('error', 'Invalid or expired meeting link.');
+        }
+
+        if ($this->meetingHasEnded($participant->meeting)) {
+            return back()->with('error', 'This meeting has already taken place, so the link no longer works.');
         }
 
         $status = $request->input('status');
@@ -827,6 +849,18 @@ class PerformanceMeetingController extends Controller
             'action' => $status,
             'message' => $message
         ]);
+    }
+
+    /** Rule 10: a meeting link stops working once the meeting is over. */
+    private function meetingHasEnded($meeting): bool
+    {
+        if (!$meeting || !$meeting->date) return false;
+        try {
+            $end = Carbon::parse(Carbon::parse($meeting->date)->format('Y-m-d') . ' ' . ($meeting->end_time ?: '23:59'));
+        } catch (\Throwable $e) {
+            return false;
+        }
+        return $end->isPast();
     }
 
     /**

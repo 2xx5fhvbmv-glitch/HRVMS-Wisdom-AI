@@ -178,19 +178,19 @@ class MobileDec5LearningTest extends TestCase
     }
 
     /** Web bulk mark had no date: always start_date, so a multi-day training never passed 1 session. */
-    public function test_web_bulk_mark_uses_today_inside_the_training_else_start_date()
+    public function test_web_bulk_mark_only_on_a_training_day()
     {
         $me = $this->emp('employee');
         $running = $this->training(now()->subDay()->toDateString(), null, [$me->id]);   // yesterday..tomorrow
         $past = $this->training('2026-01-05', null, [$me->id]);
 
-        foreach ([$running, $past] as $s) {
-            $this->as('hr')->postJson(route('attendance.mark'), ['training_schedule_id' => $s, 'employees' => [['employee_id' => $me->id, 'status' => 'Present']]])
-                ->assertOk()->assertJson(['success' => true]);
-        }
+        $mark = fn ($s) => $this->as('hr')->postJson(route('attendance.mark'), ['training_schedule_id' => $s, 'employees' => [['employee_id' => $me->id, 'status' => 'Present']]]);
+        $mark($running)->assertOk()->assertJson(['success' => true]);
+        $mark($past)->assertStatus(422);   // rule 5: quick mark works only on a day of the training
         $date = fn ($s) => DB::table('training_attendance')->where('training_schedule_id', $s)->where('employee_id', $me->id)->pluck('attendance_date')->all();
         $this->assertSame([now()->toDateString()], $date($running));
-        $this->assertSame(['2026-01-05'], $date($past), 'outside the window falls back to start_date');
+        $this->assertSame([], $date($past));
+        $this->as('hr')->postJson(route('attendance.save'), ['training_schedule_id' => $past, 'employee_id' => $me->id, 'attendance_date' => '05/01/2026', 'status' => 'Present', 'notes' => 'Paper register'])->assertOk();
 
         // Someone who is not a participant of the training cannot be marked.
         $outsider = $this->emp('hod.kitchen');
@@ -200,7 +200,7 @@ class MobileDec5LearningTest extends TestCase
 
         // Single save (history modal): d/m/Y from the date picker, must be a training day.
         $url = route('attendance.save');
-        $this->as('hr')->postJson($url, ['training_schedule_id' => $past, 'employee_id' => $me->id, 'attendance_date' => '07/01/2026', 'status' => 'Late'])->assertOk();
+        $this->as('hr')->postJson($url, ['training_schedule_id' => $past, 'employee_id' => $me->id, 'attendance_date' => '07/01/2026', 'status' => 'Late', 'notes' => 'Paper register'])->assertOk();
         $this->assertSame('Late', DB::table('training_attendance')->where('training_schedule_id', $past)->where('attendance_date', '2026-01-07')->value('status'), '07/01 = 7 Jan, not 1 Jul');
         $this->as('hr')->postJson($url, ['training_schedule_id' => $past, 'employee_id' => $me->id, 'attendance_date' => '2026-01-08', 'status' => 'Present'])->assertStatus(422);
         $this->assertSame(2, Common::trainingAttendanceCounts($this->resortId, $past, [$me->id])[$me->id]['sessions_attended']);

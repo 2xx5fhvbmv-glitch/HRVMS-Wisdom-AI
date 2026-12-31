@@ -23,6 +23,14 @@ trait PredefinedReportActions
      */
     protected function exportComputedReport(string $name, ?string $description, array $columns, array $rows, string $format, array $pdfView = [])
     {
+        // Reports rule 7 / QA M4: downloads allow up to 50,000 rows.
+        if (count($rows) > 50000) {
+            abort(422, 'This report has ' . number_format(count($rows)) . ' rows; downloads allow up to 50,000. Narrow the dates or filters.');
+        }
+        // Reports rule 8 / QA M5: every download is logged (who, when, which report, filters, rows).
+        \App\Helpers\Common::logReportExport($name, class_basename(static::class) . ':' . (string) request()->input('report'),
+            request()->except(['_token', 'format', 'report']), $format, count($rows));
+
         $insights = $this->computeAiInsightsText($name, $description, $columns, $rows, true);
 
         switch ($format) {

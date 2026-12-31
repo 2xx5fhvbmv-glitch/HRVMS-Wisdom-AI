@@ -28,9 +28,7 @@ class FilePermissionController extends Controller
    
     public function index()
     {
-        if(Common::checkRouteWisePermission('FileManage.Permission',config('settings.resort_permissions.create')) == false){
-            return abort(403, 'Unauthorized action.');
-        }
+        // FM M4 (rule 8): gated by the HR-head rule only — the page tick check here refused the HR head too.
         // FM-03: this page's module_pages row is intentionally commented out
         // (menu hidden — see 2026_05_10_225514_hide_file_manage_permission_submenu),
         // which also makes it an "unmapped route" to checkRouteWisePermission()
@@ -120,9 +118,7 @@ class FilePermissionController extends Controller
         // Was missing entirely (FM-03) — any portal user could change which
         // department/position can see which files, unlike index() which
         // already gates on this permission.
-        if (Common::checkRouteWisePermission('FileManage.Permission', config('settings.resort_permissions.create')) == false) {
-            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
-        }
+        // FM M4: the page tick check that stood here refused the HR head; the rule below is the gate.
         // FM-03/FM-04: same real gate as index() above — checkRouteWisePermission()
         // is a no-op for this unmapped, menu-hidden route, so enforce the
         // privileged group directly.

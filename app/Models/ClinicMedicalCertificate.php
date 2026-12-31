@@ -10,7 +10,7 @@ class ClinicMedicalCertificate extends Model
 {
     use HasFactory;
     public $table='clinic_medical_certificate';
-    public $fillable=['resort_id','appointment_id','clinic_treatment_id','leave_request_id','employee_id','appointment_category_id','start_date','end_date','description','attachment','created_by','modified_by'];
+    public $fillable=['resort_id','appointment_id','clinic_treatment_id','leave_request_id','employee_id','appointment_category_id','start_date','end_date','description','attachment','author_type','author_id','superseded_by','created_by','modified_by'];
 
     
     public static function boot(){

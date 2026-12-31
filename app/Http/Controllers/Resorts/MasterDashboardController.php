@@ -1840,8 +1840,14 @@ class MasterDashboardController extends Controller
                         ->where('status', '!=', 'approved')
                         ->doesntExist();
                 });
+            $pendingSettlementApprovals = \App\Models\FinalSettlement::with('employee.resortAdmin')
+                ->whereHas('employee', fn ($q) => $q->where('resort_id', $resort_id))
+                ->whereHas('approvals', fn ($q) => $q->where('step_order', 3)->where('status', 'pending'))
+                ->whereDoesntHave('approvals', fn ($q) => $q->where('step_order', '<', 3)->where('status', '!=', 'approved'))
+                ->get();
 
             return view('resorts.master-dashboard.leaderdashboard', compact(
+                'pendingSettlementApprovals',
                 'resort_id','resort_divisions','resort_departments','resort_positions',
                 'hiring_request','vacancies','TotalApplicants','TotalApplicantCounts','Interviews','Hired','UpcomingApplicants',
                 'total_employees','present_employee_counts','absent_employee_counts','leave_employee_counts','resort_positions',
@@ -1850,38 +1856,8 @@ class MasterDashboardController extends Controller
     }
 
 
-    public function sendBirthdayNotification(Request $request,$emp_id)
-    {
-        $resort_id = $this->globalUser->resort_id;
-        $employee = Employee::where('id', $emp_id)->where('resort_id', $resort_id)->first();
-        if (!$employee) {
-            return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
-        }
-        $notifyEmployees = Employee::where('resort_id', $resort_id)
-            ->where('id', '!=', $emp_id)
-            ->where('Dept_id', $employee->Dept_id)
-            ->get();
-
-        $title = "Birthday Celebration!";
-        $msg = "Today is {$employee->resortAdmin->full_name}'s birthday. Join us in celebrating!";
-        $moduleName = "Birthday Notification";
-
-        foreach ($notifyEmployees as $notifyEmployee) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                $resort_id,
-                10,
-                $title,
-                $msg,
-                $notifyEmployee->id,
-                $moduleName
-            )));
-        }
-
-
-        return response()->json(['success' => true, 'message' => 'Birthday notification sent successfully!']);
-
-    }
-
+    // Reports QA L4: the unrouted sendBirthdayNotification() (shifted nofitication() arguments) was removed;
+    // the live birthday button is Leave\DashboardController::sendBirthdayNotification.
 
     public function getMenuData(Request $request){
 

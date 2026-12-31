@@ -231,7 +231,8 @@ class IncidentController extends Controller
         }
 
         try{
-            $categories   =  IncidentCategory::select(['id','category_name'])->get();
+            // QA 18-M1: only this organization's categories.
+            $categories   =  IncidentCategory::where('resort_id', $this->resort_id)->select(['id','category_name'])->get();
 
             return response()->json([
                 'message'   => 'Incident categories recieved successfully',
@@ -252,7 +253,7 @@ class IncidentController extends Controller
         }
       
         $validator = Validator::make($request->all(), [
-            'category_id'                    => 'required|exists:incident_categories,id',   
+            'category_id'                    => ['required', Rule::exists('incident_categories', 'id')->where('resort_id', $this->resort_id)],
         ]);
 
         if ($validator->fails()) {
@@ -307,23 +308,32 @@ class IncidentController extends Controller
             // never that it belongs to the caller's resort. An employee
             // from any resort could be named as a victim/witness/involved
             // party on an incident.
-            'victim_ids.*'                  => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
-            'date'                          => 'required|date_format:Y-m-d',
+            // QA 18-H6: working staff of this organization only; category and
+            // sub-category must be this organization's and match each other;
+            // the incident cannot be dated in the future.
+            'victim_ids.*'                  => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)->whereIn('status', ['Active', 'Onboarding'])],
+            'date'                          => 'required|date_format:Y-m-d|before_or_equal:today',
             'time'                          => 'required|date_format:h:i A',
             'location'                      => 'nullable|string',
-            'category_id'                   => 'required|exists:incident_categories,id',
-            'subcategory_id'                => 'required|exists:incident_subcategories,id',
+            'category_id'                   => ['required', Rule::exists('incident_categories', 'id')->where('resort_id', $this->resort_id)],
+            'subcategory_id'                => ['required', Rule::exists('incident_subcategories', 'id')->where('resort_id', $this->resort_id)->where('category_id', (int) $request->input('category_id'))],
             'isWitness'                     => 'required|in:Yes,No',
             'witness_id'                    => 'required_if:isWitness,Yes|array',
-            'witness_id.*'                  => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
+            'witness_id.*'                  => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)->whereIn('status', ['Active', 'Onboarding'])],
             'involved_emp_ids'              => 'required|array',
-            'involved_emp_ids.*'            => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
+            'involved_emp_ids.*'            => [Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)->whereIn('status', ['Active', 'Onboarding'])],
             'description'                   => 'nullable|string',
             'attatchements.*'               => 'nullable|file|mimes:jpeg,png,jpg,heic,heif,mp4,mov,doc,docx,pdf'
         ]);
             
          if ($validator->fails()) {
                return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        }
+
+        // QA 18-H6: today's date with a time later than now is still in the future.
+        $reportedAt = \Carbon\Carbon::createFromFormat('Y-m-d h:i A', $request->date . ' ' . $request->time);
+        if ($reportedAt && $reportedAt->isFuture()) {
+            return response()->json(['success' => false, 'errors' => ['time' => ['The incident date and time cannot be in the future.']]], 400);
         }
        
         $user                                               =   Auth::guard('api')->user();
@@ -637,7 +647,8 @@ class IncidentController extends Controller
             'year'                    => 'date_format:Y', 
             'month'                   => 'date_format:m',   
             'filter'                  => 'in:weekly,monthly,daily',
-            'category_id'             => 'exists:incident_categories,id'
+            // QA 18-L4: this organization's categories only.
+            'category_id'             => [Rule::exists('incident_categories', 'id')->where('resort_id', $this->resort_id)],
         ]);
 
         if ($validator->fails()) {
@@ -968,7 +979,8 @@ class IncidentController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'incident_id'                  => 'required|exists:incidents,id',
+            // QA 18-L2: another organization's incident id is a 400, not a 500.
+            'incident_id'                  => ['required', Rule::exists('incidents', 'id')->where('resort_id', $this->resort_id)],
             'statement'                    => 'required',
             // Voice-recording submission (per the mobile statement form) —
             // was image/video/document mimes only, no audio at all, so any
@@ -989,13 +1001,28 @@ class IncidentController extends Controller
 
             $incident           =       Incidents::where("resort_id", $this->resort_id)
                                                     ->where('id',$data['incident_id'])
-                                                    ->select(['id','incident_name','incident_date','involved_employees','incident_id','assigned_to','isWitness'])
+                                                    ->select(['id','incident_name','incident_date','involved_employees','incident_id','assigned_to','isWitness','status'])
                                                     ->first();
 
             [$isInvolved, $isWitness, $witness] = $this->resolveIncidentAuthorization($incident, $emp_id);
 
             if (!$isInvolved && !$isWitness) {
                 return response()->json(['success' => false, 'message' => 'You are not authorized to submit a statement for this incident.'], 200);
+            }
+
+            // QA 18-H3 (rule 5): one signed statement per person, locked once
+            // submitted, nothing accepted after the case is approved/closed.
+            if (in_array($incident->status, Incidents::LOCKED_STATUSES, true)) {
+                return response()->json(['success' => false, 'message' => 'This incident is closed; statements can no longer be submitted.'], 422);
+            }
+            if ($isInvolved && IncidentsEmployeeStatements::where('incident_id', $incident->id)->where('employee_id', $emp_id)->exists()) {
+                $isInvolved = false;
+            }
+            if ($isWitness && trim((string) $witness->witness_statements) !== '') {
+                $isWitness = false;
+            }
+            if (!$isInvolved && !$isWitness) {
+                return response()->json(['success' => false, 'message' => 'You have already submitted your statement for this incident.'], 422);
             }
 
             $admin = $employee->Admin_Parent_id ? ResortAdmin::find($employee->Admin_Parent_id) : null;
@@ -1123,7 +1150,6 @@ class IncidentController extends Controller
 
             return response()->json($response);
         }catch(\Exception $e){
-            DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());

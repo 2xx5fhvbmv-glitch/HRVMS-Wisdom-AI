@@ -116,9 +116,14 @@ class EnsureAccountActive
         if ($employee && !in_array($employee->status, Employee::LOGIN_ALLOWED_STATUSES, true)) {
             return false;
         }
+        // A staff login whose employee row is deleted (soft-deleted rows don't load) is off (QA M2-M1).
+        if (!$employee && ($user->type ?? null) === 'sub') {
+            return false;
+        }
 
+        // Archived organization: soft-deleted, so ->resort is null (QA M3-C1).
         $resort = $user->resort;
-        if ($resort && strtolower($resort->status) !== 'active') {
+        if (!$resort || strtolower($resort->status) !== 'active') {
             return false;
         }
 

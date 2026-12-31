@@ -189,6 +189,10 @@
                                 status: isApprove ? 'approved' : 'rejected',
                                 _token: $('meta[name="csrf-token"]').attr('content')
                             }
+                        }).then(null, function (xhr) {
+                            // QA 18-H1: show why (e.g. remark required to reject, wrong stage).
+                            toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not save the decision.', "Error", { positionClass: 'toast-bottom-right' });
+                            return false;
                         });
                     }
                 }
@@ -233,7 +237,7 @@
                             }
                         },
                         error: function (xhr) {
-                            toastr.error('Server error. Please try again.', "Error", "Error", {
+                            toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Server error. Please try again.', "Error", {
                                 positionClass: 'toast-bottom-right'
                             });
                         }

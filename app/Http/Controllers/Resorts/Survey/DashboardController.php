@@ -88,7 +88,8 @@ class DashboardController extends Controller
             
         $total_Survey_count = ParentSurvey::where('resort_id', $this->resort->resort_id)->count();
         $OngoingSurvey_count = ParentSurvey::where('Status','OnGoing')->where('resort_id', $this->resort->resort_id)->count();
-        $PublishSurvey_count =ParentSurvey::whereIn('Status',['Publish','SaveAsDraft'])->where('resort_id', $this->resort->resort_id)->count();
+        // M6: drafts are not published.
+        $PublishSurvey_count =ParentSurvey::where('Status','Publish')->where('resort_id', $this->resort->resort_id)->count();
         $CompleteSurvey_count =ParentSurvey::where('Status','Complete')->where('resort_id', $this->resort->resort_id)->count();
   
         // $OngoingSurvey = ParentSurvey::join('survey_employees as t1', 't1.Parent_survey_id', '=', 'parent_surveys.id')
@@ -545,7 +546,7 @@ class DashboardController extends Controller
     /**
      * Compute the four Survey AI-insight cards for a resort:
      *   1. participation  Invited vs responded, overall response rate, lagging surveys
-     *   2. activity       Survey status mix, active/closing-soon, recurring cadence
+     *   2. activity       Survey status mix, active/closing-soon
      *   3. sentiment      Avg rating + favourable/neutral/unfavourable split (Rating Qs)
      *   4. hotspots       Top choice answers + questions with most negative responses
      * Each card is wrapped so one failing query degrades just that card; the
@@ -568,7 +569,7 @@ class DashboardController extends Controller
                 $invitedBy = \DB::table('survey_employees')->whereIn('Parent_survey_id', $surveys->pluck('id'))
                     ->select('Parent_survey_id', \DB::raw('COUNT(*) as c'))->groupBy('Parent_survey_id')->pluck('c', 'Parent_survey_id');
                 $respondedBy = \DB::table('survey_employees')->whereIn('Parent_survey_id', $surveys->pluck('id'))
-                    ->whereNotNull('Complete_time')
+                    ->where('emp_status', 'yes') // M6: "responded" = completed, as everywhere else
                     ->select('Parent_survey_id', \DB::raw('COUNT(*) as c'))->groupBy('Parent_survey_id')->pluck('c', 'Parent_survey_id');
                 $totInvited = 0; $totResponded = 0; $rows = [];
                 foreach ($surveys as $s) {
@@ -602,14 +603,12 @@ class DashboardController extends Controller
                     ->whereIn('Status', ['Publish', 'OnGoing'])
                     ->whereDate('End_date', '>=', $today->toDateString())
                     ->whereDate('End_date', '<=', $today->copy()->addDays(7)->toDateString())->count();
-                $byCadence = \DB::table('parent_surveys')->where('resort_id', $resortId)
-                    ->select('Recurring_survey', \DB::raw('COUNT(*) as c'))->groupBy('Recurring_survey')->pluck('c', 'Recurring_survey');
                 $published = (int) ($byStatus['Publish'] ?? 0); $draft = (int) ($byStatus['SaveAsDraft'] ?? 0);
                 $complete = (int) ($byStatus['Complete'] ?? 0);
                 $insights['activity']['body'] = $total . ' surveys: ' . $published . ' published, ' . $draft . ' draft, ' . $complete . ' complete; ' . $active . ' active, ' . $closingSoon . ' closing within 7 days.';
                 $insights['activity']['details'] = [
                     'total' => $total, 'by_status' => $byStatus->toArray(), 'active' => $active,
-                    'closing_soon' => $closingSoon, 'cadence' => $byCadence->toArray(),
+                    'closing_soon' => $closingSoon,
                 ];
             }
         } catch (\Throwable $e) {}
@@ -629,16 +628,17 @@ class DashboardController extends Controller
                     $perSurvey[$r->Surevey_title ?: 'Untitled'][] = $v;
                 }
                 $avg = round(array_sum($vals) / count($vals), 2);
-                $fav = count(array_filter($vals, fn ($v) => $v >= 4));
-                $neu = count(array_filter($vals, fn ($v) => $v >= 3 && $v < 4));
-                $unfav = count(array_filter($vals, fn ($v) => $v < 3));
+                // M6: ratings use the builder's 1-10 scale (the same 80% / 60% cut-offs the old 4 and 3 on a 5-point scale used).
+                $fav = count(array_filter($vals, fn ($v) => $v >= 8));
+                $neu = count(array_filter($vals, fn ($v) => $v >= 6 && $v < 8));
+                $unfav = count(array_filter($vals, fn ($v) => $v < 6));
                 $favPct = round($fav / count($vals) * 100, 1);
                 $surveyAvgs = [];
                 foreach ($perSurvey as $title => $vs) $surveyAvgs[] = ['survey' => $title, 'avg' => round(array_sum($vs) / count($vs), 2), 'responses' => count($vs)];
                 usort($surveyAvgs, fn ($a, $b) => $b['avg'] <=> $a['avg']);
                 $best = $surveyAvgs[0] ?? null; $worst = end($surveyAvgs) ?: null;
                 $bw = ($best && $worst && $best['survey'] !== $worst['survey']) ? ' Best: "' . $best['survey'] . '" (' . $best['avg'] . '); worst: "' . $worst['survey'] . '" (' . $worst['avg'] . ').' : '';
-                $insights['sentiment']['body'] = 'Avg rating ' . $avg . '/5 across ' . count($vals) . ' responses; ' . $favPct . '% favourable.' . $bw;
+                $insights['sentiment']['body'] = 'Avg rating ' . $avg . '/10 across ' . count($vals) . ' responses; ' . $favPct . '% favourable.' . $bw;
                 $insights['sentiment']['details'] = [
                     'avg' => $avg, 'favourable' => $fav, 'neutral' => $neu, 'unfavourable' => $unfav, 'total' => count($vals),
                     'surveys' => $surveyAvgs,

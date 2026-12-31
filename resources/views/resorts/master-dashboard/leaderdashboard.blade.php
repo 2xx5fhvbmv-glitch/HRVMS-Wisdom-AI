@@ -113,6 +113,16 @@
         'url'   => route('Performance.GetMonthlyCheckInDetails', base64_encode($c->id)),
         'cls'   => '',
     ])->values();
+    // Payroll runs and final settlements waiting for the GM come first.
+    $approvals = collect($pendingPayrollApprovals ?? [])->filter(fn ($a) => $a->payroll)->map(fn ($a) => [
+        'n' => 'Payroll approval', 'photo' => '', 'label' => 'Review', 'cls' => '',
+        'sub' => \Carbon\Carbon::parse($a->payroll->start_date)->format('d M') . ' - ' . \Carbon\Carbon::parse($a->payroll->end_date)->format('d M Y'),
+        'url' => route('payroll.run', ['resume' => $a->payroll_id, 'viewonly' => 1]),
+    ])->concat(collect($pendingSettlementApprovals ?? [])->map(fn ($s) => [
+        'n' => 'Final settlement', 'photo' => '', 'label' => 'Review', 'cls' => '',
+        'sub' => $nameOf($s->employee), 'url' => route('final.settlement.review', $s->id),
+    ]));
+    $todoItems = $approvals->concat($todoItems)->values();
 
     // ---- Action inbox ----
     $inboxExit = $exitFormC->map(function ($f) use ($photoOf, $nameOf, $posOf) {
@@ -259,7 +269,10 @@
       <div class="stat-row">
         <div class="ld-card stat"><div class="n tnum">{{ $dash($hv('appraisals_pending')) }}</div><div class="l">Appraisals pending</div>@if($hv('in_pip') !== null || $hv('in_pdp') !== null)<div class="s violet">{{ (int) $hv('in_pip', 0) }} in PIP · {{ (int) $hv('in_pdp', 0) }} in PDP</div>@endif</div>
         <div class="ld-card stat"><div class="n tnum">{{ $dash($hv('overtime_hours', $totalOverallWorkingHours ?? null)) }}@if($hv('overtime_hours', $totalOverallWorkingHours ?? null) !== null)<span class="u">hrs</span>@endif</div><div class="l">Overtime this month</div>@if($hv('overtime_vs_last') !== null)<div class="s coral">{{ $hv('overtime_vs_last') }}× last month</div>@endif</div>
+        {{-- Reports rule 3 / QA H4: only HR gets these counts (null for a department head). --}}
+        @if($hv('open_grievances') !== null || $hv('disciplinary_cases') !== null)
         <div class="ld-card stat"><div class="n tnum">{{ $dash($hv('open_grievances')) }}</div><div class="l">Open grievances</div>@if($hv('disciplinary_cases') !== null)<div class="s coral">{{ $plural((int) $hv('disciplinary_cases'), 'disciplinary case') }}</div>@endif</div>
+        @endif
         <div class="ld-card stat"><div class="n tnum">{{ $dash($hv('turnover_annual')) }}@if($hv('turnover_annual') !== null)<span class="u">%</span>@endif</div><div class="l">Annual turnover</div>@if($hv('turnover_quarter') !== null)<div class="s ok">{{ $hv('turnover_quarter') }}% this quarter</div>@endif</div>
       </div>
 

@@ -13,6 +13,7 @@ use App\Models\PerformanceTemplateForm;
 use App\Models\NintyDayPeformanceForm;
 use App\Models\Resort;
 use App\Helpers\Common;
+use App\Services\Performance\ReviewForm;
 use Barryvdh\DomPDF\Facade\Pdf;
 
 class ReviewController extends Controller
@@ -160,7 +161,7 @@ class ReviewController extends Controller
         $childCycle = PerformaChildCycle::join('performance_cycles as pc', 'pc.id', '=', 'performa_child_cycles.Parent_cycle_id')
             ->where('performa_child_cycles.id', $id)
             ->where('pc.resort_id', $this->resort->resort_id)
-            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.Self_Activity_Start_Date', 'pc.Self_Activity_End_Date']);
+            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.status as CycleStatus', 'pc.Self_Activity_Start_Date', 'pc.Self_Activity_End_Date']);
 
         if (!$childCycle) {
             return response()->json(['success' => false, 'message' => 'Review not found'], 404);
@@ -170,6 +171,15 @@ class ReviewController extends Controller
         $participantId = Common::resolveEmpMainIdToNumeric($childCycle->Emp_main_id, $this->resort->resort_id);
         if ($currentEmpId != $participantId) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        if ($childCycle->CycleStatus === 'Cancelled') {
+            return response()->json(['success' => false, 'message' => 'This review cycle has been cancelled.'], 422);
+        }
+
+        // Rule 1: each part is submitted once and then locked (only HR reopens).
+        if ($childCycle->self_review_status === 'completed') {
+            return response()->json(['success' => false, 'message' => 'Your self review has already been submitted and is locked. Ask HR to reopen it if a change is needed.'], 422);
         }
 
         // Enforce self review date window
@@ -364,15 +374,28 @@ class ReviewController extends Controller
         $childCycle = PerformaChildCycle::join('performance_cycles as pc', 'pc.id', '=', 'performa_child_cycles.Parent_cycle_id')
             ->where('performa_child_cycles.id', $id)
             ->where('pc.resort_id', $this->resort->resort_id)
-            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.Manager_Activity_Start_Date', 'pc.Manager_Activity_End_Date']);
+            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.status as CycleStatus', 'pc.Manager_Activity_Start_Date', 'pc.Manager_Activity_End_Date']);
 
         if (!$childCycle) {
             return response()->json(['success' => false, 'message' => 'Review not found'], 404);
         }
 
         $currentEmpId = $this->resort->GetEmployee->id ?? null;
-        if ($currentEmpId != $childCycle->Manager_id) {
+        if (!$currentEmpId || $currentEmpId != $childCycle->Manager_id) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        if ($childCycle->CycleStatus === 'Cancelled') {
+            return response()->json(['success' => false, 'message' => 'This review cycle has been cancelled.'], 422);
+        }
+
+        // Rule 1: the manager reviews only after the employee's self review,
+        // and each part is submitted once and then locked.
+        if ($childCycle->manager_review_status === 'completed') {
+            return response()->json(['success' => false, 'message' => 'This manager review has already been submitted and is locked. Ask HR to reopen it if a change is needed.'], 422);
+        }
+        if ($childCycle->self_review_status !== 'completed') {
+            return response()->json(['success' => false, 'message' => 'The employee has not completed their self review yet.'], 422);
         }
 
         // Enforce manager review date window
@@ -584,9 +607,8 @@ class ReviewController extends Controller
         $template = $this->getTemplate($childCycle->template_id);
         $selfData = $childCycle->self_review_data ? json_decode($childCycle->self_review_data, true) : [];
 
-        // Mark as exported
-        $childCycle->exported_at = now();
-        $childCycle->save();
+        // L4: a GET stays read-only — nothing reads exported_at, so the export
+        // is no longer recorded here.
 
         $page_title = "GM Review Export - " . $childCycle->Cycle_Name;
         return view('resorts.Performance.Review.gm-export', compact('page_title', 'childCycle', 'template', 'selfData', 'employee'));
@@ -613,19 +635,9 @@ class ReviewController extends Controller
     private function viewerRoleForReview($childCycle, string $context = 'self'): string
     {
         $emp = $this->resort->GetEmployee ?? null;
-        if (!$emp) return '';
-
-        if ($context === 'self') {
-            $participantId = \App\Helpers\Common::resolveEmpMainIdToNumeric($childCycle->Emp_main_id, $this->resort->resort_id);
-            if ((int) $emp->id === (int) $participantId) return 'Self';
-        }
-
-        // HR-dept members always map to "HR" regardless of numeric rank.
-        $deptName = \App\Models\ResortDepartment::where('id', $emp->Dept_id)->value('name') ?? '';
-        if (Common::isHRDepartment($emp->Dept_id)) return 'HR';
-
-        $rankConfig = config('settings.Position_Rank');
-        return $rankConfig[$emp->rank] ?? '';
+        $isParticipant = $emp && $context === 'self'
+            && (int) $emp->id === (int) Common::resolveEmpMainIdToNumeric($childCycle->Emp_main_id, $this->resort->resort_id);
+        return ReviewForm::viewerRole($emp, $isParticipant);
     }
 
     /**
@@ -649,50 +661,12 @@ class ReviewController extends Controller
     }
 
     /**
-     * Drop submitted values for fields the viewer isn't allowed to fill;
-     * return [filteredPayload, rejectedLabels].
+     * Drop submitted values for fields the viewer isn't allowed to fill and
+     * names that aren't in the form; return [filteredPayload, rejectedLabels].
      */
     private function gateSubmittedPayloadByRole(?array $template, array $payload, string $viewerRole): array
     {
-        if (!$template || empty($template['structure'])) {
-            return [$payload, []];
-        }
-        $rejected = [];
-        $byName = [];
-        foreach ($template['structure'] as $field) {
-            if (!empty($field['name'])) $byName[$field['name']] = $field;
-        }
-        $kept = [];
-        foreach ($payload as $name => $value) {
-            // ratingTable cells use the {name}_{r}_{c} pattern — match on prefix.
-            $baseName = $name;
-            if (!isset($byName[$baseName])) {
-                foreach ($byName as $fname => $f) {
-                    if (strpos($name, $fname . '_') === 0) { $baseName = $fname; break; }
-                }
-            }
-            $field = $byName[$baseName] ?? null;
-            $roles = $field ? (array) ($field['responder_roles'] ?? []) : [];
-            $allowed = empty($roles) || $this->roleMatchesViewer($viewerRole, $roles);
-
-            if ($allowed) {
-                $kept[$name] = $value;
-                continue;
-            }
-
-            // Disallowed — but only count as a violation if the viewer
-            // actually entered something. The browser still posts disabled
-            // fields as empty (or as the default checkbox/radio "" value)
-            // and rejecting those would block every legitimate submit.
-            $hasRealValue = is_array($value)
-                ? count(array_filter($value, fn($v) => $v !== null && $v !== ''))
-                : ($value !== null && $value !== '');
-            if ($hasRealValue) {
-                $rejected[] = $field['label'] ?? $baseName;
-            }
-            // Empty disallowed field → silently drop (don't reject, don't save).
-        }
-        return [$kept, array_values(array_unique($rejected))];
+        return ReviewForm::gatePayload($template, $payload, $viewerRole);
     }
 
     private function roleMatchesViewer(string $viewerRole, array $fieldRoles): bool
@@ -740,46 +714,12 @@ class ReviewController extends Controller
     }
 
     /**
-     * Validate submitted payload against a template's required fields.
-     * Returns an associative array of field_name => error_message, or [] when valid.
+     * Validate submitted payload against a template (required answers and
+     * star-rating range). Returns field_name => error_message, or [] when valid.
      */
     private function validateAgainstTemplate($template, array $payload)
     {
-        $errors = [];
-        if (!$template || empty($template['structure']) || !is_array($template['structure'])) {
-            return $errors;
-        }
-
-        foreach ($template['structure'] as $idx => $field) {
-            if (empty($field['required'])) continue;
-            $type = $field['type'] ?? null;
-            if (in_array($type, ['header', 'paragraph'])) continue;
-
-            $name = $field['name'] ?? ('field_' . $idx);
-
-            if ($type === 'ratingTable') {
-                // Accept any non-empty cell (stored under name_r_c keys)
-                $hasAny = false;
-                foreach ($payload as $k => $v) {
-                    if (strpos($k, $name . '_') === 0 && $v !== '' && $v !== null) {
-                        $hasAny = true;
-                        break;
-                    }
-                }
-                if (!$hasAny) {
-                    $errors[$name] = ($field['label'] ? strip_tags($field['label']) : $name) . ' is required.';
-                }
-                continue;
-            }
-
-            $val = $payload[$name] ?? null;
-            $empty = ($val === null || $val === '' || (is_array($val) && count($val) === 0));
-            if ($empty) {
-                $errors[$name] = ($field['label'] ? strip_tags($field['label']) : $name) . ' is required.';
-            }
-        }
-
-        return $errors;
+        return ReviewForm::validate($template, $payload);
     }
 
     /**

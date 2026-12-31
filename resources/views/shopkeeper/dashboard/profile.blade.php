@@ -54,7 +54,7 @@
                                     </div>
                                     <div class="uploadFile-text">
 
-                                        <img id="profileimg" class="logo-img" width="100px" src="{{ Auth::guard('shopkeeper')->user()->profile_photo ? asset(config('settings.ShopkeeperProfile_folder') . '/' . Auth::guard('shopkeeper')->user()->profile_photo) : asset('resorts_assets/images/persone.svg') }}" 
+                                        <img id="profileimg" class="logo-img" width="100px" src="{{ Auth::guard('shopkeeper')->user()->profilePhotoUrl() }}" 
                                         >
                                         
                                     </div>

@@ -64,7 +64,7 @@ class SitesettignsController extends Controller
             // 'MVRtoDoller' => 'required|numeric|string|min:2|max:7', // Ensures MVRtoDoller is numeric and has 2 to 7 characters
             // 'DollertoMVR' => 'required|numeric|string|min:2|max:7', // Ensures DollertoMVR is numeric and has 2 to 7 characters
             'footer_img' => 'mimes:jpeg,png,jpg,gif,webp,heic,heif',
-            'currency' => 'required',
+            'currency' => 'required|in:MVR,Dollar',   // same values UpdateCurrency accepts (QA M2-L5)
             // Audit run-5 W16: every salary/budget conversion uses this rate — refuse a typo like 1.542 or 154.2.
             'DollertoMVR' => 'nullable|numeric|between:10,20',
         ], [
@@ -102,29 +102,32 @@ class SitesettignsController extends Controller
                             : 15.42;
                         $mvrToDollarDerived = 1.0 / $dollarToMvr;
                         $oldRate = ResortSiteSettings::where('resort_id', $resort_id)->value('DollertoMVR');
-                        if ((float) $oldRate !== $dollarToMvr) {
+                        if ($request->has('DollertoMVR') && (float) $oldRate !== $dollarToMvr) {
                             \Log::info('FX rate DollertoMVR changed', ['resort_id' => $resort_id, 'old' => $oldRate, 'new' => $dollarToMvr, 'resort_admin_id' => Auth::guard('resort-admin')->id()]);
                         }
 
+                        // Only the fields sent are written — a partial post must not blank the rest (QA M2-L5).
                         $collection=['currency' => $currency,
-                                        "MVRtoDoller"=>$mvrToDollarDerived,
-                                        "DollertoMVR"=>$dollarToMvr,
-                                        // "Doller_img"=>'dollar-sign.svg',
-                                        // "MVR_img"=>'maldives-currency-icon.svg',
                                         "Doller_img"=>'doller-currency-icon.svg',
                                         "MVR_img"=>'maldives-currency-icon-new.svg',
-                                        'Footer'=>\Mews\Purifier\Facades\Purifier::clean((string) $request->footer, 'richtext'),   // rendered raw in PDFs
-                                        "FinalApproval"=>$request->FinalApproval
-
                         ];
+                        if ($request->has('DollertoMVR')) {
+                            $collection['MVRtoDoller'] = $mvrToDollarDerived;
+                            $collection['DollertoMVR'] = $dollarToMvr;
+                        }
+                        if ($request->has('footer')) {
+                            $collection['Footer'] = \Mews\Purifier\Facades\Purifier::clean((string) $request->footer, 'richtext');   // rendered raw in PDFs
+                        }
+                        if ($request->has('FinalApproval')) {
+                            $collection['FinalApproval'] = $request->FinalApproval;
+                        }
                     $resort = Resort::find($resort_id);
 
-                    $resort->address1 = $request->address1;
-                    $resort->address2 = $request->address2;
-                    $resort->country = $request->country;
-                    $resort->state = $request->state;
-                    $resort->city = $request->city;
-                    $resort->zip  = $request->zip;
+                    foreach (['address1', 'address2', 'country', 'state', 'city', 'zip'] as $field) {
+                        if ($request->has($field)) {
+                            $resort->$field = $request->$field;
+                        }
+                    }
 
                     // Brand logo upload.
                     //
@@ -238,7 +241,7 @@ class SitesettignsController extends Controller
             \Log::emergency( "Message: ".$e->getMessage() );
 
             $response['success'] = false;
-            $response['msg'] = $e->getMessage();
+            $response['msg'] = 'Something went wrong. Please try again.';   // never the raw exception text
             return response()->json($response);
             }
 
@@ -295,7 +298,7 @@ class SitesettignsController extends Controller
                 \Log::emergency( "Message: ".$e->getMessage() );
 
                 $response['success'] = false;
-                $response['msg'] = $e->getMessage();
+                $response['msg'] = 'Something went wrong. Please try again.';   // never the raw exception text
             }
             return response()->json($response);
 
@@ -323,7 +326,7 @@ class SitesettignsController extends Controller
             \Log::emergency( "Message: ".$e->getMessage() );
 
             $response['success'] = false;
-            $response['msg'] = $e->getMessage();
+            $response['msg'] = 'Something went wrong. Please try again.';   // never the raw exception text
         }
         return response()->json($response);
 
@@ -396,7 +399,7 @@ class SitesettignsController extends Controller
                 ->where('resort_id', Auth::guard('resort-admin')->user()->resort_id)
                 ->where('user_id', Auth::guard('resort-admin')->user()->GetEmployee->id ?? 0)
                 ->where(fn ($q) => $q->whereNull('module')->orWhere('module', '!=', 'Staff Shop'))   // shopkeeper rows share user_id
-                ->delete();
+                ->update(['status' => 'deleted']); // M5 (rule 9): delete = hide for you, as on the phone; pruned after 90 days
             if (!$deleted) {
                 return response()->json(['success' => false, 'message' => 'Notification not found.'], 404);
             }

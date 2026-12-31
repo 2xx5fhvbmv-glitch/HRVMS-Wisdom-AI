@@ -20,14 +20,40 @@ class ImportAttandanceJob implements ShouldQueue
     protected $departmentId;
     protected $positionId;
 
-    public function __construct($file, $resortId)
+    protected $notifyEmpId;
+
+    public function __construct($file, $resortId, $notifyEmpId = null)
     {
         $this->file = $file;
         $this->resortId = $resortId;
+        $this->notifyEmpId = $notifyEmpId; // employees.id of the uploader (QA M5-H6)
     }
 
     public function handle()
     {
-        Excel::import(new ImportAttandance($this->resortId), $this->file);
+        $import = new ImportAttandance($this->resortId);
+        try {
+            Excel::import($import, $this->file);
+        } catch (\Throwable $e) {
+            \Log::error('Attendance import failed: ' . $e->getMessage());
+            $this->report('Attendance import failed', 'The attendance file could not be imported: ' . $e->getMessage());
+            throw $e;
+        }
+        // QA M5-H6: the screen only says the file was received — tell the uploader what was saved and skipped.
+        $skipped = $import->skipped;
+        $this->report('Attendance import finished', $import->saved . ' day(s) imported, ' . count($skipped) . ' skipped.'
+            . ($skipped ? ' Skipped: ' . implode('; ', array_slice($skipped, 0, 10)) . (count($skipped) > 10 ? ' … and ' . (count($skipped) - 10) . ' more.' : '.') : ''));
+    }
+
+    private function report(string $title, string $message): void
+    {
+        if (!$this->notifyEmpId) {
+            return;
+        }
+        try {
+            \App\Helpers\Common::notifyEmployees($this->resortId, [(int) $this->notifyEmpId], $title, $message, 'Attendance', null, 'attendance-import');
+        } catch (\Throwable $e) {
+            \Log::warning('Attendance import notification failed: ' . $e->getMessage());
+        }
     }
 }

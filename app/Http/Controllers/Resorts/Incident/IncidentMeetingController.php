@@ -206,12 +206,14 @@ class IncidentMeetingController extends Controller
                 Rule::exists('incidents', 'id')->where('resort_id', $this->resort->resort_id),
             ],
             'meeting_subject' => 'required|string|max:255',
+            // QA 18-M2 (rule 7): a real date and time, each person once.
             'meeting_date' => 'required|date_format:d/m/Y',
-            'meeting_time' => 'required',
+            'meeting_time' => 'required|date_format:H:i,H:i:s',
             'location' => 'nullable|string|max:255',
             'meeting_type' => 'required|in:Online,Physical',
             'participants' => 'nullable|array',
             'participants.*' => [
+                'distinct',
                 Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id),
             ],
             'roles' => 'nullable|array',
@@ -233,6 +235,13 @@ class IncidentMeetingController extends Controller
             ->first();
         if (!$incidentForMeeting) {
             return response()->json(['status' => 'error', 'message' => 'You are not allowed to create a meeting for this incident.'], 403);
+        }
+        // QA 18-M2 (rule 7): only for open incidents, and in the future.
+        if (in_array($incidentForMeeting->status, Incidents::LOCKED_STATUSES, true)) {
+            return response()->json(['status' => 'error', 'message' => 'This incident is ' . $incidentForMeeting->status . '; no new meetings can be scheduled.'], 422);
+        }
+        if (!$this->meetingMoment($request->meeting_date, $request->meeting_time)->isFuture()) {
+            return response()->json(['status' => 'error', 'message' => 'The meeting date and time must be in the future.'], 422);
         }
 
         try {
@@ -420,8 +429,9 @@ class IncidentMeetingController extends Controller
 
         $request->validate([
             'id' => 'required|integer|exists:incidents_investigation_meetings,id',
-            'meeting_date' => 'nullable|string',
-            'meeting_time' => 'nullable|string'
+            // QA 18-M2: a real date/time only.
+            'meeting_date' => 'nullable|date_format:d/m/Y',
+            'meeting_time' => 'nullable|date_format:H:i,H:i:s',
         ]);
 
         $meeting = IncidentsMeeting::with('participant')->find($request->id);
@@ -438,7 +448,17 @@ class IncidentMeetingController extends Controller
         if (!$canSee) {
             return response()->json(['message' => 'Not authorised.'], 403);
         }
-    
+        // QA 18-M2 (rule 7): only the organiser or HR moves a meeting; a meeting
+        // that has taken place, or one on a closed incident, cannot be moved.
+        if ($refusal = $this->meetingChangeRefusal($meeting)) {
+            return response()->json(['message' => $refusal], 422);
+        }
+        $newDate = $request->meeting_date ?: Carbon::parse($meeting->meeting_date)->format('d/m/Y');
+        $newTime = $request->meeting_time ?: Carbon::parse($meeting->meeting_time)->format('H:i');
+        if (!$this->meetingMoment($newDate, $newTime)->isFuture()) {
+            return response()->json(['message' => 'The new meeting date and time must be in the future.'], 422);
+        }
+
         $updated = false;
     
         if ($request->meeting_date) {
@@ -458,23 +478,17 @@ class IncidentMeetingController extends Controller
     
         if ($updated) {
             $meeting->save();
-            
-            // dd($meeting->participant);
-            foreach ($meeting->participant as $participant) {
-                // dd($participant->participant_id);
-                $msg = "Meeting Rescheduled: {$meeting->meeting_subject}\n📅 " . Common::formatDate($meeting->meeting_date)
-                    . "\n⏰ " . Common::formatDisplayTime($meeting->meeting_time) . "\n📍 {$meeting->location}";
-    
-                event(new ResortNotificationEvent(Common::nofitication(
-                    $this->resort->resort_id,
-                    10,
-                    'Meeting Rescheduled',
-                    $msg,
-                    0,
-                    $participant->participant_id,
-                    'Incident'
-                )));
+
+            // QA 18-M2 (rule 7): a reschedule reaches everyone — in-app, phone and email.
+            $msg = "Meeting Rescheduled: {$meeting->meeting_subject}\n📅 " . Common::formatDate($meeting->meeting_date)
+                . "\n⏰ " . Common::formatDisplayTime($meeting->meeting_time) . "\n📍 {$meeting->location}";
+            $participantIds = $meeting->participant->pluck('participant_id')->filter()->unique()->values()->all();
+            try {
+                Common::notifyEmployees($this->resort->resort_id, $participantIds, 'Meeting Rescheduled', $msg, 'Incident', $meeting->incident_id);
+            } catch (\Throwable $e) {
+                \Log::warning('Incident meeting reschedule notification failed: ' . $e->getMessage());
             }
+            $this->emailParticipants($participantIds, 'Meeting rescheduled: ' . $meeting->meeting_subject, 'An incident meeting you are invited to has been rescheduled.', $meeting);
         }
     
         return response()->json(['message' => 'Meeting updated successfully.']);
@@ -500,6 +514,10 @@ class IncidentMeetingController extends Controller
                 'success' => false,
                 'message' => 'Not authorised.'
             ], 403);
+        }
+        // QA 18-M2 (rule 7): only the organiser or HR, and never a meeting that has taken place.
+        if ($refusal = $this->meetingChangeRefusal($meeting)) {
+            return response()->json(['success' => false, 'message' => $refusal], 422);
         }
 
         // Grab participants + meeting details before the row (and its
@@ -529,6 +547,7 @@ class IncidentMeetingController extends Controller
         } catch (\Exception $e) {
             \Log::warning('Incident meeting cancel notification failed: ' . $e->getMessage());
         }
+        $this->emailParticipants($participantIds, 'Meeting cancelled: ' . $meeting->meeting_subject, 'An incident meeting you were invited to has been cancelled.', $meeting);
 
         return response()->json([
             'success' => true,
@@ -538,4 +557,61 @@ class IncidentMeetingController extends Controller
     }
     
     
+    /** Meeting date (d/m/Y) + time (H:i[:s]) as one moment. */
+    private function meetingMoment(string $date, string $time): Carbon
+    {
+        return Carbon::createFromFormat('d/m/Y H:i', $date . ' ' . substr($time, 0, 5));
+    }
+
+    /**
+     * QA 18-M2 (rule 7): why this meeting cannot be moved or deleted, or null.
+     * Only the organiser or HR may change it; never once it has taken place
+     * or when its incident is closed.
+     */
+    private function meetingChangeRefusal(IncidentsMeeting $meeting): ?string
+    {
+        $me = $this->resort->getEmployee;
+        $isOrganiser = $me && (int) $meeting->created_by === (int) $me->id;
+        if (!$isOrganiser && !Common::isIncidentHR()) {
+            return 'Only the organiser or HR can change this meeting.';
+        }
+        $at = Carbon::parse($meeting->meeting_date . ' ' . ($meeting->meeting_time ?: '00:00:00'));
+        if ($at->isPast()) {
+            return 'This meeting has already taken place; it can only be given notes.';
+        }
+        $status = Incidents::where('id', $meeting->incident_id)->value('status');
+        if (in_array($status, Incidents::LOCKED_STATUSES, true)) {
+            return 'This incident is ' . $status . '; its meetings can no longer be changed.';
+        }
+        return null;
+    }
+
+    /** Queue the same incident email used on scheduling to each participant. */
+    private function emailParticipants(array $participantIds, string $subject, string $body, IncidentsMeeting $meeting): void
+    {
+        foreach ($participantIds as $participantId) {
+            try {
+                $partEmp   = Employee::where('resort_id', $this->resort->resort_id)->find($participantId);
+                $partAdmin = $partEmp ? ResortAdmin::find($partEmp->Admin_Parent_id) : null;
+                if (!$partAdmin || !filter_var($partAdmin->email ?? '', FILTER_VALIDATE_EMAIL)) continue;
+                $name = trim(($partAdmin->first_name ?? '') . ' ' . ($partAdmin->last_name ?? '')) ?: 'there';
+                Mail::to($partAdmin->email, $name)->queue(new \App\Mail\IncidentNotificationMail(
+                    $name,
+                    $subject,
+                    $body,
+                    [
+                        'Meeting'  => $meeting->meeting_subject,
+                        'Date'     => Common::formatDate($meeting->meeting_date),
+                        'Time'     => Common::formatDisplayTime($meeting->meeting_time),
+                        'Location' => $meeting->location ?? '—',
+                    ],
+                    route('incident.meeting'),
+                    'View meetings',
+                    $this->resort->resort_id
+                ));
+            } catch (\Throwable $e) {
+                \Log::warning('Incident meeting email failed for participant ' . $participantId . ': ' . $e->getMessage());
+            }
+        }
+    }
 }

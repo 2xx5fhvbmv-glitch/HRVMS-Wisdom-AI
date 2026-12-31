@@ -45,6 +45,31 @@ class LearningController extends Controller
         $resort_id = $this->resort->resort_id;
         $page_title ='Add Learning Request';
         $programs= LearningProgram::where('resort_id',$resort_id)->get();
+        $employees = $this->requestableEmployeesQuery()->get();
+
+        $trainingManagerTitles = Common::ldLeadershipTitles();
+
+        // Get position IDs that match the titles in the current resort
+        $positionIds = ResortPosition::where('resort_id', $resort_id)
+                        ->whereIn('position_title', $trainingManagerTitles)
+                        ->pluck('id'); // Get the position IDs
+
+        // Get employees who hold these positions in the current resort
+        $learningManagers = Employee::with(['resortAdmin','position'])->whereIn('Position_id', $positionIds)
+                        ->where('resort_id', $resort_id)
+                        ->get();
+        // dd($learningManagers);
+        return view('resorts.learning.request.add',compact('page_title','programs','employees','learningManagers'));
+    }
+
+    /**
+     * Employees the logged-in user may file a learning request for (rule 2): HR, GM, L&D and
+     * admins anyone in the organization; department heads their department; other managers their
+     * reporting tree. Shared by the form (index) and the server check (store).
+     */
+    private function requestableEmployeesQuery()
+    {
+        $resort_id = $this->resort->resort_id;
         $rank = config('settings.Position_Rank');
         $current_rank = $this->resort->getEmployee->rank ?? null;
         $available_rank = $rank[$current_rank] ?? '';
@@ -60,15 +85,15 @@ class LearningController extends Controller
         // misconfigured, dept is the reliable signal.
         $isInLDDept = $emp && Common::isLDDepartment($emp->Dept_id ?? null);
 
-        // HR identity = rank 3 (HR) or any rank in [1,2] inside the HR department —
-        // these users get DEPARTMENT-only scope (unless their title is in the full-access list).
+        // HR identity = rank 3 (HR) or any rank in [1,2] inside the HR department.
+        // Rule 2 (L&D clarified rules): HR, the GM and L&D may request for anyone.
         $isHrIdentity = ($available_rank === "HR")
             || ($emp && in_array((int) $emp->rank, [1, 2], true) && Common::isHRDepartment($emp->Dept_id ?? null));
 
         $isAdmin = (($this->resort->type ?? null) === 'super') || ($this->resort->is_master_admin ?? 0);
 
-        // Resort-wide: GM rank, full-access titles, L&D-department members, or super/master admin.
-        $hasResortWideAccess = $isAdmin || $isGM || $isFullAccessTitle || $isInLDDept;
+        // Organization-wide: HR, GM rank, full-access titles, L&D-department members, or super/master admin.
+        $hasResortWideAccess = $isAdmin || $isGM || $isFullAccessTitle || $isInLDDept || $isHrIdentity;
 
         $employees_query = Employee::with(['resortAdmin','department','position'])
             ->where('resort_id', $resort_id)
@@ -80,10 +105,6 @@ class LearningController extends Controller
             if ($authEmpId) {
                 $employees_query->where('employees.id', '!=', $authEmpId);
             }
-        } elseif ($isHrIdentity && optional($emp)->Dept_id) {
-            // HR sees their own department's employees (excluding self).
-            $employees_query->where('Dept_id', $emp->Dept_id);
-            $employees_query->where('employees.id', '!=', $emp->id);
         } elseif (in_array((int) ($emp->rank ?? 0), [1, 2], true) && optional($emp)->Dept_id) {
             // EXCOM (1) / HOD (2) heading any OTHER department (Finance,
             // Engineering, etc.) own their whole department too — only the
@@ -98,22 +119,7 @@ class LearningController extends Controller
             $employees_query->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds));
             $employees_query->where('employees.reporting_to', $this->reporting_to);
         }
-        $employees = $employees_query->get();
-        // dd($employees);
-
-        $trainingManagerTitles = Common::ldLeadershipTitles();
-
-        // Get position IDs that match the titles in the current resort
-        $positionIds = ResortPosition::where('resort_id', $resort_id)
-                        ->whereIn('position_title', $trainingManagerTitles)
-                        ->pluck('id'); // Get the position IDs
-
-        // Get employees who hold these positions in the current resort
-        $learningManagers = Employee::with(['resortAdmin','position'])->whereIn('Position_id', $positionIds)
-                        ->where('resort_id', $resort_id)
-                        ->get();
-        // dd($learningManagers);
-        return view('resorts.learning.request.add',compact('page_title','programs','employees','learningManagers'));
+        return $employees_query;
     }
 
     public function store(Request $request)
@@ -132,10 +138,16 @@ class LearningController extends Controller
         // LR-03: employee_ids was only validated as 'json' — any employee id
         // from any resort could be added to a learning request. Keep only
         // ids that actually belong to this resort.
-        $employeeIds = Employee::whereIn('id', (array) $employeeIds)
-            ->where('resort_id', $this->resort->resort_id)
-            ->pluck('id')
+        // Rule 2: heads/managers only for their own team; HR/GM/L&D for anyone.
+        // Same query as the form's dropdown, so the server refuses what the form never offered.
+        $requested = array_map('intval', (array) $employeeIds);
+        $employeeIds = $this->requestableEmployeesQuery()
+            ->whereIn('employees.id', $requested)
+            ->pluck('employees.id')
             ->all();
+        if (count($employeeIds) !== count(array_unique($requested))) {
+            return response()->json(['success' => false, 'msg' => 'You can request training only for people in your own team.'], 422);
+        }
         $learningManagerId = $request->learning_manager;
 
         if (empty($employeeIds)) {
@@ -157,14 +169,13 @@ class LearningController extends Controller
             || $availableRank === 'GM'
             || in_array($currentPositionTitle, $ldManagerTitles, true));
 
-        // ✅ Ensure no duplicate learning request exists
-        $learningRequest = LearningRequest::updateOrCreate(
+        // Rule 1: every submission is its own request — never overwrite an earlier
+        // (possibly approved) request for the same program and manager.
+        $learningRequest = LearningRequest::create(
             [
                 'resort_id' => $this->resort->resort_id,
                 'learning_id' => $request->suggested_Learning,
                 'learning_manager_id' => $learningManagerId,
-            ],
-            [
                 'reason' => $request->reason,
                 'start_date' => Carbon::parse($request->start_date)->format('Y-m-d'),
                 'end_date' => $request->filled('end_date') ? Carbon::parse($request->end_date)->format('Y-m-d') : null,
@@ -172,9 +183,6 @@ class LearningController extends Controller
                 'created_by' => $this->resort->id,
             ]
         );
-
-        // ✅ Remove old employees & insert new ones to avoid duplicates
-        LearningRequestEmployee::where('learning_request_id', $learningRequest->id)->delete();
 
         foreach ($employeeIds as $employeeId) {
             LearningRequestEmployee::create([
@@ -360,6 +368,7 @@ class LearningController extends Controller
                         $scheduleUrl = route('learning.schedule', [
                             'program_id' => $row->learning_id,
                             'employee_id' => $row->employee_ids,
+                            'request_id' => $row->id,
                         ]);
                         return '<a href="' . e($scheduleUrl) . '" class="btn lnd-btn-positive btn-sm">Schedule Program</a>';
                     }

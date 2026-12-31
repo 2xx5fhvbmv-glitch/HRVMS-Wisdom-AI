@@ -20,6 +20,7 @@ use App\Models\VisaDocumentType;
 use App\Models\VisaDocumentSegmentation;
 use App\Models\VisaWallets;
 use App\Models\VisaXpactAmounts;
+use App\Models\VisaTransectionHistory;
 use Illuminate\Support\Facades\Validator;
 
 class ConfigurationController extends Controller
@@ -737,7 +738,8 @@ class ConfigurationController extends Controller
                 Rule::unique('visa_wallets')->where(function ($query) {
                     return $query->where('resort_id', $this->resort->resort_id);
                 })
-            ]
+            ],
+            'Amt' => 'required|numeric|min:0', // H9: was not validated
         ];
         
         $messages = [
@@ -759,7 +761,11 @@ class ConfigurationController extends Controller
         DB::beginTransaction();
         try 
         {
-                VisaWallets::create(['resort_id' =>$this->resort->resort_id,"WalletName" =>ucfirst($request->WalletName),"Amt"=>$request->Amt]);
+                $wallet = VisaWallets::create(['resort_id' =>$this->resort->resort_id,"WalletName" =>ucfirst($request->WalletName),"Amt"=>round((float) $request->Amt, 2)]);
+                if ((float) $wallet->Amt != 0.0) {
+                    // Opening balance typed by hand: logged like any manual change (rule 2).
+                    VisaTransectionHistory::logAdjustment($wallet, 0.0, (float) $wallet->Amt, 'Opening balance', $this->resort);
+                }
                 VisaXpactAmounts::updateOrCreate(['resort_id' => $this->resort->resort_id, 'Xpact_WalletName' => ucfirst($request->WalletName)]);
                 DB::commit();
                 return response()->json(['success' => true,'msg' => 'Wallet Type Created Successfully.', ]);
@@ -824,6 +830,7 @@ class ConfigurationController extends Controller
             'Amt.required' => 'Please Enter Wallet Amount',
            
         ];
+        $rules['Amt'] = 'required|numeric|min:0'; // H9: was saved unchecked (negative too)
     
         $validator = Validator::make($request->all(), $rules, $messages);
     
@@ -834,11 +841,35 @@ class ConfigurationController extends Controller
                 'errors' => $validator->errors()
             ], 422);
         }
-        $visa = VisaWallets::where('resort_id', $this->resort->resort_id)->findOrFail($Main_id);
-        $visa->update([
-            'WalletName' => ucfirst($request->WalletName),
-            'Amt' =>$request->Amt,
-        ]);
+        // Rule 2 (H9): the balance may be typed by hand to match the Xpat portal, but
+        // every change is logged with the old and new figure, who and why.
+        $newAmt = round((float) $request->Amt, 2);
+        $reason = trim((string) $request->reason);
+        DB::beginTransaction();
+        try {
+            $visa = VisaWallets::where('resort_id', $this->resort->resort_id)->lockForUpdate()->findOrFail($Main_id);
+            $oldAmt = round((float) $visa->Amt, 2);
+            if ($oldAmt !== $newAmt && $reason === '') {
+                DB::rollBack();
+                return response()->json(['success' => false, 'msg' => 'Validation failed',
+                    'errors' => ['reason' => ['Please give a reason for changing the balance.']]], 422);
+            }
+            $visa->update([
+                'WalletName' => ucfirst($request->WalletName),
+                'Amt' => $newAmt,
+            ]);
+            if ($oldAmt !== $newAmt) {
+                VisaTransectionHistory::logAdjustment($visa, $oldAmt, $newAmt, $reason, $this->resort);
+            }
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            if ($e instanceof \Illuminate\Database\Eloquent\ModelNotFoundException) {
+                return response()->json(['success' => false, 'msg' => 'Wallet not found.'], 404);
+            }
+            \Log::warning('Visa wallet update failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'msg' => 'Failed to update the wallet.'], 500);
+        }
     
         return response()->json([
             'success' => true,
@@ -852,6 +883,14 @@ class ConfigurationController extends Controller
         DB::beginTransaction();
         try
         {
+            // H9: a wallet with history is kept, so its transfers and refunds still
+            // name it.
+            $inUse = VisaTransectionHistory::where('resort_id', $this->resort->resort_id)
+                ->where(fn ($q) => $q->where('to_wallet', $id)->orWhere('from_wallet', $id))->exists();
+            if ($inUse) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This wallet has transactions in its history, so it cannot be deleted.'], 422);
+            }
             VisaWallets::where("id",$id)->where('resort_id', $this->resort->resort_id)->delete();
             DB::commit();
             return response()->json([

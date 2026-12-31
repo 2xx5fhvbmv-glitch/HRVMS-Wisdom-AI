@@ -23,6 +23,9 @@ class ContractResponseController extends Controller
     /** Thrown inside accept()'s transaction when the applicant's email already belongs to a live login. */
     private const EMAIL_IN_USE = 'contract_email_in_use';
     private const NO_PLACEMENT = 'contract_no_approved_vacancy';
+    /** TA audit H9: refused the same way (rolled back, HR told, candidate told) instead of "accepted" with no employee. */
+    private const USER_LIMIT = 'contract_user_limit_reached';
+    private const ALREADY_EMPLOYEE = 'contract_already_employee';
 
     public function show($token)
     {
@@ -88,6 +91,11 @@ class ContractResponseController extends Controller
         if ($stale = $this->staleResponse($contract, $token)) {
             return $stale;
         }
+        // TA audit C1 (reviewer): the applicant's personal data was removed (consent refused / retention ended), so
+        // no employee can be made from it (it would get a blank email and passport).
+        if (Applicant_form_data::where('id', $contract->applicant_id)->whereNotNull('data_purged_at')->exists()) {
+            return $this->noLongerValid($token);
+        }
 
         DB::beginTransaction();
         try {
@@ -131,6 +139,13 @@ class ContractResponseController extends Controller
             DB::rollBack();
             if ($e->getMessage() === self::NO_PLACEMENT) {
                 $this->notifyHrNoPlacement($contract);
+                return redirect()->route('resort.contract.show', $token)
+                    ->with('error', 'We could not complete your acceptance right now. HR has been notified and will contact you.');
+            }
+            if (in_array($e->getMessage(), [self::USER_LIMIT, self::ALREADY_EMPLOYEE], true)) {
+                $this->notifyHrNotCreated($contract, $e->getMessage() === self::USER_LIMIT
+                    ? 'the organization has reached its user limit'
+                    : 'their email already belongs to an existing employee');
                 return redirect()->route('resort.contract.show', $token)
                     ->with('error', 'We could not complete your acceptance right now. HR has been notified and will contact you.');
             }
@@ -213,7 +228,7 @@ class ContractResponseController extends Controller
         $limitError = Common::employeeLimitError($contract->resort_id);
         if ($limitError) {
             \Log::warning("Contract accept: employee not created for applicant {$contract->applicant_id} — {$limitError}");
-            return null;
+            throw new \DomainException(self::USER_LIMIT);
         }
 
         // Verify-2 L8: same rule as every other hire path — only a vacancy that finished its approval chain, rank
@@ -236,7 +251,10 @@ class ContractResponseController extends Controller
             'position_rank' => $hireRank,
             'dept_id'       => $placement['dept_id'],
             'division_id'   => DB::table('resort_departments')->where('id', $placement['dept_id'])->value('division_id'),
-            'reporting_to'  => $placement['vacancy']->reporting_to ?? null,
+            // TA audit H10: only a manager of this organization (legacy vacancies may hold another one's id).
+            'reporting_to'  => !empty($placement['vacancy']->reporting_to)
+                ? Employee::where('id', $placement['vacancy']->reporting_to)->where('resort_id', $contract->resort_id)->value('id')
+                : null,
         ];
 
         // Generate Employee ID (next sequential per resort, prefix-aware).
@@ -245,19 +263,6 @@ class ContractResponseController extends Controller
         // Look up country name for nationality
         $countryName = DB::table('countries')->where('id', $applicant->country)->value('name');
 
-        // Validate joining date
-        $joiningDate = null;
-        if ($applicant->Joining_availability) {
-            try {
-                $joiningDate = Carbon::parse($applicant->Joining_availability)->format('Y-m-d');
-                if ($joiningDate === '0000-00-00' || $joiningDate === '-0001-11-30') {
-                    $joiningDate = null;
-                }
-            } catch (\Exception $e) {
-                $joiningDate = null;
-            }
-        }
-
         // Get basic salary and allowances from budget/existing employees
         $vacantBudget = DB::table('resort_vacant_budget_costs')
             ->where('position_id', $vacancy->position_id ?? 0)
@@ -265,6 +270,20 @@ class ContractResponseController extends Controller
             ->first();
         $basicSalary = ($vacantBudget && $vacantBudget->basic_salary > 0) ? $vacantBudget->basic_salary : null;
         $salaryCurrency = 'USD';
+        // Audit M6 H12: the vacancy's own salary first, as OnboardingController::convertApplicant does.
+        if ((float) ($placement['vacancy']->salary ?? 0) > 0) {
+            $basicSalary = $placement['vacancy']->salary;
+            $salaryCurrency = in_array($placement['vacancy']->amount_unit ?? null, ['USD', 'MVR'], true) ? $placement['vacancy']->amount_unit : 'USD';
+        }
+
+        // TA audit C2 (rule 4): the saved Salary Allocation is the contract salary, in the allocation's own currency;
+        // it wins over the budget / vacancy / reference-employee figures above and below.
+        $allocation = \App\Models\ApplicantSalaryAllocation::where('applicant_id', $applicant->id)
+            ->where('resort_id', $contract->resort_id)->first();
+        if ($allocation && (float) $allocation->basic_salary > 0) {
+            $basicSalary = $allocation->basic_salary;
+            $salaryCurrency = in_array($allocation->currency, ['USD', 'MVR'], true) ? $allocation->currency : 'USD';
+        }
 
         // If vacant budget has no salary, check existing employees in same position
         $referenceEmployee = null;
@@ -301,8 +320,8 @@ class ContractResponseController extends Controller
         if ($existingAdmin) {
             $existingEmployee = Employee::withTrashed()->where('Admin_Parent_id', $existingAdmin->id)->first();
             if ($existingEmployee && !$existingEmployee->trashed()) {
-                // Active employee already exists — skip
-                return null;
+                // Active employee already exists — refused (TA audit H9), never "accepted" with no new employee.
+                throw new \DomainException(self::ALREADY_EMPLOYEE);
             }
             // If soft-deleted employee exists, remove it so we can create fresh
             if ($existingEmployee && $existingEmployee->trashed()) {
@@ -351,6 +370,7 @@ class ContractResponseController extends Controller
             'Admin_Parent_id' => $resortAdmin->id,
             'resort_id' => $contract->resort_id,
             'Emp_id' => $empId,
+            'applicant_id' => $applicant->id,   // audit M6 H12: the link convertApplicant matches on
             'title' => $applicant->gender == 'male' ? 'Mr.' : 'Ms.',
             'is_employee' => 1,
             'Dept_id' => $vacancy->dept_id ?? null,
@@ -363,11 +383,13 @@ class ContractResponseController extends Controller
             'dob' => $applicant->dob,
             'marital_status' => $applicant->marital_status,
             'passport_number' => $applicant->passport_no,
-            'joining_date' => $joiningDate,
+            // Rule 11 (audit M6 H12): HR sets the real joining date when activating.
+            'joining_date' => null,
             'basic_salary' => $basicSalary,
             'basic_salary_currency' => $salaryCurrency,
             'present_address' => trim(($applicant->address_line_one ?? '') . ', ' . ($applicant->address_line_two ?? '') . ', ' . ($applicant->city ?? '') . ', ' . ($applicant->state ?? '') . ', ' . ($applicant->pin_code ?? '') . ', ' . ($countryName ?? ''), ', '),
-            'status' => 'Active',
+            // Rule 11 (audit M6 H12): Onboarding (not paid, not counted) until HR activates.
+            'status' => 'Onboarding',
             'created_by' => $contract->sent_by,
             'modified_by' => $contract->sent_by,
         ]);
@@ -512,6 +534,25 @@ class ContractResponseController extends Controller
             }
         }
 
+        // TA audit C2 (rule 4): the allocation's allowances replace any copied from the budget / a reference employee.
+        $allocatedAllowances = $allocation && is_array($allocation->allowances) ? $allocation->allowances : [];
+        if ($allocatedAllowances) {
+            DB::table('employees_allowance')->where('employee_id', $employee->id)->delete();
+            foreach ($allocatedAllowances as $al) {
+                if (empty($al['resort_budget_cost_id']) || (float) ($al['value'] ?? 0) <= 0) {
+                    continue;
+                }
+                DB::table('employees_allowance')->insert([
+                    'employee_id' => $employee->id,
+                    'allowance_id' => (int) $al['resort_budget_cost_id'],
+                    'amount' => (float) $al['value'],
+                    'amount_unit' => $salaryCurrency,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+        }
+
         // Send welcome email with credentials
         $this->sendWelcomeEmail($applicant, $resort, $plainPassword);
 
@@ -551,6 +592,25 @@ class ContractResponseController extends Controller
             );
         } catch (\Throwable $e) {
             \Log::warning('Contract accept: HR email-in-use notice failed: ' . $e->getMessage());
+        }
+    }
+
+    /** TA audit H9: the acceptance was refused (user limit / already an employee); nothing was saved. */
+    private function notifyHrNotCreated($contract, string $why): void
+    {
+        try {
+            $applicant = Applicant_form_data::find($contract->applicant_id);
+            $name = trim(($applicant->first_name ?? '') . ' ' . ($applicant->last_name ?? '')) ?: 'A candidate';
+            Common::notifyEmployees(
+                $contract->resort_id,
+                Common::getResortHrEmployeeIds($contract->resort_id),
+                'Contract acceptance blocked',
+                $name . ' tried to accept their contract, but ' . $why . ', so no employee was created. Sort this out and resend the contract.',
+                'Talent Acquisition',
+                $contract->id
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Contract accept: HR not-created notice failed: ' . $e->getMessage());
         }
     }
 
@@ -610,7 +670,7 @@ class ContractResponseController extends Controller
                 <p>Thank you for accepting the contract. Please find your employment contract below.</p>
                 <table style='width:100%;border-collapse:collapse;margin:16px 0;'>
                     <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Position</td><td style='padding:8px;border:1px solid #ddd;'>" . ($vacancy ?? '-') . "</td></tr>
-                    <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Resort</td><td style='padding:8px;border:1px solid #ddd;'>{$resortName}</td></tr>
+                    <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Organization</td><td style='padding:8px;border:1px solid #ddd;'>{$resortName}</td></tr>
                 </table>
                 <p><a href='{$downloadLink}' target='_blank' style='display:inline-block;padding:12px 24px;background:#004552;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;'>Download Contract</a></p>
                 <p>&nbsp;</p>

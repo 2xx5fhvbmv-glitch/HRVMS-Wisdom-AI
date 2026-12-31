@@ -165,7 +165,7 @@ class OnboardingService
             ->leftJoin('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
             ->where('e.resort_id', $employee->resort_id)->where('e.Dept_id', $employee->Dept_id)
             ->where('e.status', 'Active')->where('e.id', '!=', $employee->id)
-            ->orderBy('e.rank')->orderBy('ra.first_name')
+            ->orderBy('e.rank')->orderBy('ra.first_name')->orderBy('e.id')   // fixed order: the concierge caches on this text
             ->get(['e.id', 'e.Emp_id', 'e.Admin_Parent_id', 'ra.first_name', 'ra.last_name', 'ra.gender', 'ra.personal_phone', 'rp.position_title'])
             ->map(fn ($r) => [
                 'id' => $r->id, 'emp_id' => $r->Emp_id, 'name' => trim($r->first_name . ' ' . $r->last_name), 'gender' => $r->gender,
@@ -185,6 +185,7 @@ class OnboardingService
             ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('resort_departments as rd', 'rd.id', '=', 'e.Dept_id')
             ->whereIn('aa.available_a_id', $units)->where('e.resort_id', $employee->resort_id)->where('e.id', '!=', $employee->id)
+            ->orderBy('e.id')
             ->get(['e.id', 'e.Emp_id', 'e.Admin_Parent_id', 'ra.first_name', 'ra.last_name', 'ra.gender', 'aa.BedNo', 'rd.name as department'])
             ->map(fn ($r) => [
                 'id' => $r->id, 'emp_id' => $r->Emp_id, 'name' => trim($r->first_name . ' ' . $r->last_name), 'gender' => $r->gender,

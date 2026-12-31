@@ -30,6 +30,9 @@ class SecurityAuditRemainingItemsTest extends TestCase
     private function web(Employee $e)
     {
         $this->app['auth']->forgetGuards();
+        foreach ($this->app['router']->getRoutes()->getRoutes() as $route) {
+            $route->flushController();   // controllers read the user in their constructor
+        }
         return $this->withServerVariables(['HTTPS' => 'on'])->actingAs($this->admin($e), 'resort-admin');
     }
 
@@ -95,17 +98,25 @@ class SecurityAuditRemainingItemsTest extends TestCase
         ];
     }
 
-    public function test_sos_live_actions_denied_for_hr_and_ordinary_users()
+    public function test_sos_live_actions_denied_for_ordinary_users_and_for_the_hr_head_until_escalated()
     {
-        $hr = Employee::whereIn('id', Common::getResortHrEmployeeIds(self::RESORT))->where('status', 'Active')->first();
-        $ordinary = $this->active([])->whereIn('rank', [5, 6])->first();
-        $viewers = array_filter(['HR' => $hr, 'ordinary' => $ordinary]);
-        if (!$viewers) $this->markTestSkipped('no viewers');
-        foreach ($viewers as $label => $emp) {
-            foreach ($this->sosCalls() as $name => $call) {
-                $this->assertSame(403, $call($this->web($emp))->status(), "$label → $name");
-            }
+        $insiders = array_merge(Common::sosApproverIds(self::RESORT), Common::sosHrHeadIds(self::RESORT));
+        $ordinary = $this->active([])->whereIn('rank', [5, 6])->whereNotIn('id', $insiders)->first();
+        foreach ($ordinary ? $this->sosCalls() : [] as $name => $call) {
+            $this->assertSame(403, $call($this->web($ordinary))->status(), "ordinary → $name");
         }
+
+        // SOS rule 2: the HR head gets approve rights only once the alert has escalated.
+        $hrHead = Employee::whereIn('id', array_diff(Common::sosHrHeadIds(self::RESORT), Common::sosApproverIds(self::RESORT)))->first();
+        $sos = DB::table('sos_history')->where('resort_id', self::RESORT)->whereNull('deleted_at')->orderByDesc('id')->value('id');
+        if (!$hrHead || !$sos) $this->markTestSkipped('no HR head or SOS');
+        DB::table('sos_history')->where('id', $sos)->update(['status' => 'Pending', 'escalated_at' => null]);
+        $decide = fn() => $this->web($hrHead)->postJson(route('sos.emergency.update.status'), ['sos_id' => $sos, 'type' => 'Drilled']);
+        $decide()->assertForbidden();
+        $this->assertSame('Pending', DB::table('sos_history')->where('id', $sos)->value('status'));
+        DB::table('sos_history')->where('id', $sos)->update(['escalated_at' => now()]);
+        $decide()->assertOk();
+        $this->assertSame('Drill-Active', DB::table('sos_history')->where('id', $sos)->value('status'));
     }
 
     public function test_sos_live_actions_allowed_for_security_manager()
@@ -155,6 +166,7 @@ class SecurityAuditRemainingItemsTest extends TestCase
     {
         $req = $this->maintenanceRequest();
         if (!$req) $this->markTestSkipped('no maintenance request');
+        DB::table('maintanace_requests')->where('id', $req->id)->update(['Status' => 'pending']);   // editable only until HR acts on it
         $raiser = Employee::find($req->Raised_By);
         Passport::actingAs($this->admin($raiser), [], 'api');
 

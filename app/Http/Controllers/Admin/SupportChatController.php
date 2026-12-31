@@ -46,7 +46,7 @@ class SupportChatController extends Controller
 
         $messages = SupportChatMessage::where('support_id', base64_decode($support_id))->orderBy('created_at', 'asc')->get();
         
-        return response()->json($messages,$support);
+        return response()->json($messages);
     }
 
     public function sendMessage(Request $request)
@@ -62,11 +62,8 @@ class SupportChatController extends Controller
 
         $validatedData = $request->validate([
             'support_id' => 'required|exists:support,id',
-            'receiverId' => 'nullable',
-            'receiverType' => 'nullable|string',
-            'receiver_name' => 'nullable|string',
-            'receiver_image' => 'nullable|string',
-            'message' => 'nullable|string',
+            // Receiver fields come from the ticket below, not the form (M6).
+            'message' => 'nullable|required_without:attachments|string',
             'attachments.*' => 'nullable|file|max:51200|mimes:jpg,jpeg,png,gif,webp,heic,heif,pdf,doc,docx,xls,xlsx,csv,txt,mp4,mov'
         ]);
 
@@ -91,11 +88,11 @@ class SupportChatController extends Controller
             ]);
         }
         $validatedData['receiverId']     = $resolvedReceiverId ?: 0;
-        $validatedData['receiverType']   = $validatedData['receiverType'] ?: 'employee';
-        $validatedData['receiver_name']  = $validatedData['receiver_name']
-            ?: trim(optional($support->createdBy)->first_name . ' ' . optional($support->createdBy)->last_name)
+        $validatedData['receiverType']   = 'employee';
+        $validatedData['receiver_name']  = trim(optional($support->createdBy)->first_name . ' ' . optional($support->createdBy)->last_name)
             ?: 'Customer';
-        $validatedData['receiver_image'] = $validatedData['receiver_image'] ?: '';
+        $validatedData['receiver_image'] = '';
+        $validatedData['message']        = $validatedData['message'] ?? ''; // column is NOT NULL
         $uploadedFiles = []; 
 
         if ($request->hasFile('attachments')) {
@@ -135,6 +132,9 @@ class SupportChatController extends Controller
             $message->attachment = json_encode($uploadedFiles);
             $message->save();
         }
+
+        // Tell the person who raised the ticket (in-app + push) (H4).
+        $support->notifyOwner('Support Ticket Reply', 'Support replied to your ticket ' . $support->ticketID . '.');
 
         // Send WebSocket event
         broadcast(new NewChatMessage(

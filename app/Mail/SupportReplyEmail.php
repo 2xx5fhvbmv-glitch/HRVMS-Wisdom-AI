@@ -55,14 +55,17 @@ class SupportReplyEmail extends Mailable
                 ->where('message', $this->replyMessage)
                 ->first();
         // dd($support_message);
-        if(optional($support_message)->sender == "admin"){
-            $employeeName = $support->createdBy->first_name . " " . $support->createdBy->last_name;
-            $replyByName = $this->replyBy;
+        $fromAdmin = optional($support_message)->sender == "admin";
+        if($fromAdmin){
+            $employeeName = trim(optional($support->createdBy)->first_name . " " . optional($support->createdBy)->last_name) ?: 'there';
         }
         else{
-            $employeeName = $support->assignedAdmin->first_name . " ".$support->assignedAdmin->last_name;
-            $replyByName = $this->replyBy;
+            // H3: an unassigned ticket's reply goes to the support address — greet the team, don't null-deref.
+            $employeeName = $support->assignedAdmin
+                ? trim($support->assignedAdmin->first_name . " " . $support->assignedAdmin->last_name)
+                : 'Support Team';
         }
+        $replyByName = e($this->replyBy);
        
         // Fetch Email Template
         $emailTemplate = EmailTemplate::find(config('settings.email_template.support_reply_email'));
@@ -79,15 +82,14 @@ class SupportReplyEmail extends Mailable
         $data['body'] = isset($emailTemplate) && $emailTemplate->body != '' ? 
                         $emailTemplate->body : $defaultBody;
 
-        // Replace placeholders with actual values. Reply message is escaped
-        // here — it's printed raw ({!! !!}) by emails.commonEmail below, and
-        // is either an admin's e()-escaped text or an employee's stripped
-        // (but entity-encoded) text; without re-escaping, an entity-encoded
-        // payload decodes right back into live HTML in the recipient's inbox.
+        // Replace placeholders with actual values — everything is printed raw ({!! !!}) by emails.commonEmail.
         $placeholders = ["[Subject]","[Employee Name]", "[Reply Message]", "[Reply By]"];
-        $values = [ $this->ticket->subject,$employeeName, nl2br(e($this->replyMessage)), $replyByName];
+        // M1 / rule 7: the support team's reply is already sanitized to safe formatting
+        // (Support::sanitizeReplyHtml) and is printed as is; an employee's plain text is escaped once.
+        $replyHtml = $fromAdmin ? Support::sanitizeReplyHtml($this->replyMessage) : nl2br(e($this->replyMessage));
+        $values = [ e($this->ticket->subject), e($employeeName), $replyHtml, $replyByName];
 
-        $subject = str_replace($placeholders, $values, $subjectLine);
+        $subject = str_replace($placeholders, [$this->ticket->subject, $employeeName, '', $this->replyBy], $subjectLine); // plain text
         $data['mainbody'] = str_replace($placeholders, $values, $data['body']);
 
         $mail = $this->subject($subject)

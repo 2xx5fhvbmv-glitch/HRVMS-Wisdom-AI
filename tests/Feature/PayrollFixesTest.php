@@ -55,8 +55,10 @@ class PayrollFixesTest extends TestCase
         $this->day('2026-01-02', 'Present');                   // Friday: whole shift is Friday OT
         $this->day('2026-01-06', 'Present');
         $before = $this->fetch();
-        $this->assertSame(2.0, (float) $before['holiday_ot'], 'holiday OT matched (was compared as d M Y against dd-mm-YYYY)');
+        // QA H2: a worked holiday/Friday also earns the 0.5x shift premium, so the bucket holds 2h OT + 6h shift on the holiday.
+        $this->assertSame(8.0, (float) $before['holiday_ot'], 'holiday OT matched (was compared as d M Y against dd-mm-YYYY)');
         $this->assertSame(8.0, (float) $before['friday_ot']);
+        $this->assertGreaterThan(0, (float) $before['fridayOTPay'], 'worked Friday pays the shift premium');
 
         $this->day('2026-01-05', 'HalfDayLeave', null);
         $after = $this->fetch();
@@ -97,7 +99,9 @@ class PayrollFixesTest extends TestCase
     public function test_advance_recovery_counts_interest_once_and_the_report_finds_past_over_recovery()
     {
         $advance = DB::table('payroll_advance')->insertGetId(['employee_id' => $this->empId, 'resort_id' => $this->resortId, 'request_type' => 'Loan',
-            'request_date' => '2025-12-01', 'pourpose' => 'x', 'request_amount' => 1000, 'currency' => 'USD', 'created_at' => now(), 'updated_at' => now()]);
+            'request_date' => '2025-12-01', 'pourpose' => 'x', 'request_amount' => 1000, 'currency' => 'USD',
+            'status' => 'Approved', 'hr_status' => 'Approved', 'finance_status' => 'Approved', 'gm_status' => 'Approved', // QA C2: recovered only once fully approved
+            'created_at' => now(), 'updated_at' => now()]);
         DB::table('payroll_recovery_schedule')->insert(['payroll_advance_id' => $advance, 'employee_id' => $this->empId, 'repayment_date' => '2026-01-05',
             'amount' => 110, 'interest' => 10, 'interest_amount' => 10, 'status' => 'Pending', 'created_at' => now(), 'updated_at' => now()]);
 

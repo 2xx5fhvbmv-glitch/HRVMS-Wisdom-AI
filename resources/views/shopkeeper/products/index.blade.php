@@ -165,8 +165,8 @@
                                 });
                             }
                         },
-                        error: function () {
-                            toastr.error("Something went wrong. Please try again.", "Error", {
+                        error: function (xhr) {
+                            toastr.error((xhr.responseJSON && xhr.responseJSON.msg) || "Something went wrong. Please try again.", "Error", {
                                 positionClass: 'toast-bottom-right'
                             });
                         }
@@ -289,7 +289,9 @@
                     }
                 },
                 error: function(xhr) {
-                    toastr.error("An error occurred while updating the product.", "Error", { positionClass: 'toast-bottom-right'});
+                    var j = xhr.responseJSON || {};
+                    var firstErr = j.errors ? Object.values(j.errors)[0] : null;
+                    toastr.error(j.msg || (firstErr && firstErr[0]) || j.message || "An error occurred while updating the product.", "Error", { positionClass: 'toast-bottom-right'});
                 }
             });
         });

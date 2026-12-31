@@ -179,8 +179,9 @@
                                 window.location.href = "{{ route('shopkeeper.products') }}";
                             }, 2000);
                         },
-                        error: function () {
-                            toastr.error("Saving products failed.", "Error", {
+                        error: function (xhr) {
+                            var j = xhr.responseJSON || {};
+                            toastr.error(j.message || "Saving products failed.", "Error", {
                                 positionClass: 'toast-bottom-right'
                             });
                         }
@@ -300,6 +301,7 @@
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
+                    "Accept": "application/json",
                     "X-CSRF-TOKEN": "{{ csrf_token() }}"
                 },
                 body: JSON.stringify({ products: productsData })
@@ -319,7 +321,7 @@
                     
                 } else {
                     // alert("Failed to save products.");
-                    toastr.error("Failed to save products.", "Error", {
+                    toastr.error(data.message || "Failed to save products.", "Error", {
                         positionClass: 'toast-bottom-right'
                     });
                 }

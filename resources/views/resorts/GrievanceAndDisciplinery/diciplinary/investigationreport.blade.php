@@ -218,7 +218,8 @@
         @endif
 
         {{-- ===== investigation form — two equal-height cards ===== --}}
-        @if($Disciplinary_parent->Assigned !="DeliverToHr" ||  $Disciplinary_parent->status !="resolved")
+        {{-- Audit 2026-12-23 H5/M10: a closed case opens read-only (rule 2: closed means locked). --}}
+        @if(!in_array($Disciplinary_parent->status, ['resolved', 'rejected'], true))
         <form id="investigationReportSubmit" data-parsley-validate>
             @csrf
             <input type="hidden" name="Disciplinary_form_id" value="{{ $Disciplinary_parent->Disciplinary_id}}">

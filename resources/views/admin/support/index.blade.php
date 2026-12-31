@@ -84,6 +84,7 @@
                             <select class="form-control" id="ticket_status">
                                 <option value="New">New</option>
                                 <option value="In Progress">In Progress</option>
+                                <option value="On Hold">On Hold</option>
                                 <option value="Close">Close</option>
                             </select>
                         </div>

@@ -343,14 +343,7 @@ class FetchDataAiController extends Controller
         // while the rate list usually has the country name ("India"). Compare
         // case-insensitively, allowing either side to be a prefix of the other
         // so Indian<->India, Russian<->Russia, Syrian<->Syria all match.
-        $natRaw = strtolower(trim((string) $employee->nationality));
-        $VisaNationality = VisaNationality::where('resort_id', $resortId)
-            ->where(function ($q) use ($natRaw) {
-                $q->whereRaw('LOWER(TRIM(nationality)) = ?', [$natRaw])
-                  ->orWhereRaw("? LIKE CONCAT(LOWER(TRIM(nationality)), '%')", [$natRaw])
-                  ->orWhereRaw("LOWER(TRIM(nationality)) LIKE CONCAT(?, '%')", [$natRaw]);
-            })
-            ->first();
+        $VisaNationality = VisaNationality::rateFor($resortId, $employee->nationality); // exact first, one prefix match only (L6)
         if (!$VisaNationality) return $fail('Please add a Deposit Rate for ' . $employee->nationality);
 
         if (QuotaSlotRenewal::where('employee_id', $employee->id)->first()) {
@@ -367,6 +360,12 @@ class FetchDataAiController extends Controller
         $endMonth = Carbon::create($joiningDate->year, 12, 1);
         $insuranceAmt = 0.00; $workPermitAmt = 0.00; $workPermitMedicalAmt = 0.00; $visaAmt = 0.00;
 
+        // M6: every record of one sync is saved together or not at all. Only the
+        // quota rows were in a transaction, so a failure left the visa, insurance,
+        // work-permit and totals rows behind and a retry created them twice.
+        DB::beginTransaction();
+        try {
+
         $visaIssued = $this->aiDate($fields['Visa Issued Date'] ?? null);
         if ($visaIssued) {
             // Many Expat System work-permit cards have no separate visa section —
@@ -376,6 +375,7 @@ class FetchDataAiController extends Controller
             $visaExpiry = $this->aiDate($fields['Visa Expiry Date'] ?? null)
                 ?? $this->aiDate($fields['Work Permit Expiry Date (Expiry On)'] ?? null);
             if (!$visaExpiry) {
+                DB::rollBack();
                 return $fail('Could not read the Visa Expiry Date from the document. Please upload a clearer scan.');
             }
             $visaAmtCost = $ResortBudgetCost['VISA FEE'] ?? null;
@@ -472,15 +472,15 @@ class FetchDataAiController extends Controller
         $qotaslotAMt     = $ResortBudgetCost['QUOTA SLOT DEPOSIT'] ?? [];
         $qotaslotDeposit = (float) ($qotaslotAMt['amount'] ?? 0.00);
         $quotaCount      = max(1, count($quotaRows));
-        $quotaBase       = floor($qotaslotDeposit / $quotaCount);
-        $quotaLast       = $qotaslotDeposit - ($quotaBase * ($quotaCount - 1));
+        $quotaSplit      = QuotaSlotRenewal::splitDeposit($qotaslotDeposit, $quotaCount); // same split as the renewal (H6)
 
         $sinceJoining = TotalExpensessSinceJoing::create([
             'resort_id'                         => $resortId,
             'employees_id'                      => $employee->id,
             'Deposit_Amt'                       => $VisaNationality->amt ?? 0.00,
-            'Total_work_permit'                 => $workPermitAmt ?? 0.00,
-            'Total_slot_Payment'                => $qotaslotDeposit ?? 0.00,
+            // H10: paid-so-far, set from the Paid rows below (was the scheduled total).
+            'Total_work_permit'                 => 0.00,
+            'Total_slot_Payment'                => 0.00,
             'Total_insurance_Payment'           => $insuranceAmt ?? 0.00,
             'Total_Work_Permit_Medical_Payment' => $workPermitMedicalAmt ?? 0.00,
             'Total_Visa_Payment'                => $visaAmt ?? 0.00,
@@ -504,6 +504,28 @@ class FetchDataAiController extends Controller
             'Ai_extracted_data' => json_encode($xpat),
             'DocumentName'      => 'Other',
         ]);
+
+            foreach (array_values($quotaRows) as $key => $value) {
+                $amt = $quotaSplit[$key] ?? 0;
+                $status = (($value['State'] ?? '') === 'FULLY PAID') ? 'Paid' : 'Unpaid';
+                $dueDate = $this->aiDate($value['DatePaymentDueOn'] ?? null);
+                QuotaSlotRenewal::create([
+                    'resort_id'   => $resortId,
+                    'Due_Date'    => $dueDate ? $dueDate->format('Y-m-d') : null,
+                    'employee_id' => $employee->id,
+                    'Month'       => $dueDate ? $dueDate->format('m') : ($value['Month'] ?? null), // two-digit month (L4)
+                    'Currency'    => 'MVR',
+                    'Amt'         => $amt,
+                    'Status'      => $status,
+                ]);
+            }
+            TotalExpensessSinceJoing::syncFeeTotals((int) $resortId, (int) $employee->id);
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            \Log::error('Visa xpact-sync finalize failed: ' . $e->getMessage());
+            return $fail('Could not save the renewal records. Please try again.');
+        }
 
         // Persist the uploaded source PDFs so they appear under "Documents" on
         // the employee details page (the AI 'Other' blob is excluded from that
@@ -532,29 +554,6 @@ class FetchDataAiController extends Controller
         };
         $storeDoc($xpatFile, 'Xpat_Document');
         $storeDoc($quotaFile, 'Quota_Slot_Fees');
-
-        DB::beginTransaction();
-        try {
-            foreach ($quotaRows as $key => $value) {
-                $amt = ($key === ($quotaCount - 1)) ? $quotaLast : $quotaBase;
-                $status = (($value['State'] ?? '') === 'FULLY PAID') ? 'Paid' : 'Unpaid';
-                $dueDate = $this->aiDate($value['DatePaymentDueOn'] ?? null);
-                QuotaSlotRenewal::create([
-                    'resort_id'   => $resortId,
-                    'Due_Date'    => $dueDate ? $dueDate->format('Y-m-d') : null,
-                    'employee_id' => $employee->id,
-                    'Month'       => $value['Month'] ?? null,
-                    'Currency'    => 'MVR',
-                    'Amt'         => $amt,
-                    'Status'      => $status,
-                ]);
-            }
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            \Log::error('Visa xpact-sync finalize failed: ' . $e->getMessage());
-            return $fail('Could not save the renewal records. Please try again.');
-        }
 
         // Return the employee name so the page can redirect to verify-details
         // pre-filtered to the staff member whose documents were just updated.

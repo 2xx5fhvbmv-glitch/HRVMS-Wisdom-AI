@@ -87,17 +87,13 @@ class OnBoardingController extends Controller
             $EmployeeItineraries->pickup_employee_phone     =   $pickupEmployee->personal_phone ?? '';
             $EmployeeItineraries->pickup_employee_profile   =   $pickupEmployee ? Common::getResortUserPicture($pickupEmployee->Admin_Parent_id) : '';
             $pickupSelfiImage                               =   Employee::where('id', $EmployeeItineraries->pickup_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
-            $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$pickupSelfiImage?->Emp_id;
-            $EmployeeItineraries->pick_up_view_selfie_image =   asset('/' . $dynamic_path . '/' . $pickupSelfiImage?->selfie_image)  ?? '';
+            $EmployeeItineraries->pick_up_view_selfie_image =   $this->selfieUrl($pickupSelfiImage?->selfie_image);
             $EmployeeItineraries->medical_employee_name     =   $medicalEmployee ? "{$medicalEmployee->first_name} {$medicalEmployee->last_name}" : '';
             $EmployeeItineraries->medical_employee_phone    =   $medicalEmployee->personal_phone ?? '';
             $EmployeeItineraries->medical_employee_profile  =   $medicalEmployee ? Common::getResortUserPicture($medicalEmployee->Admin_Parent_id) : '';
 
             $medicalEmpSelfiImage                           =   Employee::where('id', $EmployeeItineraries->accompany_medical_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
-            $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$medicalEmpSelfiImage?->Emp_id;
-            $EmployeeItineraries->medical_view_selfie_image =   asset('/' . $dynamic_path . '/' . $medicalEmpSelfiImage?->selfie_image)  ?? '';
+            $EmployeeItineraries->medical_view_selfie_image =   $this->selfieUrl($medicalEmpSelfiImage?->selfie_image);
 
             // Extracted into shared private helpers — reused as-is by the
             // dedicated Employee-Accommodation and Employee-Key-Contacts
@@ -506,13 +502,7 @@ class OnBoardingController extends Controller
 
                 $name                                   =   $user ? $user->first_name . ' ' . $user->last_name : '';
                 $profile_picture                        =   $user ? Common::getResortUserPicture($user->Admin_Parent_id) : '';
-                $employeeSelfiePath                     =   config('settings.employeeSelfie');
-                $dynamic_path                           =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$user->Emp_id;
-                $pickUpViewSelfieImage                  =   '';
-                
-                if ($user->selfie_image != null || $user->selfie_image != '') {
-                    $pickUpViewSelfieImage              =   asset('/' . $dynamic_path . '/' . $user->selfie_image);
-                }
+                $pickUpViewSelfieImage                  =   $this->selfieUrl($user?->selfie_image);   // audit M6 L3
 
                 // Pickup Task — was gated on arrival_date >= today, so a
                 // still-Pending (never actioned) task whose date had simply
@@ -625,6 +615,12 @@ class OnBoardingController extends Controller
             }
 
             $statusMap = ['approve' => 'Approved', 'reject' => 'Rejected', 'complete' => 'Completed'];
+            // Audit M6 L4: Pending -> Approved / Rejected, then Approved -> Completed only.
+            $current = $itinerary->{$statusColumn} ?: 'Pending';
+            $allowed = ['Pending' => ['approve', 'reject'], 'Approved' => ['complete']];
+            if (!in_array($request->action, $allowed[$current] ?? [], true)) {
+                return response()->json(['success' => false, 'message' => "This task is {$current}; it cannot be " . $statusMap[$request->action] . ' now.'], 422);
+            }
             $itinerary->{$statusColumn} = $statusMap[$request->action];
             $itinerary->save();
 
@@ -752,6 +748,22 @@ class OnBoardingController extends Controller
         
     }
 
+    /**
+     * Audit M6 L3: the selfie link comes from the stored file (File Management child file,
+     * through StorageHelper via Common::GetAWSFile), not an asset() path of an old folder layout.
+     */
+    private function selfieUrl($stored): string
+    {
+        if (empty($stored)) {
+            return '';
+        }
+        $file = json_decode((string) $stored, true);
+        if (is_array($file) && !empty($file['Child_id'])) {
+            return (string) (Common::GetAWSFile($file['Child_id'], $this->resort_id)['NewURLshow'] ?? '');
+        }
+        return \App\Helpers\StorageHelper::exists((string) $stored) ? (string) \App\Helpers\StorageHelper::url((string) $stored) : '';
+    }
+
     public function sendSelfiImage(Request $request)
     {
         if (!Auth::guard('api')->check()) {
@@ -779,19 +791,17 @@ class OnBoardingController extends Controller
                 // "Undefined variable" error before ever reaching AWS.
                 $status     =   Common::AWSEmployeeFileUpload($this->resort_id,$file, $employee->Emp_id,$SubFolder,true);
 
-                if ($status['status'] == false) {
+                // Audit M6 L3: no file id = a failed upload ($filePath was undefined, a 500).
+                if ($status['status'] == false || empty($status['Chil_file_id'])) {
                     return response()->json([
                         'success'   =>  false, 
                         'message'   =>  'File upload failed: ' . ($status['msg'] ?? 'Unknown error')
                     ], 400);
-                } else {
-                    if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id'])) {
-                        $filename   =   $file->getClientOriginalName();
-                        $filePath   =   ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                    }
                 }
-                
-                $storeSelfie->selfie_image = $filePath;
+                $filePath   =   ['Filename' => $file->getClientOriginalName(), 'Child_id' => $status['Chil_file_id']];
+
+                // Stored as JSON (the column is text, an array could not be saved); read back by selfieUrl().
+                $storeSelfie->selfie_image = json_encode($filePath);
                 $storeSelfie->save();
 
                 // Identity-verification content — HR needs to know it's

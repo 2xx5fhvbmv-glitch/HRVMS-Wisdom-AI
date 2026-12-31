@@ -73,15 +73,6 @@ class ConfigurationController extends Controller
                         return 'No QR Code';
                     }
 
-                    // Case 1: File path string (starts with "storage/")
-                    if (is_string($qr) && Str::startsWith($qr, 'storage/')) {
-                        $fullPath = public_path($qr);
-                        dd($fullPath);
-                        if (file_exists($fullPath)) {
-                            return '<img src="' . asset($qr) . '" alt="QR Code" style="width:64px; height:64px;">';
-                        }
-                    }
-
                     // Case 2: Binary data (manually created product)
                     if (is_resource($qr) || is_string($qr)) {
                         try {
@@ -155,8 +146,10 @@ class ConfigurationController extends Controller
     public function store(Request $request)
     {
         $validatedData = $request->validate([
-            'products.*.product_name' => 'required|string|max:255',
-            'products.*.product_price' => 'required|numeric',
+            'products' => 'required|array',
+            'products.*.product_name' => 'required|string|max:255|distinct:ignore_case',
+            // Shop rule 5 / QA H4: price above 0 and at most 10,000.
+            'products.*.product_price' => 'required|numeric|gt:0|max:10000',
             'products.*.currency_type' => 'required|in:USD,MVR',
         ]);
 
@@ -213,6 +206,14 @@ class ConfigurationController extends Controller
             ], 404);
         }
 
+        // Shop rule 7 / QA H3: a product with any purchase is never erased (its purchases are still owed or are history).
+        if (\App\Models\Payment::where('product_id', $product->id)->exists()) {
+            return response()->json([
+                'success' => false,
+                'msg' => 'This product has purchases, so it cannot be deleted.',
+            ], 422);
+        }
+
         $product->delete();
 
         return response()->json([
@@ -225,11 +226,15 @@ class ConfigurationController extends Controller
     {
         $request->validate([
             'name' => 'required|string|max:255',
-            'price' => 'required|numeric',
+            'price' => 'required|numeric|gt:0|max:10000',
             'currency_type' => 'required|in:USD,MVR',
         ]);
 
         $product = Product::where('shopkeeper_id', $this->shopkeeper->id)->findOrFail($id);
+        // Shop rule 5: a product name cannot repeat within a shop.
+        if (Product::where('shopkeeper_id', $this->shopkeeper->id)->where('id', '!=', $product->id)->where('name', $request->name)->exists()) {
+            return response()->json(['success' => false, 'msg' => 'Another product already has this name.'], 422);
+        }
         $product->name = $request->name;
         $product->price = $request->price;
         $product->currency_type = $request->currency_type;
@@ -318,8 +323,9 @@ class ConfigurationController extends Controller
     {
         $validated = $request->validate([
             'products' => 'required|array',
-            'products.*.product_name' => 'required|string|max:255',
-            'products.*.product_price' => 'required|numeric',
+            // Shop rule 5 / QA H4: no repeated name inside one import, price above 0 and at most 10,000.
+            'products.*.product_name' => 'required|string|max:255|distinct:ignore_case',
+            'products.*.product_price' => 'required|numeric|gt:0|max:10000',
             'products.*.currency_type' => 'nullable|in:USD,MVR',
         ]);
 

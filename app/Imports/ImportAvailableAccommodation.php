@@ -98,10 +98,14 @@ class ImportAvailableAccommodation implements  ToModel, WithHeadingRow
                 ]);
 
                 if (isset($parent->id)) {
-                    AvailableAccommodationInvItem::create([
-                        'Available_Acc_id' => $parent->id,
-                        'Item_id' => $item_id,
-                    ]);
+                    if ($item_id) {
+                        AvailableAccommodationInvItem::create([
+                            'Available_Acc_id' => $parent->id,
+                            'Item_id' => $item_id,
+                        ]);
+                        // "In use" = units placed in rooms (accommodation rule 7 / H3): the placed unit counts.
+                        InventoryModule::where('id', $item_id)->where('resort_id', $this->resort->resort_id)->increment('Occupied');
+                    }
 
                     for ($i = 0; $i < $capacity; $i++) {
                         AssingAccommodation::create([

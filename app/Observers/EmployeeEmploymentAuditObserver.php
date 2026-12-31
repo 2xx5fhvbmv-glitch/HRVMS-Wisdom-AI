@@ -132,8 +132,7 @@ class EmployeeEmploymentAuditObserver
             case 'Dept_id':
                 return ResortDepartment::whereKey($value)->value('name') ?? (string) $value;
             case 'Section_id':
-                $s = ResortSection::whereKey($value)->first(['section_title', 'name']);
-                return $s ? ($s->section_title ?? $s->name ?? (string) $value) : (string) $value;
+                return ResortSection::whereKey($value)->value('name') ?? (string) $value;   // resort_sections has no section_title
             case 'division_id':
                 return ResortDivision::whereKey($value)->value('name') ?? (string) $value;
             case 'reporting_to':

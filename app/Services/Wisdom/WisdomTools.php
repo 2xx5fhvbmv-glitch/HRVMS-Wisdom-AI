@@ -2931,11 +2931,12 @@ class WisdomTools
             Log::warning('Wisdom AI policy search failed', ['error' => $e->getMessage()]);
             return ['error' => 'The policy library is not reachable right now, so no company policy or law text could be checked.'];
         }
-        $passages = fn (array $hits) => array_map(fn ($h) => [
+        $passages = fn (array $hits) => array_map(fn ($h) => array_filter([
             'document' => $h['document'] ?? null,
             'page'     => $h['page'] ?? null,
+            'as_of'    => $h['as_of'] ?? null,   // owner rule 8: the law document's "as of" date, when the library has one
             'text'     => mb_strimwidth((string) ($h['text'] ?? ''), 0, 900, '…'),
-        ], $hits);
+        ], fn ($v) => $v !== null), $hits);
 
         return [
             'company_policy_passages' => $passages($found['company_policy'] ?? []),

@@ -129,7 +129,8 @@
                         <span class="sender">{{ $isAdmin ? $adminFullName : $customerFullName }}</span>
                         <span class="time">{{ $timeLabel }}</span>
                       </div>
-                      <div class="body">{!! nl2br(e(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
+                      {{-- Support M1 / rule 7: the support team's reply keeps safe formatting; an employee's text is escaped once. --}}
+                      <div class="body">{!! $msg->sender === 'admin' ? \App\Models\Support::sanitizeReplyHtml(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5)) : nl2br(e(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
                       @if(!empty($atts))
                         <div class="attachments">
                           @foreach($atts as $a)

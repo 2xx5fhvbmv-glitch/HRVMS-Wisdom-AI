@@ -41,12 +41,10 @@ class DashboardController extends Controller
             $shopkeeper_id = $this->shopkeeper->id;
             $tableData = Payment::join('employees as e', 'e.id', '=', 'payments.emp_id')
                 ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-                ->join('products as p', 'p.id', '=', 'payments.product_id')
-                ->where('payments.shopkeeper_id', $shopkeeper_id)
-                ->where(function ($query) {
-                    $query->where('payments.status', '!=','Paid')
-                          ->orWhere('payments.status', '!=','Pending');
-                });
+                // leftJoin: a purchase keeps its own product name (shop rule 7 / QA C1, H3).
+                // QA L2: the old "status != Paid OR status != Pending" was always true; every status is listed.
+                ->leftJoin('products as p', 'p.id', '=', 'payments.product_id')
+                ->where('payments.shopkeeper_id', $shopkeeper_id);
         
             if ($request->filled('month') || $request->filled('year')) {
                 if ($request->filled('month')) {
@@ -78,8 +76,8 @@ class DashboardController extends Controller
                     'ra.first_name',
                     'ra.last_name',
                     'e.Emp_id',
-                    'p.name as product_name',
-                    'p.currency_type as product_currency_type',
+                    DB::raw('COALESCE(payments.product_name, p.name) as product_name'),
+                    'payments.currency as product_currency_type',
                     'ra.profile_picture',
                 ])
                 ->get();
@@ -140,7 +138,8 @@ class DashboardController extends Controller
                         case 'Paid':
                             return '<button class="btn btn-success btn-sm" disabled>Paid</button>';
                         case 'Rejected':
-                            return '<button class="btn btn-warning btn-sm resend-consent" data-id="'.$row->id.'">Resend Consent</button>';
+                            // Rejected is final (shop rule 3 / QA M1): make a new sale if needed.
+                            return '<span class="text-muted">Rejected</span>';
                         default:
                             return '<button class="btn btn-secondary btn-sm" disabled>Unknown</button>';
                     }
@@ -180,6 +179,15 @@ class DashboardController extends Controller
             }
             \Cache::forget($failKey);
         }
+        // QA M5: validate the fields and the photo (same phone rule as HR's shopkeeper form).
+        $fields = \Illuminate\Support\Facades\Validator::make($request->all(), [
+            'name' => 'required|string|max:255',
+            'contact_no' => ['required', 'string', 'regex:/^\+?[0-9]{7,15}$/'],
+            'profile_photo' => 'nullable|image|mimes:jpg,jpeg,png|max:2048',
+        ]);
+        if ($fields->fails()) {
+            return response()->json(['success' => false, 'msg' => $fields->errors()->first(), 'errors' => $fields->errors()], 422);
+        }
         $path_profile_image = config('settings.ShopkeeperProfile_folder');
         DB::beginTransaction();
         try
@@ -203,13 +211,16 @@ class DashboardController extends Controller
 
             if ($request->file('profile_photo'))
             {
-                $fileName = uniqid('shopkeeper_') . '.' . Common::imageExtension($request->profile_photo);
-                Common::uploadFile($request->profile_photo, $fileName, $path_profile_image);
-                if (File::exists(public_path($path_profile_image.'/'.$shopkeeper->profile_photo)))
-                {
-                    File::delete(public_path($path_profile_image.'/'.$shopkeeper->profile_photo));
+                // QA M5: through StorageHelper (Wasabi in production); profile_photo keeps the full path.
+                $file = $request->file('profile_photo');
+                $newPath = $path_profile_image . '/' . $shopkeeper->resort_id . '/' . uniqid('shopkeeper_') . '.' . strtolower($file->getClientOriginalExtension());
+                if (!\App\Helpers\StorageHelper::put($newPath, file_get_contents($file->getRealPath()))) {
+                    throw new \RuntimeException('Profile photo upload failed');
                 }
-                $shopkeeper->profile_photo = $fileName;
+                if ($shopkeeper->profile_photo && str_contains($shopkeeper->profile_photo, '/')) {
+                    \App\Helpers\StorageHelper::delete($shopkeeper->profile_photo);
+                }
+                $shopkeeper->profile_photo = $newPath;
             }
 
             $shopkeeper = $shopkeeper->save();
@@ -252,13 +263,13 @@ class DashboardController extends Controller
                 ->where('shopkeeper_id', $this->shopkeeper->id)
                 ->lockForUpdate()
                 ->firstOrFail();
-            $outstanding = $payment->price - $payment->cash_paid - $payment->payroll_deducted;
+            $outstanding = $payment->price - $payment->cash_paid - $payment->payroll_deducted - (float) $payment->settled_amount;
             if (!in_array($payment->status, ['Consented', 'Partial Paid'], true) || $request->deduction_amt <= 0 || $request->deduction_amt > $outstanding) {
                 return response()->json(['error' => 'Cash can only be recorded on a consented purchase, up to its outstanding amount.'], 422);
             }
 
             $payment->cash_paid += $request->deduction_amt;
-            $payment->status = $payment->cash_paid + $payment->payroll_deducted >= $payment->price ? 'Paid' : 'Partial Paid';
+            $payment->status = $payment->cash_paid + $payment->payroll_deducted + (float) $payment->settled_amount >= $payment->price ? 'Paid' : 'Partial Paid';
             $payment->save();
 
             return response()->json(['success' => 'Cash payment recorded.']);

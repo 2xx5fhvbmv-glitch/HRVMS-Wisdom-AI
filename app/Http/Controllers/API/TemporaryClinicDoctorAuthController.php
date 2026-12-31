@@ -46,8 +46,10 @@ class TemporaryClinicDoctorAuthController extends Controller
                 return response()->json(['success' => false, 'message' => 'Invalid email or password.'], 200);
             }
 
+            // Audit L2: same reply as a wrong password, so the login never confirms the password of a closed account.
             if (!$doctor->isActive()) {
-                return response()->json(['success' => false, 'message' => 'This account has been deactivated or has expired.'], 200);
+                Common::logLoginAttempt('clinic-doctor', $request->email, false, $request);
+                return response()->json(['success' => false, 'message' => 'Invalid email or password.'], 200);
             }
 
             $token = $doctor->createToken('TemporaryClinicDoctorToken')->accessToken;

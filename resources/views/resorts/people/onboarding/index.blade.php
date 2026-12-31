@@ -315,19 +315,19 @@
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_date" class="form-label">FLIGHT DATE <span class="red-mark">*</span></label>
                                         <input type="text" class="form-control datepicker" id="seaplane_date"
-                                            placeholder="Flight Date" name="domestic_flight_date"
+                                            placeholder="Flight Date" name="seaplane_date"
                                             data-parsley-required-message="Please select flight date">
                                     </div>
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_departure_time" class="form-label">DEPARTURE TIME <span class="red-mark">*</span></label>
                                         <input type="time" class="form-control" id="seaplane_departure_time"
-                                            placeholder="Departure Time" name="domestic_departure_time"
+                                            placeholder="Departure Time" name="seaplane_departure_time"
                                             data-parsley-required-message="Please select departure time">
                                     </div>
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_arrival_time" class="form-label">ARRIVAL TIME <span class="red-mark">*</span></label>
                                         <input type="time" class="form-control" id="seaplane_arrival_time"
-                                            placeholder="Arrival Time" name="domestic_arrival_time"
+                                            placeholder="Arrival Time" name="seaplane_arrival_time"
                                             data-parsley-required-message="Please select arrival time">
                                     </div>
                                 </div>

@@ -20,6 +20,7 @@ use App\Models\SOSTeamMemeberModel;
 use App\Models\SOSEmergencyTypesModel;
 use App\Models\SOSChildEmergencyType;
 use App\Models\ResortSiteSettings;
+use App\Models\SOSHistoryModel;
 use Illuminate\Support\Facades\Validator;
 
 class ConfigurationController extends Controller
@@ -44,12 +45,30 @@ class ConfigurationController extends Controller
         // recognition mechanism as EnsureSOSSecurityManagerAccess (mobile's
         // sos.manager middleware) so web and app can't disagree on who
         // counts as the Security Manager.
-        $isMasterAdmin = (int) ($this->resort->is_master_admin ?? 0) === 1;
-        $employee = $this->resort->GetEmployee ?? null;
-        $isSecurityManager = optional(optional($employee)->position)->position_title === 'Security Manager';
-        if (!$isMasterAdmin && !$isSecurityManager) {
+        // SOS rule 1 (audit C2): the named SOS approvers (or, until any are named, a "Security Manager"
+        // titled employee) and master admin — Common::isSosApprover, shared with the app.
+        if (!Common::isSosApprover($this->resort, false)) {
             abort(403, 'Unauthorized action.');
         }
+    }
+
+    /**
+     * SOS rule 7 (audit H9): a team, role, member or emergency type used by an SOS that is not closed
+     * cannot be deleted or changed. Returns the refusal message, or null when it is free to change.
+     */
+    private function usedByOpenSos(string $kind, $id): ?string
+    {
+        $rid = $this->resort->resort_id;
+        $open = SOSHistoryModel::where('resort_id', $rid)->whereNotIn('status', Common::sosClosedStatuses())->pluck('id');
+        if ($open->isEmpty()) return null;
+        $dispatchedTeams = DB::table('child_sos_history')->whereIn('sos_history_id', $open)->select('team_id');
+        $used = match ($kind) {
+            'type'   => SOSHistoryModel::whereIn('id', $open)->where('emergency_id', $id)->exists(),
+            'team'   => DB::table('child_sos_history')->whereIn('sos_history_id', $open)->where('team_id', $id)->exists(),
+            'role'   => SOSTeamMemeberModel::where('resort_id', $rid)->where('role_id', $id)->whereIn('team_id', $dispatchedTeams)->exists(),
+            'member' => SOSTeamMemeberModel::where('resort_id', $rid)->where('id', $id)->whereIn('team_id', $dispatchedTeams)->exists(),
+        };
+        return $used ? 'This ' . ($kind === 'type' ? 'emergency type' : $kind) . ' is in use by an SOS that is still open. Change it after the SOS is closed.' : null;
     }
     /** Audit run-5: null when every posted employee / SOS role / SOS team id belongs to this resort, else an error message. */
     private function foreignSosIds(array $empIds, array $roleIds = [], array $teamIds = []): ?string
@@ -59,7 +78,9 @@ class ConfigurationController extends Controller
             $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
             return count($ids) === DB::table($table)->where('resort_id', $rid)->whereIn('id', $ids)->count();
         };
-        if (!$check('employees', $empIds)) return 'One or more selected employees are not in this organization.';
+        // Audit H7: team members are resort_admins ids (the form's option values, sos_team_members.emp_id and the
+        // dispatch join all use them) — checking them against employees refused real picks and let stray ids through.
+        if (!$check('resort_admins', $empIds)) return 'One or more selected employees are not in this organization.';
         if (!$check('sos_role_management', $roleIds)) return 'One or more selected roles are not in this organization.';
         if (!$check('sos_teams', $teamIds)) return 'The selected team is not in this organization.';
         return null;
@@ -78,7 +99,57 @@ class ConfigurationController extends Controller
         $allTeams = SOSTeamManagementModel::where("resort_id",$this->resort->resort_id)->get();
         $siteSettings = ResortSiteSettings::where("resort_id",$this->resort->resort_id)->first();
 
-        return view('resorts.SOS.configuration.index', compact('page_title', 'Roles', 'getMembers', 'allTeams', 'siteSettings'));
+        // SOS rule 1 (audit C2): approvers are named here (employees.id).
+        $approverChoices = Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
+            ->where('employees.resort_id', $this->resort->resort_id)->where('employees.status', 'Active')
+            ->orderBy('ra.first_name')
+            ->get(['employees.id', 'employees.Emp_id', 'ra.first_name', 'ra.last_name']);
+        $namedApproverIds = DB::table('sos_approvers')->where('resort_id', $this->resort->resort_id)->pluck('employee_id')->map(fn ($id) => (int) $id)->all();
+
+        return view('resorts.SOS.configuration.index', compact('page_title', 'Roles', 'getMembers', 'allTeams', 'siteSettings', 'approverChoices', 'namedApproverIds'));
+    }
+
+    /**
+     * SOS rules 1-2 (audit C2/H2): save the organization's SOS approvers (all are alerted, the first to act wins)
+     * and the escalation delay (minutes before Security staff and the HR head are alerted). An empty list
+     * falls back to "Security Manager"-titled employees (Common::sosApproverIds).
+     */
+    public function SOSApproversStore(Request $request)
+    {
+        $resort_id = $this->resort->resort_id;
+        $validator = Validator::make($request->all(), [
+            'approvers' => 'nullable|array',
+            'approvers.*' => ['integer', Rule::exists('employees', 'id')->where('resort_id', $resort_id)->where('status', 'Active')],
+            'sos_escalation_minutes' => 'required|integer|min:1|max:60',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+
+        $new = array_values(array_unique(array_map('intval', $request->approvers ?? [])));
+        $old = DB::table('sos_approvers')->where('resort_id', $resort_id)->pluck('employee_id')->map(fn ($id) => (int) $id)->all();
+
+        DB::transaction(function () use ($resort_id, $new, $request) {
+            DB::table('sos_approvers')->where('resort_id', $resort_id)->delete();
+            $now = now();
+            DB::table('sos_approvers')->insert(array_map(fn ($id) => [
+                'resort_id' => $resort_id, 'employee_id' => $id, 'created_by' => $this->resort->id, 'created_at' => $now, 'updated_at' => $now,
+            ], $new));
+            ResortSiteSettings::updateOrCreate(['resort_id' => $resort_id], ['sos_escalation_minutes' => (int) $request->sos_escalation_minutes]);
+        });
+
+        try {
+            if ($added = array_diff($new, $old)) {
+                Common::notifyEmployees($resort_id, array_values($added), 'SOS Approver', 'You have been named an SOS approver. You will be alerted to every SOS raised.', 'SOS');
+            }
+            if ($removed = array_diff($old, $new)) {
+                Common::notifyEmployees($resort_id, array_values($removed), 'SOS Approver', 'You are no longer an SOS approver.', 'SOS');
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('SOS approver notification failed: ' . $e->getMessage());
+        }
+
+        return response()->json(['success' => true, 'message' => 'SOS approvers saved.'], 200);
     }
 
     public function EmergencyContactsStore(Request $request)
@@ -86,9 +157,12 @@ class ConfigurationController extends Controller
         $resort_id = $this->resort->resort_id;
 
         $validator = Validator::make($request->all(), [
-            'emergency_police_number' => ['nullable', 'string', 'max:20'],
-            'emergency_fire_number' => ['nullable', 'string', 'max:20'],
-            'emergency_mndf_number' => ['nullable', 'string', 'max:20'],
+            // Audit L4: a dialable number only (digits, optional leading +, spaces/dashes/brackets).
+            'emergency_police_number' => ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9][0-9 \-()]{1,19}$/'],
+            'emergency_fire_number' => ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9][0-9 \-()]{1,19}$/'],
+            'emergency_mndf_number' => ['nullable', 'string', 'max:20', 'regex:/^\+?[0-9][0-9 \-()]{1,19}$/'],
+        ], [
+            'regex' => 'Enter a phone number (digits, +, spaces or dashes only).',
         ]);
 
         if ($validator->fails()) {
@@ -315,7 +389,7 @@ class ConfigurationController extends Controller
             DB::commit();
 
             try {
-                $recipientIds = array_merge($assignedEmpIds, Common::getResortGmEmployeeIds($resort_id));
+                $recipientIds = array_merge($this->employeeIdsForAdmins($assignedEmpIds), Common::getResortGmEmployeeIds($resort_id));
                 Common::notifyEmployees(
                     $resort_id,
                     $recipientIds,
@@ -391,6 +465,7 @@ class ConfigurationController extends Controller
     public function SOSRolesAndPermissionDestory($id)
     {   
         $id = base64_decode($id);
+        if ($msg = $this->usedByOpenSos('role', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
         DB::beginTransaction();
         try
         {
@@ -447,6 +522,7 @@ class ConfigurationController extends Controller
                     'errors' => $validator->errors()
                 ], 422);
             }
+            if ($msg = $this->usedByOpenSos('role', $Main_id)) return response()->json(['success' => false, 'message' => $msg], 422);
 
     
             DB::beginTransaction();
@@ -468,7 +544,7 @@ class ConfigurationController extends Controller
                         ->where('role_id', $Main_id)
                         ->pluck('emp_id')
                         ->all();
-                    $recipientIds = array_merge($affectedEmpIds, Common::getResortGmEmployeeIds($resort_id));
+                    $recipientIds = array_merge($this->employeeIdsForAdmins($affectedEmpIds), Common::getResortGmEmployeeIds($resort_id));
                     Common::notifyEmployees(
                         $resort_id,
                         $recipientIds,
@@ -583,6 +659,7 @@ class ConfigurationController extends Controller
     public function SOSTeamManagementDestory($id)
     {   
         $id = base64_decode($id);
+        if ($msg = $this->usedByOpenSos('team', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
         DB::beginTransaction();
         try
         {
@@ -644,6 +721,7 @@ class ConfigurationController extends Controller
                     'errors' => $validator->errors()
                 ], 422);
             }
+            if ($msg = $this->usedByOpenSos('team', $Main_id)) return response()->json(['success' => false, 'message' => $msg], 422);
 
     
             DB::beginTransaction();
@@ -736,6 +814,7 @@ class ConfigurationController extends Controller
     public function SOSTeamMemberDestory($id)
     {   
         $id = base64_decode($id);
+        if ($msg = $this->usedByOpenSos('member', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
         DB::beginTransaction();
         try
         {
@@ -806,8 +885,7 @@ class ConfigurationController extends Controller
                 'errors' => $validator->errors()
             ], 422);
         }
-
-
+        if ($msg = $this->usedByOpenSos('member', $Main_id)) return response()->json(['success' => false, 'message' => $msg], 422);
 
         DB::beginTransaction();
         try
@@ -951,6 +1029,7 @@ class ConfigurationController extends Controller
                 'errors' => $validator->errors()
             ], 422);
         }
+        if ($msg = $this->usedByOpenSos('team', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
 
         DB::beginTransaction();
         try
@@ -1147,6 +1226,12 @@ class ConfigurationController extends Controller
     public function SOSEmergencyTypesDestory($id)
     {   
         $id = base64_decode($id);
+        if ($msg = $this->usedByOpenSos('type', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
+        // SOS rule 8 (audit H10): incident records are kept 7 years and point at their type — a type with any
+        // history (archived included) cannot be deleted.
+        if (SOSHistoryModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where('emergency_id', $id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This emergency type has SOS history and cannot be deleted. Rename it instead.'], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -1204,6 +1289,7 @@ class ConfigurationController extends Controller
                 'errors' => $validator->errors()
             ], 422);
         }
+        if ($msg = $this->usedByOpenSos('type', $id)) return response()->json(['success' => false, 'message' => $msg], 422);
 
         DB::beginTransaction();
         try
@@ -1271,12 +1357,19 @@ class ConfigurationController extends Controller
             ->whereIn('team_id', $teamIds)->pluck('emp_id')->all();
     }
 
-    // Config-change notice to affected team members + resort GM; never breaks the request.
-    private function notifySosConfig(array $empIds, string $title, string $message, $requestId = null): void
+    /** Team members are stored as resort_admins ids; notifications need this organization's employees.id (audit H8). */
+    private function employeeIdsForAdmins(array $adminIds): array
+    {
+        $adminIds = array_values(array_unique(array_filter(array_map('intval', $adminIds))));
+        return $adminIds ? Employee::where('resort_id', $this->resort->resort_id)->whereIn('Admin_Parent_id', $adminIds)->pluck('id')->map(fn ($id) => (int) $id)->all() : [];
+    }
+
+    // Config-change notice to affected team members (resort_admins ids) + resort GM; never breaks the request.
+    private function notifySosConfig(array $adminIds, string $title, string $message, $requestId = null): void
     {
         try {
             $resort_id = $this->resort->resort_id;
-            Common::notifyEmployees($resort_id, array_merge($empIds, Common::getResortGmEmployeeIds($resort_id)), $title, $message, 'SOS', $requestId);
+            Common::notifyEmployees($resort_id, array_merge($this->employeeIdsForAdmins($adminIds), Common::getResortGmEmployeeIds($resort_id)), $title, $message, 'SOS', $requestId);
         } catch (\Throwable $e) {
             \Log::warning('SOS config notification failed: ' . $e->getMessage());
         }

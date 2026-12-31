@@ -468,7 +468,9 @@
                         @php
                             $storedStatus = explode(',', $status->setting_value ?? ''); // Fetch stored severity levels
                         @endphp
+                        {{-- QA 18-M4: stages are fixed by the system; shown read-only. --}}
                         <form id="saveStatus" data-parsley-validate>
+                        <fieldset disabled>
                             <div class="row g-md-3 g-2 mb-md-3 mb-2">
                                 <div class="col-sm-6">
                                     <div class="form-check">
@@ -538,8 +540,9 @@
                                     </div>
                                 </div>
                             </div>
+                        </fieldset>
                             <div class="card-footer text-end">
-                                <button type="submit" class="btn eb-btn-primary btn-sm">Submit</button>
+                                <small class="text-muted">Stages are fixed by the system and move only through their own actions.</small>
                             </div>
                         </form>
                     </div>

@@ -490,7 +490,7 @@ $('#send-reminder-btn').on('click', function (e) {
     var $btn = $(this).addClass('disabled');
     $.ajax({
         url: url,
-        type: 'GET',
+        type: 'POST',
         success: function (response) {
             if (response && response.success) {
                 toastr.success(response.message || 'Reminder sent.', 'Success', { positionClass: 'toast-bottom-right' });

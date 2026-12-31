@@ -441,8 +441,8 @@ $(document).ready(function () {
                 }, 2000);
             },
             error: function (xhr) {
-                let err = xhr.responseJSON.errors;
-                let msg = Object.values(err).flat().join("\n");
+                let json = xhr.responseJSON || {};
+                let msg = json.errors ? Object.values(json.errors).flat().join("\n") : (json.message || 'Could not schedule the meeting.');
                 toastr.error(msg, "Error", {
                     positionClass: 'toast-bottom-right'
                 });

@@ -139,7 +139,7 @@ class SecurityRound4TalentSettingsTest extends TestCase
         $this->assertSame('unread', DB::table('resort_notifications')->where('id', $theirs)->value('status'));
 
         $this->as('hr')->deleteJson(route('resort.Mark.NotificationDestory', base64_encode($mine)))->assertOk();
-        $this->assertFalse(DB::table('resort_notifications')->where('id', $mine)->exists());
+        $this->assertSame('deleted', DB::table('resort_notifications')->where('id', $mine)->value('status'), 'hidden for the owner, as on the phone');
     }
 
     // N17

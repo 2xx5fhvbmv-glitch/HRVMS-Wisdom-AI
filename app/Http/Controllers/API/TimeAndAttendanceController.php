@@ -335,7 +335,7 @@ class TimeAndAttendanceController extends Controller
 
         try {
 
-            $shiftData                                      =   ShiftSettings::where('resort_id', $user->resort_id)->get();
+            $shiftData                                      =   ShiftSettings::where('resort_id', $user->resort_id)->whereNull('retired_at')->get();
             $response['status']                             =   true;
             $response['message']                            =   'Shift Data';
             $response['shift_data']                         =   $shiftData;
@@ -969,8 +969,12 @@ class TimeAndAttendanceController extends Controller
             $approved_ot_hours                               =   (int) round($approvedOtMinutes / 60);
 
             // Pending OT requests (period) – list for Figma "Pending Requests"
+            // QA M5-H1: a punch's overtime waits as pending employee_overtimes entries (OverTime stays empty until decided).
             $otReqQuery                                      =   ParentAttendace::where('parent_attendaces.resort_id', $resort_id)
-                ->whereNotNull('parent_attendaces.OverTime')
+                ->where(function ($q) {
+                    $q->whereNotNull('parent_attendaces.OverTime')
+                        ->orWhereExists(fn ($e) => $e->from('employee_overtimes')->whereColumn('employee_overtimes.parent_attendance_id', 'parent_attendaces.id')->where('employee_overtimes.status', 'pending'));
+                })
                 ->where(function ($q) {
                     $q->whereNull('parent_attendaces.OTStatus')->orWhereNotIn('parent_attendaces.OTStatus', ['Approved', 'Rejected']);
                 })
@@ -985,7 +989,7 @@ class TimeAndAttendanceController extends Controller
                 'parent_attendaces.id as attendance_id',
                 'parent_attendaces.Emp_id as emp_id',
                 'parent_attendaces.date',
-                'parent_attendaces.OverTime',
+                DB::raw("COALESCE(parent_attendaces.OverTime, (SELECT LEFT(SEC_TO_TIME(SUM(TIME_TO_SEC(eo.total_time))), 5) FROM employee_overtimes eo WHERE eo.parent_attendance_id = parent_attendaces.id AND eo.status = 'pending')) as OverTime"),
                 'parent_attendaces.created_at',
                 't1.first_name',
                 't1.last_name',
@@ -1214,7 +1218,10 @@ class TimeAndAttendanceController extends Controller
             $employeeOTReq                                  =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
                 ->join('parent_attendaces as t3', "t3.Emp_id", "=", "employees.id")
                 ->where('t3.resort_id', $resort_id)
-                ->whereNotNull('t3.OverTime')
+                ->where(function ($q) {   // QA M5-H1: pending employee_overtimes entries count too
+                    $q->whereNotNull('t3.OverTime')
+                        ->orWhereExists(fn ($e) => $e->from('employee_overtimes')->whereColumn('employee_overtimes.parent_attendance_id', 't3.id')->where('employee_overtimes.status', 'pending'));
+                })
                 ->whereNotNull('t3.CheckingTime')
                 ->whereNotNull('t3.CheckingOutTime')
                 ->where(function ($query) {
@@ -1223,7 +1230,7 @@ class TimeAndAttendanceController extends Controller
                 })
                 ->whereBetween('t3.date', [$dateFrom, $dateTo])
                 ->where("t1.resort_id", $resort_id)
-                ->select('t3.id', 't1.first_name', 't1.last_name', 't3.OverTime', 't3.Emp_id', 't3.OTStatus', 't3.CheckingTime', 't3.CheckingOutTime', 't3.DayWiseTotalHours', 't3.created_at as attendance_created_at', 't1.id as admin_id')
+                ->select('t3.id', 't1.first_name', 't1.last_name', DB::raw("COALESCE(t3.OverTime, (SELECT LEFT(SEC_TO_TIME(SUM(TIME_TO_SEC(eo.total_time))), 5) FROM employee_overtimes eo WHERE eo.parent_attendance_id = t3.id AND eo.status = 'pending')) as OverTime"), 't3.Emp_id', 't3.OTStatus', 't3.CheckingTime', 't3.CheckingOutTime', 't3.DayWiseTotalHours', 't3.created_at as attendance_created_at', 't1.id as admin_id')
                 ->get();
             $otExtras                                       =   $this->otApprovalExtras((int) $resort_id, $employeeOTReq, 'id', 'attendance_created_at');
 
@@ -1530,7 +1537,54 @@ class TimeAndAttendanceController extends Controller
         try {
             DB::beginTransaction(); // Start transaction
 
+            // QA M5-H3 (rule 4): the day is the date the shift starts. Arriving after midnight, before the end of
+            // last night's overnight shift that has no attendance yet, is a (late) check-in on that night's shift.
+            $prevDate                                       =   Carbon::parse($date)->subDay()->format('Y-m-d');
+            $prevEntry                                      =   DutyRosterEntry::where('Emp_id', $emp_id)->where('resort_id', $user->resort_id)->whereDate('date', $prevDate)->first();
+            $prevShift                                      =   $prevEntry ? ShiftSettings::where('resort_id', $user->resort_id)->where('id', $prevEntry->Shift_id)->first() : null;
+            if ($prevShift && substr((string) $prevShift->EndTime, 0, 5) < substr((string) $prevShift->StartTime, 0, 5)
+                    && substr($checkInTime, 0, 5) < substr((string) $prevShift->EndTime, 0, 5)
+                    && !ParentAttendace::where('resort_id', $user->resort_id)->where('Emp_id', $emp_id)->whereDate('date', $prevDate)->exists()) {
+                $date                                       =   $prevDate;
+            }
+
+            // QA M5-C1/H10/M2 (rules 3, 6, 7): one attendance row per day. An open punch (also last night's, still
+            // open after midnight) answers "already checked in"; a day already worked, marked by a manager or on
+            // approved leave is refused instead of getting a second row that payroll would pay again.
+            $openPunch                                      =   ParentAttendace::where('resort_id', $user->resort_id)->where('Emp_id', $emp_id)
+                ->whereBetween('date', [Carbon::parse($date)->subDay()->format('Y-m-d'), $date])
+                ->whereNotNull('CheckingTime')->where('CheckingTime', '!=', '')
+                ->where(fn ($q) => $q->whereNull('CheckingOutTime')->orWhere('CheckingOutTime', '')->orWhere('CheckingOutTime', '00:00'))
+                ->whereIn('Status', ['Present', 'On-Time', 'Late'])
+                ->orderByDesc('date')->first();
+            // Reviewer: yesterday's open punch only counts when it is an overnight shift still running — a day
+            // shift someone forgot to close must not block today's check-in (and get closed with today's time).
+            if ($openPunch && Carbon::parse($openPunch->date)->format('Y-m-d') !== $date) {
+                $openShift                                  =   $openPunch->Shift_id ? ShiftSettings::where('resort_id', $user->resort_id)->where('id', $openPunch->Shift_id)->first() : null;
+                if (!$openShift || substr((string) $openShift->EndTime, 0, 5) >= substr((string) $openShift->StartTime, 0, 5)
+                        || substr($checkInTime, 0, 5) >= substr((string) $openShift->StartTime, 0, 5)) {
+                    $openPunch                              =   null;
+                }
+            }
+            if ($openPunch) {
+                DB::rollBack();
+                return response()->json(['status' => true, 'message' => 'Already Checked In Today', 'attendance_data' => [
+                    'parent_attendance_data' => $openPunch,
+                    'child_attendance_data'  => ChildAttendace::where('Parent_attd_id', $openPunch->id)->first(),
+                ]]);
+            }
             $ParentAttendance                               =   ParentAttendace::where('resort_id', $user->resort_id)->where('date', $date)->where('Emp_id', $emp_id)->first();
+            if ($ParentAttendance && !in_array($ParentAttendance->Status, ['HalfDayLeave', 'ShortLeave'], true)) {
+                DB::rollBack();
+                if (in_array($ParentAttendance->Status, ['FullDayLeave', 'Sick'], true)) {
+                    $refusal                                =   'You are on approved leave today. Ask HR to cancel the leave first.';
+                } elseif (empty($ParentAttendance->CheckingTime) || in_array($ParentAttendance->Status, ['Absent', 'DayOff'], true)) {
+                    $refusal                                =   'Your attendance for today has already been marked by your manager. Ask them if anything needs to change.';
+                } else {
+                    $refusal                                =   'You have already checked in and out today. If you came back to work, ask your manager to add the time.';
+                }
+                return response()->json(['status' => false, 'success' => false, 'message' => $refusal], 422);
+            }
 
             // Get employee rank to determine if roster check is required
             // (the employee whose attendance this is — not necessarily the
@@ -1561,13 +1615,18 @@ class TimeAndAttendanceController extends Controller
                 }
             // }
 
-            // Validate: Employee must have a duty roster entry for the specific date
-            // This applies to ALL employees, not just supervisors/line workers
-            if (!$dutyRosterEntry) {
+            // Validate: Employee must have a duty roster entry for the specific date.
+            // QA M5-M7 (rule 11): GM, EXCOM and HOD (and MD / engineering head) without one punch for the record
+            // only — no shift, no overtime, no late mark (the no-roster branch below). Everyone else needs a roster.
+            $isManagementRank                               =   in_array((string) $employeeRank, ['1', '2', '8', '9', '11'], true);
+            if (!$dutyRosterEntry && !$isManagementRank) {
                 DB::rollBack();
                 $response['status']                             =   false;
                 $response['message']                            =   'Employee does not have a duty roster entry for this date. Please contact your HOD first.';
                 return response()->json($response);
+            }
+            if (!$dutyRosterEntry) {
+                $rosterData                                     =   null; // record-only punch, handled by the no-roster branch below
             }
 
             // Only check roster requirement for supervisors and line workers (legacy check)
@@ -1807,8 +1866,10 @@ class TimeAndAttendanceController extends Controller
         $user                                               =   Auth::guard('api')->user();
         $employee                                           =   $user->GetEmployee;
         $attendaceId                                        =   $request->attendace_id;
-        $breakOutTime                                       =   $request->break_out_time;
-        $breakInTime                                        =   $request->break_in_time;
+        // QA M5-M5: break times come from the server clock, like check-in/out (the phone's string could be
+        // 12-hour, carry seconds — "08:30:15" was a 500 — or be set back).
+        $breakOutTime                                       =   Carbon::now()->format('H:i');
+        $breakInTime                                        =   Carbon::now()->format('H:i');
         $flag                                               =   $request->flag;
         $break_id                                           =   $request->break_id;
 
@@ -1832,17 +1893,24 @@ class TimeAndAttendanceController extends Controller
         try {
             DB::beginTransaction();
             if ($flag == 'break_out') {
+                $hasOpenBreak                               =   BreakAttendaces::where('Parent_attd_id', $attendaceId)
+                    ->where(fn ($q) => $q->whereNull('Break_InTime')->orWhere('Break_InTime', ''))->exists();
+                if ($hasOpenBreak) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'A break is already open. End it before starting another.'], 422);
+                }
                 $breakData                                  =   BreakAttendaces::create([
                     'Parent_attd_id'                        =>  $attendaceId,
                     'Break_OutTime'                         =>  $breakOutTime,
                     'OutTime_Location'                      =>  $request->out_time_location,
                 ]);
             } elseif ($flag == 'break_in') {
-                $breakData                                  =   BreakAttendaces::where('Parent_attd_id', $attendaceId)->where('id', $break_id)->whereNotNull('Break_OutTime')->first();
+                $breakData                                  =   BreakAttendaces::where('Parent_attd_id', $attendaceId)->where('id', $break_id)->whereNotNull('Break_OutTime')
+                    ->where(fn ($q) => $q->whereNull('Break_InTime')->orWhere('Break_InTime', ''))->first();
 
                 if (!$breakData) {
                     DB::rollBack();
-                    return response()->json(['success' => false, 'message' => 'Break record not found'], 404);
+                    return response()->json(['success' => false, 'message' => 'No open break was found to end.'], 404);
                 }
 
                 // Get parent attendance to get the date for proper day handling
@@ -1850,8 +1918,9 @@ class TimeAndAttendanceController extends Controller
                 $attendanceDate = $parentAttendance ? $parentAttendance->date : Carbon::today()->format('Y-m-d');
 
                 // Parse break times with date for proper day handling
-                $breakOutDateTime = Carbon::createFromFormat('Y-m-d H:i', $attendanceDate . ' ' . $breakData->Break_OutTime);
-                $breakInDateTime = Carbon::createFromFormat('Y-m-d H:i', $attendanceDate . ' ' . $breakInTime);
+                $attendanceDate = Carbon::parse($attendanceDate)->format('Y-m-d');
+                $breakOutDateTime = Carbon::createFromFormat('Y-m-d H:i', $attendanceDate . ' ' . substr((string) $breakData->Break_OutTime, 0, 5));
+                $breakInDateTime = Carbon::createFromFormat('Y-m-d H:i', $attendanceDate . ' ' . substr((string) $breakInTime, 0, 5));
 
                 // Handle overnight breaks (break in is next day)
                 if ($breakInDateTime->lt($breakOutDateTime)) {
@@ -1872,7 +1941,7 @@ class TimeAndAttendanceController extends Controller
                 $totalBreakTime = sprintf('%02d:%02d', $totalBreakHours, $totalBreakMins);
 
                 // Update break record
-                $breakData->Break_InTime = $request->break_in_time;
+                $breakData->Break_InTime = $breakInTime;
                 $breakData->Total_Break_Time = $totalBreakTime;
                 $breakData->InTime_Location = $request->in_time_location;
                 $breakData->save();
@@ -1928,11 +1997,23 @@ class TimeAndAttendanceController extends Controller
         try {
             DB::beginTransaction(); // Start transaction
 
-            $ParentAttendance                               =   ParentAttendace::where('resort_id', $user->resort_id)->where('date', $date)->where('Emp_id', $emp_id)->where('id', $attendaceId)->first();
+            // QA M5-H3 (rule 4): found by the punch itself, not the phone's date — a check-out after midnight
+            // closes the shift that started the evening before (the row keeps the date the shift started).
+            $ParentAttendance                               =   ParentAttendace::where('resort_id', $user->resort_id)->where('Emp_id', $emp_id)->where('id', $attendaceId)->first();
 
             if (!$ParentAttendance) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Attendance record not found'], 404);
+            }
+            $date                                           =   Carbon::parse($ParentAttendance->date)->format('Y-m-d');
+            // QA M5-M5: a second check-out used to answer success while changing nothing.
+            if (!empty($ParentAttendance->CheckingOutTime) && $ParentAttendance->CheckingOutTime !== '00:00') {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'You have already checked out for this shift.'], 422);
+            }
+            if (empty($ParentAttendance->CheckingTime)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'There is no check-in to close on this attendance day.'], 422);
             }
 
             $outRosterData = $ParentAttendance->roster_id ? DutyRoster::find($ParentAttendance->roster_id) : null;
@@ -1980,7 +2061,7 @@ class TimeAndAttendanceController extends Controller
             $finalWorkMins                                  =   $finalWorkMinutes % 60;
             $finalWorkTime                                  =   sprintf('%02d:%02d', $finalWorkHours, $finalWorkMins);
 
-            if ($ParentAttendance->CheckingOutTime == NULL || $ParentAttendance->CheckingOutTime == '') {
+            if ($ParentAttendance->CheckingOutTime == NULL || $ParentAttendance->CheckingOutTime == '' || $ParentAttendance->CheckingOutTime === '00:00') {
                 // If record exists, update it
                 $ParentAttendance->CheckingOutTime          =   $checkOutTime;
                 $ParentAttendance->DayWiseTotalHours        =   $finalWorkTime;
@@ -2038,7 +2119,8 @@ class TimeAndAttendanceController extends Controller
                         $shiftEndTime, // Shift end time
                         $date, // Date
                         $breakData->toArray(), // Break data
-                        $expectedOvertime // Expected overtime from roster
+                        $expectedOvertime, // Expected overtime from roster
+                        $user->resort_id // break rule + minimum overtime (QA M5-N1)
                     );
 
 
@@ -2157,6 +2239,9 @@ class TimeAndAttendanceController extends Controller
             $attendance->Status = 'Absent';
         }
         $attendance->save();
+        if ($request->decision === 'rejected') {
+            Common::syncAttendanceOvertime($attendance->id, $user->id); // QA M5-C2: an Absent day keeps no approved overtime
+        }
 
         Common::notifyEmployees(
             $user->resort_id,
@@ -2256,16 +2341,28 @@ class TimeAndAttendanceController extends Controller
                 'current_time'     => $now->format('H:i:s'),
                 'current_date'     => $now->format('Y-m-d'),
                 'in_time_location' => $locationPayload,
-                'flag'             => 'Geofence-Auto',
+                'flag'             => 'Geofencing', // QA M5-L1: the column is enum Manual/Geofencing/Biometric ('Geofence-Auto' was stored blank)
             ]);
             return $this->manualCheckIn($syntheticRequest);
         }
 
         // event === 'exit'
+        // QA M5-H3: the open punch, not today's row — after midnight a night shift's row is dated yesterday.
         $parentAttendance = ParentAttendace::where('resort_id', $user->resort_id)
             ->where('Emp_id', $employee->id)
-            ->where('date', $now->format('Y-m-d'))
+            ->whereBetween('date', [$now->copy()->subDay()->format('Y-m-d'), $now->format('Y-m-d')])
+            ->whereNotNull('CheckingTime')->where('CheckingTime', '!=', '')
+            ->where(fn ($q) => $q->whereNull('CheckingOutTime')->orWhere('CheckingOutTime', '')->orWhere('CheckingOutTime', '00:00'))
+            ->orderByDesc('date')
             ->first();
+        // Reviewer: a row from yesterday only when it is an overnight shift — never auto-close a day shift someone
+        // forgot to close yesterday with today's exit time.
+        if ($parentAttendance && Carbon::parse($parentAttendance->date)->format('Y-m-d') !== $now->format('Y-m-d')) {
+            $openShift = $parentAttendance->Shift_id ? ShiftSettings::where('resort_id', $user->resort_id)->where('id', $parentAttendance->Shift_id)->first() : null;
+            if (!$openShift || substr((string) $openShift->EndTime, 0, 5) >= substr((string) $openShift->StartTime, 0, 5)) {
+                $parentAttendance = null;
+            }
+        }
         $hasCheckedOut = $parentAttendance
             && !empty($parentAttendance->CheckingOutTime)
             && $parentAttendance->CheckingOutTime != '00:00';
@@ -2847,6 +2944,9 @@ class TimeAndAttendanceController extends Controller
                                                                     ->select('t3.id as duty_roster_id', 't3.DayOfDate', 't1.first_name', 't1.last_name', 't1.profile_picture', 'employees.id as emp_id', 't2.position_title')
                                                                     ->where('employees.id', $employee_id)
                                                                     ->where('employees.resort_id', $user->resort_id)
+                                                                    // QA M5-M6 (invariant 5): HR/GM see everyone, other leaders their own department only.
+                                                                    ->when(Common::getScopedDepartmentIds($user->GetEmployee) !== null,
+                                                                        fn ($q) => $q->whereIn('employees.Dept_id', Common::getScopedDepartmentIds($user->GetEmployee)))
                                                                     ->get();
 
             $WeekstartDate                                  =   Carbon::now()->startOfWeek();
@@ -3550,10 +3650,21 @@ class TimeAndAttendanceController extends Controller
                 }
 
                 // Update existing row to Present (even if it was Absent or other)
+                // QA M5-M2 (rule 6): a day the employee punched keeps its real times — it can't be marked Present over
+                // them (use edit times), and a status change (Absent, leave, day off) leaves the punch times alone.
+                $ownPunch                                   =   Common::attendanceIsOwnPunch($parentAttendance);
+                if ($ownPunch && $status === 'Present') {
+                    $markResultByEmpId[$empId]              =   [
+                        'emp_id'                            =>  $empId,
+                        'marked'                            =>  false,
+                        'message'                           =>  'The employee already punched in on this day. Correct the times with Edit times instead.',
+                    ];
+                    continue;
+                }
                 $attendanceResortId                         =   (int) $parentAttendance->resort_id;
                 $shiftData                                  =   ShiftSettings::where('resort_id', $attendanceResortId)->where('id', $parentAttendance->Shift_id)->first();
-                $startTime                                  =   $shiftData ? $shiftData->StartTime : ($parentAttendance->CheckingTime ?? '00:00');
-                $endTime                                    =   $shiftData ? $shiftData->EndTime : ($parentAttendance->CheckingOutTime ?? '00:00');
+                $startTime                                  =   $ownPunch ? $parentAttendance->CheckingTime : ($shiftData ? $shiftData->StartTime : ($parentAttendance->CheckingTime ?? '00:00'));
+                $endTime                                    =   $ownPunch ? $parentAttendance->CheckingOutTime : ($shiftData ? $shiftData->EndTime : ($parentAttendance->CheckingOutTime ?? '00:00'));
                 $parentAttendance->CheckingTime             =   $startTime;
                 $parentAttendance->CheckingOutTime          =   $endTime;
                 $parentAttendance->Status                   =   $status;
@@ -3567,6 +3678,9 @@ class TimeAndAttendanceController extends Controller
                     $parentAttendance->OTStatus              =   null;
                     $parentAttendance->OTApproved_By         =   null;
                     EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('notes', Common::MANAGER_OT_NOTE)->where('status', 'pending')->delete();
+                    // QA M5-C2/M2: the punch's own pending overtime goes too, or it could still be approved and paid.
+                    EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('status', 'pending')
+                        ->update(['status' => 'rejected', 'rejection_reason' => 'The day was changed to ' . $status . '.']);
                 }
                 $parentAttendance->save();
                 if ($status === 'Present' && isset($otHoursByEmp[$empId])) {
@@ -3890,10 +4004,15 @@ class TimeAndAttendanceController extends Controller
 
             DB::beginTransaction(); // Start transaction
 
-            $parentAttendance                               =   ParentAttendace::where('resort_id', $resort_id)->whereNotNull('OverTime')->whereNotNull('CheckingTime')->whereNotNull('CheckingOutTime')->where('id', $attendaceId)->where('Status', 'present')->first();
+            // QA M5-H1: a punch now records its overtime as employee_overtimes entries and leaves
+            // parent_attendaces.OverTime empty until decided, so the row can't be required to carry OverTime.
+            $parentAttendance                               =   ParentAttendace::where('resort_id', $resort_id)->where('id', $attendaceId)
+                ->whereIn('Status', ['Present', 'On-Time', 'Late'])->first();
+            $hasPendingEntries                              =   $parentAttendance
+                && EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('status', 'pending')->exists();
 
             // A decision is final: an Approved OT could be flipped to Rejected (or back), re-notifying each time.
-            if ($parentAttendance && in_array($parentAttendance->OTStatus, ['Approved', 'Rejected'], true)) {
+            if ($parentAttendance && !$hasPendingEntries && in_array($parentAttendance->OTStatus, ['Approved', 'Rejected'], true)) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'This overtime has already been ' . strtolower($parentAttendance->OTStatus) . '.'], 422);
             }
@@ -3906,13 +4025,34 @@ class TimeAndAttendanceController extends Controller
                 return response()->json(['success' => false, 'message' => 'You are not authorized to approve this overtime.'], 403);
             }
 
-            if (!$parentAttendance) {
+            if (!$parentAttendance || (!$hasPendingEntries && (empty($parentAttendance->OverTime) || empty($parentAttendance->CheckingOutTime)))) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Overtime record not found.'], 404);
             }
             if ($lockReason = Common::attendanceLockReason($resort_id, $parentAttendance->date)) {   // sprint 3 cut-off lock
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => $lockReason], 422);
+            }
+
+            if ($hasPendingEntries) {
+                // Same path the web overtime screen takes: decide the entries, then sync the day payroll reads.
+                Common::mirrorAttendanceOvertimeDecision($parentAttendance->id, $request->ot_status, $user->id, $request->note);
+                if ($request->ot_status === 'Rejected' && $request->note) {
+                    $parentAttendance->refresh();
+                    $parentAttendance->note = $request->note;
+                    $parentAttendance->save();
+                }
+                $parentAttendance->refresh();
+                DB::commit();
+                $title                                       =   'Overtime ' . $request->ot_status;
+                $message                                     =   'Your overtime request has been ' . strtolower($request->ot_status) . '.'
+                                                                    . ($request->ot_status === 'Rejected' && $request->note ? ' Note: ' . $request->note : '');
+                try {
+                    Common::notifyEmployees($resort_id, [$parentAttendance->Emp_id], $title, $message, 'Attendance', $parentAttendance->id, 'overtime-' . strtolower($request->ot_status));
+                } catch (\Throwable $e) {
+                    \Log::warning('approveRejectOT notify failed: ' . $e->getMessage());
+                }
+                return response()->json(['status' => true, 'message' => 'Over time is ' . $request->ot_status, 'attendance_data' => $parentAttendance]);
             }
 
             $shiftData                                  =   ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();

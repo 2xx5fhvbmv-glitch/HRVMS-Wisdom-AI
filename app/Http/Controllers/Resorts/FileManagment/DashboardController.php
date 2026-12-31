@@ -34,6 +34,10 @@ class DashboardController extends Controller
 
     public function Admin_Dashobard(Request $request)
     {
+        // FM L6: same gate as the HR dashboard (it shows the admin area's folder names and counts).
+        if (Common::checkRouteWisePermission('FileManagment.hr.dashboard', config('settings.resort_permissions.view')) == false) {
+            return abort(403, 'Unauthorized action.');
+        }
         $page_title ="File Managment";
         
         $FolderList = FilemangementSystem::where('resort_id', $this->resort->resort_id)
@@ -214,7 +218,8 @@ class DashboardController extends Controller
         // Mirror of FileManageController@AuditLogsList — was setting
         // ModifiedBy to just the avatar URL with no resort_admins join, so
         // the user's name never appeared in the column.
-        $ChildFiles = AuditLogs::join('child_file_management as t1', 't1.id', '=', 'audit_logs.file_id')
+        // FM H1: left join + the name stored on the row, so deletions stay visible.
+        $ChildFiles = AuditLogs::leftJoin('child_file_management as t1', 't1.id', '=', 'audit_logs.file_id')
         ->leftJoin('resort_admins as ra', 'ra.id', '=', 'audit_logs.created_by')
         ->where('audit_logs.resort_id', $this->resort->resort_id)
         ->whereDate('audit_logs.created_at', Carbon::today())
@@ -222,7 +227,7 @@ class DashboardController extends Controller
         ->limit(20)
         ->groupBy('audit_logs.id')
             ->get([
-                't1.File_Name as FileName',
+                DB::raw("COALESCE(t1.File_Name, audit_logs.file_name) as FileName"),
                 'ra.first_name as ModifierFirstName',
                 'ra.last_name  as ModifierLastName',
                 'audit_logs.*'
@@ -275,8 +280,8 @@ class DashboardController extends Controller
         $existingVersion = FileVersion::join('child_file_management as t1', 't1.id', '=', 'file_versions.file_id')
                                         ->join('resort_admins as t2', 't2.id', '=', 'file_versions.created_by')
                                         ->where('file_versions.resort_id', $this->resort->resort_id)
-                                        ->whereDate('file_versions.created_at', Carbon::today())
-                                        ->orderBy('file_versions.version_number', 'desc')
+                                        // FM M2: the latest 20 versions, not only today's.
+                                        ->orderByDesc('file_versions.id')
                                         ->limit(20)
                                         ->get(['t2.first_name','t2.last_name',
                                         't1.Parent_File_ID',

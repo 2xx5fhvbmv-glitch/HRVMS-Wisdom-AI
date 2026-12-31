@@ -9,6 +9,8 @@ use App\Models\EmployeeAllowance;
 use App\Models\ResortSiteSettings;
 use App\Models\PayrollRecoverySchedule;
 use App\Models\Employee;
+use App\Models\EmployeeLeave;
+use App\Models\LeaveCategory;
 use App\Helpers\Common;
 use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
@@ -31,14 +33,8 @@ class FinalSettlementService
         $cutoffDay = PayrollConfig::where('resort_id', $resortId)->value('cutoff_day') ?? 15;
 
 
-        // Payroll period range
-        if ($lastDay->day >= $cutoffDay) {
-            $payrollStart = $lastDay->copy()->day($cutoffDay);
-            $payrollEnd = $lastDay->copy()->addMonth()->day($cutoffDay - 1);
-        } else {
-            $payrollEnd = $lastDay->copy()->day($cutoffDay - 1);
-            $payrollStart = $lastDay->copy()->subMonth()->day($cutoffDay);
-        }
+        // The payroll period holding the last working day — same window the payroll run uses (cutoff+1 → cutoff).
+        [$payrollStart, $payrollEnd] = Common::payrollPeriodContaining($lastDay, (int) $cutoffDay);
         $payment_mode = $employee->payment_mode;
 
         // ─────────────────────────────────────────────────────────────
@@ -76,30 +72,37 @@ class FinalSettlementService
             ->whereBetween('date', [$effectiveStart, $effectiveEnd])
             ->get();
 
-        // Paid days = Present (with valid check-in) + Day Off — same
-        // definition used by PayrollController::generateReview() at
-        // line 2173, where `earnedSalary = perDay × (presentCount +
-        // dayOffCount)`. Approved paid leaves also count toward paid
-        // days because the resort treats them as worked-equivalent
-        // for salary purposes. Matching this formula keeps the F&F's
-        // Earned Salary number consistent with what would appear in a
-        // payroll run for the same period.
-        $presentWithCheckIn = $attendance->filter(function ($r) {
-            $t = $r->CheckingTime ?? '';
-            $t = is_object($t) ? (string) $t : trim((string) $t);
-            return $r->Status === 'Present' && $t !== '' && !in_array($t, ['00:00', '00:00:00']);
-        });
-        $daysPresent = $presentWithCheckIn->pluck('date')->map(function ($d) {
-            return is_object($d) ? $d->format('Y-m-d') : $d;
-        })->unique()->count();
-        // Day offs come from the roster as well as attendance (nothing writes DayOff attendance rows) —
-        // the same rule the payroll run pays them by (Common::payrollDayMarks).
+        // Paid days by the payroll run's own rules (PayrollController::fetchTimeAttendance): each present-type
+        // row (Present / On-Time / Late / ShortLeave) earns its share of a shift (Common::payrollDayFraction),
+        // a HalfDayLeave row half a day, day offs come from the roster too (Common::payrollDayMarks), and an
+        // approved paid leave day is a full day whether or not an attendance row was written for it.
+        // Was: only Status='Present' with a check-in, so Late / On-Time / half days and paid leave went unpaid.
+        $ymd = fn ($d) => Carbon::parse($d)->format('Y-m-d');
         $rosterContext = Common::payrollRosterContext($resortId, [$employee->id], $effectiveStart->format('Y-m-d'),
             $effectiveEnd->format('Y-m-d'), $attendance->pluck('id'));
-        $daysOff = Common::payrollDayMarks($attendance->all(), $rosterContext, $employee->id)['day_off_dates']->count();
-        // Total paid days for the worked-salary line. Encashment-side
-        // leave is a separate calc and isn't included here.
-        $daysWorked = $daysPresent + $daysOff;
+        $presentRows = $attendance->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'HalfDay']);
+        $daysPresent = $presentRows->sum(fn ($r) => Common::payrollDayFraction($r, $rosterContext));
+        $halfDayRows = $attendance->where('Status', 'HalfDayLeave');
+        $dayOffDates = Common::payrollDayMarks($attendance->all(), $rosterContext, $employee->id)['day_off_dates'];
+        $daysOff = $dayOffDates->count();
+
+        $accounted = $presentRows->toBase()->merge($halfDayRows)->map(fn ($r) => $ymd($r->date))->merge($dayOffDates)->flip();
+        $paidLeaveDates = [];
+        $isPermanent = Common::manningCategory($employee->employment_type ?? '') === 'Permanent';
+        $leaves = EmployeeLeave::where('emp_id', $employee->id)->where('status', 'Approved')
+            ->where('from_date', '<=', $effectiveEnd->format('Y-m-d'))->where('to_date', '>=', $effectiveStart->format('Y-m-d'))->get();
+        foreach ($leaves as $leave) {
+            $paid = $isPermanent
+                ? ((LeaveCategory::find($leave->leave_category_id)->is_paid ?? 'paid') === 'paid')
+                : $leave->is_paid_override === 'paid';
+            if (!$paid) continue;
+            $from = Carbon::parse($leave->from_date)->max($effectiveStart);
+            $to = Carbon::parse($leave->to_date)->min($effectiveEnd);
+            for ($d = $from->copy()->startOfDay(); $d->lte($to); $d->addDay()) {
+                if (!isset($accounted[$d->format('Y-m-d')])) $paidLeaveDates[$d->format('Y-m-d')] = true;
+            }
+        }
+        $daysWorked = round($daysPresent + 0.5 * $halfDayRows->count() + count($paidLeaveDates) + $daysOff, 2);
         // totalDays remains the full payroll-cycle span — it's the
         // denominator MIRA/payroll uses to derive the daily rate from
         // the monthly basic. proratedBasic then = dailySalary * daysWorked
@@ -120,22 +123,39 @@ class FinalSettlementService
        
         $leaveEncashment = round($leaveBalance['total_days'] * $dailySalary, 2);
 
-        $regularOT = $holidayOT = 0;
+        // Overtime the payroll run would pay: approved only (rejected minutes stay in OverTime with
+        // OTStatus='Rejected'), split as the run splits it — Friday, holiday (public / organization holiday or a
+        // day off) and normal. Friday hours are reported inside the holiday bucket at the Friday multiplier.
+        $regularOT = $fridayOT = $holidayOT = 0;
+        $orgHolidays = DB::table('resortholidays')->where('resort_id', $resortId)
+            ->whereBetween('PublicHolidaydate', [$effectiveStart->format('Y-m-d'), $effectiveEnd->format('Y-m-d')])
+            ->pluck('PublicHolidaydate')->map($ymd)->flip();
         foreach ($attendance as $record) {
-            if (!empty($record->OverTime) && str_contains($record->OverTime, ':')) {
-                [$h, $m] = explode(':', $record->OverTime);
-                $hours = (int)$h + ((int)$m / 60);
-                $isHoliday = isset(Common::publicHolidayDates()[date('Y-m-d', strtotime($record->date))]); // stored dd-mm-YYYY
-                $isHoliday ? $holidayOT += $hours : $regularOT += $hours;
+            if (empty($record->OverTime) || !str_contains($record->OverTime, ':')
+                || strtolower(trim((string) ($record->OTStatus ?? ''))) !== 'approved') {
+                continue;
+            }
+            [$h, $m] = explode(':', $record->OverTime);
+            $hours = (int)$h + ((int)$m / 60);
+            $date = $ymd($record->date);
+            if (Carbon::parse($date)->isFriday()) {
+                $fridayOT += $hours;
+            } elseif (isset(Common::publicHolidayDates()[$date]) || isset($orgHolidays[$date]) || $record->Status === 'DayOff') {
+                $holidayOT += $hours;
+            } else {
+                $regularOT += $hours;
             }
         }
 
         $hourlyRate = $basicMVR / ($totalDays * PolicyResolver::get('payroll.ot_hours_per_day', $employee));
         $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+        $mFriday = PolicyResolver::get('payroll.ot_multiplier_friday', $employee);
         $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
         $otVars = ['basic' => $basicMVR, 'days_in_period' => $totalDays, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
         $regularOtAmount = round(Common::otPayFormula($employee, $hourlyRate, $regularOT, $mNormal, $otVars) ?? $regularOT * $hourlyRate * $mNormal, 2);
-        $holidayOtAmount = round(Common::otPayFormula($employee, $hourlyRate, $holidayOT, $mHoliday, $otVars) ?? $holidayOT * $hourlyRate * $mHoliday, 2);
+        $holidayOtAmount = round((Common::otPayFormula($employee, $hourlyRate, $holidayOT, $mHoliday, $otVars) ?? $holidayOT * $hourlyRate * $mHoliday)
+            + (Common::otPayFormula($employee, $hourlyRate, $fridayOT, $mFriday, $otVars) ?? $fridayOT * $hourlyRate * $mFriday), 2);
+        $holidayOT += $fridayOT;
         $totalOtAmount = $regularOtAmount + $holidayOtAmount;
 
         $allowances = EmployeeAllowance::with('allowanceName')
@@ -195,11 +215,11 @@ class FinalSettlementService
                 default => false
             };
             if ($eligible && $grid->ramadan_bonus) {
-                $ramadanBonus = floatval($grid->ramadan_bonus);
+                // Settlement works in MVR; the grid says which currency the bonus is in (MVR by default).
+                $ramadanBonus = floatval($grid->ramadan_bonus) * (($grid->ramadan_bonus_currency ?? 'MVR') === 'USD' ? $conversionRate : 1);
             }
         }
 
-        $pension = round(Common::pensionFormula($employee, $basicMVR, $basicMVR) ?? $basicMVR * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2);
 
         // Allowances prorate by worked days the same way basic salary does.
         // Per HR policy: allowances are monthly entitlements — if the
@@ -218,9 +238,18 @@ class FinalSettlementService
         }
         unset($_row);
 
-        $taxableIncome = $basicMVR + $totalOtAmount + $totalAllowanceProrated + $ramadanBonus - $pension;
-
         $proratedBasic = round($dailySalary * $daysWorked, 2);
+
+        // Pension (rule 12): Maldivians only, on the basic actually paid — the monthly run's rule
+        // (PayrollController::pensionAndEwt). Was 7% of the full monthly basic for everyone, foreigners included.
+        $isLocalEmployee = Common::isLocal($employee);
+        $pension = $isLocalEmployee ? round(Common::pensionFormula($employee, $proratedBasic, $basicMVR)
+            ?? $proratedBasic * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
+        $employerPension = $isLocalEmployee
+            ? round($proratedBasic * ((float) PolicyResolver::get('payroll.pension_employer_rate', $employee) / 100), 2) : 0.0;
+
+        // EWT on what is actually paid (the pro-rated basic), not the full monthly basic.
+        $taxableIncome = max(0, $proratedBasic + $totalOtAmount + $totalAllowanceProrated + $ramadanBonus - $pension);
         $earnedSalary = $proratedBasic + $totalOtAmount + $totalAllowanceProrated + $ramadanBonus + $leaveEncashment;
 
         // ─── Notice Period Charge ──────────────────────────────────
@@ -310,7 +339,9 @@ class FinalSettlementService
             ->join('payroll_advance as pa', 'pa.id', '=', 'rs.payroll_advance_id')
             ->where('pa.employee_id', $employee->id)
             ->where('rs.status', 'Pending')
-            ->select('pa.request_type', 'rs.amount', 'rs.interest_amount')
+            // Payroll QA H11 / rule 2: only advances HR, Finance and GM all approved (same as Common::recoverableInstalments).
+            ->where('pa.hr_status', 'Approved')->where('pa.finance_status', 'Approved')->where('pa.gm_status', 'Approved')
+            ->select('rs.id', 'pa.request_type', 'rs.amount', 'rs.interest_amount', 'pa.currency as advance_currency')
             ->get();
 
         $loanOutstanding    = 0.0;
@@ -319,7 +350,8 @@ class FinalSettlementService
         $advanceCount       = 0;
         foreach ($recoveryRows as $r) {
             $amt = (float) ($r->amount ?? 0); // installment already includes interest_amount — adding it again double-charged
-            $amtMvr = ($currency === 'USD') ? $amt * $conversionRate : $amt;
+            // Payroll QA C2: an instalment is in its advance's own currency (empty = USD), not the salary currency.
+            $amtMvr = (strtoupper((string) ($r->advance_currency ?: 'USD')) === 'USD') ? $amt * $conversionRate : $amt;
             // request_type values seeded by the UI are 'loan' /
             // 'salary_advance' / 'advance' — anything containing 'loan'
             // lands in the loan bucket, the rest fall through to
@@ -333,6 +365,8 @@ class FinalSettlementService
             }
         }
         $recoveryData = $loanOutstanding + $advanceOutstanding;
+        // The instalments this figure covers — final settlement marks exactly these as recovered.
+        $recoveryScheduleIds = $recoveryRows->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
 
         // Attendance-gap signal. When the employee was supposed to work
         // N days inside the payroll period (joining_date or
@@ -356,6 +390,7 @@ class FinalSettlementService
 
         return [
             'pension' => round($pension,2),
+            'employer_pension' => $employerPension,
             'ewt' => round(Common::calculateEWT($taxableIncome, (int) $resortId),2),
             'ewt_enrolled' => $ewtEnrolled,
             'tin_present' => $tinPresent,
@@ -397,6 +432,7 @@ class FinalSettlementService
             'total_ot_amount' => round($totalOtAmount,2),
             'ramadan_bonus' => round($ramadanBonus,2),
             'loan_recovery' => round($recoveryData,2),
+            'recovery_schedule_ids' => $recoveryScheduleIds,
             // Per-bucket recovery breakdown so HR can see how the field
             // was built — useful when the parent advances + loans come
             // from two different modules. Empty totals when nothing's
@@ -787,8 +823,12 @@ class FinalSettlementService
             $pension = Common::isLocal($employee) ? $pay($calc['pension'] ?? 0) : 0.0;
             $tax = $pay($calc['ewt'] ?? 0);
             $loan = $pay($calc['loan_recovery'] ?? 0);
-            $earnings = round($earned + $leaveEncashment, 2);
-            $deductions = round($tax + $pension + $loan + $pay($calc['notice_period_charge_mvr'] ?? 0), 2);
+            $ot = $pay($calc['total_ot_amount'] ?? 0);
+            $notice = $pay($calc['notice_period_charge_mvr'] ?? 0);
+            // Pro-rated allowances, as PayslipController::store saves them — a draft submitted as-is must not drop them.
+            $allowanceRows = collect($calc['allowances'] ?? [])->map(fn ($a) => ['id' => $a['id'], 'amount' => $pay($a['converted_amount'] ?? 0)]);
+            $earnings = round($earned + $ot + $allowanceRows->sum('amount') + $leaveEncashment, 2);
+            $deductions = round($tax + $pension + $loan + $notice, 2);
 
             $settlement = \App\Models\FinalSettlement::create([
                 'employee_id' => $employee->id, 'status' => 'draft',
@@ -796,11 +836,18 @@ class FinalSettlementService
                 'leave_balance' => (float) ($calc['leave_balance'] ?? 0), 'leave_encashment' => $leaveEncashment,
                 'basic_salary' => (float) $employee->basic_salary, 'worked_days' => $calc['worked_days'] ?? null, 'service_charge' => 0,
                 'total_earnings' => $earnings, 'total_deductions' => $deductions, 'net_pay' => round($earnings - $deductions, 2),
+                'earned_salary' => $earned, 'ot_amount' => $ot, 'notice_period_charge' => $notice,
+                'employer_pension' => $pay($calc['employer_pension'] ?? 0),
+                'recovery_schedule_ids' => json_encode($calc['recovery_schedule_ids'] ?? []),
                 'payment_mode' => $employee->payment_mode,
                 'last_working_date' => $resignation->last_working_day ? Carbon::parse($resignation->last_working_day)->toDateString() : null,
                 'doc_date' => Carbon::today()->toDateString(),
                 'reference_no' => 'FS-' . now()->format('Ym') . '-' . str_pad((string) $employee->Emp_id, 4, '0', STR_PAD_LEFT),
             ]);
+            foreach ($allowanceRows as $earn) {
+                \App\Models\FinalSettlementEarnings::create(['final_settlement_id' => $settlement->id, 'earning_id' => $earn['id'],
+                    'amount' => $earn['amount'], 'amount_unit' => $usd ? 'USD' : 'MVR']);
+            }
 
             try {
                 $hrIds = array_filter(array_merge([$resignation->hr_id], (array) Common::getResortHrEmployeeIds($rid)));

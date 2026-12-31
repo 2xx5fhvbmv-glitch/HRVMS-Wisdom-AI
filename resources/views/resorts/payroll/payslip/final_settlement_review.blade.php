@@ -59,7 +59,7 @@
                                 <div class="fsr-m"><div class="fsr-l">Pay Mode</div><div class="fsr-v">{{$finalSettlement->employee->payment_mode}}</div></div>
                                 <div class="fsr-m"><div class="fsr-l">Hire Date</div><div class="fsr-v">{{ \Carbon\Carbon::parse($finalSettlement->employee->joining_date)->format('d M Y') }}</div></div>
                                 <div class="fsr-m"><div class="fsr-l">Last Working Date</div><div class="fsr-v">{{ $lwd ? \Carbon\Carbon::parse($lwd)->format('d M Y') : '—' }}</div></div>
-                                <div class="fsr-m"><div class="fsr-l">Reason</div><div class="fsr-v"><span class="fsr-rpill">{{$finalSettlement->employee->resignation->reason_title->reason}}</span></div></div>
+                                <div class="fsr-m"><div class="fsr-l">Reason</div><div class="fsr-v"><span class="fsr-rpill">{{$finalSettlement->employee?->resignation?->reason_title?->reason ?? '—'}}</span></div></div>
                             </div>
                         </div>
                         <div class="fsr-cr fsr-pcard">
@@ -100,7 +100,7 @@
 
                          All amounts use the SAME currency the F&F page submitted in
                          (MVR for resorts that pay in MVR, USD where stored as USD).
-                         Common::formatCurrency just prefixes the symbol — no
+                         formatRequestCurrency just prefixes the symbol — no
                          conversion happens here. ──────────────────────────────────── --}}
                     @php
                         // Display currency = the employee's basic_salary_currency.
@@ -148,7 +148,8 @@
                         if (is_array($snapshot) && count($snapshot) > 0) {
                             foreach ($snapshot as $b) {
                                 $days = (float) ($b['available_days'] ?? 0);
-                                $amount = $days * $dailySalaryDisplay;
+                                // Saved rows carry the server's amount (encashable days × daily rate, MVR).
+                                $amount = isset($b['amount_mvr']) ? $toDisplay($b['amount_mvr']) : $days * $dailySalaryDisplay;
                                 $leaveDaysSalaryTotal += $amount;
                                 $leaveRows[] = [
                                     'leave_type' => $b['leave_type'] ?? 'Leave',
@@ -196,8 +197,9 @@
                         // actually based on. Older rows predating this column
                         // fall back to the live figure.
                         $workedDays = $finalSettlement->worked_days !== null
-                            ? (int) $finalSettlement->worked_days
-                            : (int) ($calculated['worked_days'] ?? 0);
+                            ? (float) $finalSettlement->worked_days
+                            : (float) ($calculated['worked_days'] ?? 0);
+                        $workedDays = rtrim(rtrim(number_format($workedDays, 2, '.', ''), '0'), '.');
 
                         // Earned Salary (Basic Salary For N Days). Prefer the
                         // HR-submitted value (final_settlements.total_earnings —
@@ -206,9 +208,17 @@
                         // converted to display currency. Was missing entirely
                         // on the old layout (reported as "earned salary is
                         // missing").
-                        $proratedBasic = isset($finalSettlement->total_earnings) && $finalSettlement->total_earnings > 0
-                            ? (float) $finalSettlement->total_earnings
-                            : $toDisplay($calculated['proratedBasic'] ?? 0);
+                        // Settlements saved since the server works the figures out carry earned_salary
+                        // (total_earnings is the whole gross, not the basic for the days).
+                        // A sent or finalized row without it holds the gross: take the other lines off, or they count twice.
+                        $legacyBasic = $finalSettlement->status === 'draft' ? 0 : round((float) $finalSettlement->total_earnings
+                            - (float) $finalSettlement->service_charge - $leaveDaysSalaryTotal - (float) $finalSettlement->earnings->sum('amount'), 2);
+                        $proratedBasic = $finalSettlement->earned_salary !== null
+                            ? (float) $finalSettlement->earned_salary
+                            : ($legacyBasic > 0 ? $legacyBasic : (isset($finalSettlement->total_earnings) && $finalSettlement->total_earnings > 0
+                                ? (float) $finalSettlement->total_earnings
+                                : $toDisplay($calculated['proratedBasic'] ?? 0)));
+                        $otAmount = (float) ($finalSettlement->ot_amount ?? 0);
 
                         // Service Charge — HR submitted via the Earnings card on
                         // the F&F page; was rendered on the wrong side of the
@@ -222,7 +232,9 @@
                         $ewt          = $storedToDisplay($finalSettlement->tax ?? 0);
                         $pension      = $storedToDisplay($finalSettlement->pension ?? 0);
                         $loanRecovery = $storedToDisplay($finalSettlement->loan_payment ?? 0);
-                        $noticeCharge = $toDisplay($calculated['notice_period_charge_mvr'] ?? 0);
+                        $noticeCharge = $finalSettlement->notice_period_charge !== null
+                            ? (float) $finalSettlement->notice_period_charge
+                            : $toDisplay($calculated['notice_period_charge_mvr'] ?? 0);
                     @endphp
 
                     {{-- ─────────── Earnings (left) + Deductions (right) ─────────── --}}
@@ -246,15 +258,24 @@
                                                         <small class="text-muted">(Basic Salary for {{ $workedDays }} day(s))</small>
                                                     </td>
                                                     <td class="text-end">{{ $workedDays }}</td>
-                                                    <td class="text-end">{!! Common::formatCurrency($proratedBasic, $payCurrency) !!}</td>
+                                                    <td class="text-end">{!! Common::formatRequestCurrency($proratedBasic, $payCurrency) !!}</td>
                                                 </tr>
                                                 @php $totalEarnings += $proratedBasic; @endphp
+
+                                                @if($otAmount > 0)
+                                                    <tr>
+                                                        <td>Overtime <small class="text-muted">(approved)</small></td>
+                                                        <td class="text-end">—</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($otAmount, $payCurrency) !!}</td>
+                                                    </tr>
+                                                    @php $totalEarnings += $otAmount; @endphp
+                                                @endif
 
                                                 {{-- Service Charge. --}}
                                                 <tr>
                                                     <td>Service Charge</td>
                                                     <td class="text-end">—</td>
-                                                    <td class="text-end">{!! Common::formatCurrency($serviceCharge, $payCurrency) !!}</td>
+                                                    <td class="text-end">{!! Common::formatRequestCurrency($serviceCharge, $payCurrency) !!}</td>
                                                 </tr>
                                                 @php $totalEarnings += $serviceCharge; @endphp
 
@@ -269,7 +290,7 @@
                                                     <tr>
                                                         <td>{{ $row['leave_type'] }}</td>
                                                         <td class="text-end">{{ number_format($row['days'], 2) }}</td>
-                                                        <td class="text-end">{!! Common::formatCurrency($row['amount'], $payCurrency) !!}</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($row['amount'], $payCurrency) !!}</td>
                                                     </tr>
                                                     @php $totalEarnings += $row['amount']; @endphp
                                                 @empty
@@ -285,7 +306,7 @@
                                                         <tr>
                                                             <td>{{ optional(optional($earnings->earning)->allowanceName)->particulars ?? 'Other Earning' }}</td>
                                                             <td class="text-end">—</td>
-                                                            <td class="text-end">{!! Common::formatCurrency($earnings->amount, $payCurrency) !!}</td>
+                                                            <td class="text-end">{!! Common::formatRequestCurrency($earnings->amount, $payCurrency) !!}</td>
                                                         </tr>
                                                     @endforeach
                                                 @endif
@@ -293,7 +314,7 @@
                                             <tfoot>
                                                 <tr>
                                                     <th colspan="2">Total Earnings</th>
-                                                    <th class="text-end">{!! Common::formatCurrency($totalEarnings, $payCurrency) !!}</th>
+                                                    <th class="text-end">{!! Common::formatRequestCurrency($totalEarnings, $payCurrency) !!}</th>
                                                 </tr>
                                             </tfoot>
                         </table>
@@ -317,7 +338,7 @@
 
                                                 <tr>
                                                     <td>EWHT - Total Taxable Income</td>
-                                                    <td class="text-end">{!! Common::formatCurrency($ewt, $payCurrency) !!}</td>
+                                                    <td class="text-end">{!! Common::formatRequestCurrency($ewt, $payCurrency) !!}</td>
                                                 </tr>
                                                 @php $totalDeductions += $ewt; @endphp
 
@@ -329,7 +350,7 @@
                                                 @if($isMaldivian && $pension > 0)
                                                     <tr>
                                                         <td>MRPS Employee Mandatory Contribution</td>
-                                                        <td class="text-end">{!! Common::formatCurrency($pension, $payCurrency) !!}</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($pension, $payCurrency) !!}</td>
                                                     </tr>
                                                     @php $totalDeductions += $pension; @endphp
                                                 @endif
@@ -337,7 +358,7 @@
                                                 @if($loanRecovery > 0)
                                                     <tr>
                                                         <td>Loan / Salary Advance Recovery</td>
-                                                        <td class="text-end">{!! Common::formatCurrency($loanRecovery, $payCurrency) !!}</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($loanRecovery, $payCurrency) !!}</td>
                                                     </tr>
                                                     @php $totalDeductions += $loanRecovery; @endphp
                                                 @endif
@@ -345,7 +366,7 @@
                                                 @if($noticeCharge > 0)
                                                     <tr>
                                                         <td>Notice Period Charge</td>
-                                                        <td class="text-end">{!! Common::formatCurrency($noticeCharge, $payCurrency) !!}</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($noticeCharge, $payCurrency) !!}</td>
                                                     </tr>
                                                     @php $totalDeductions += $noticeCharge; @endphp
                                                 @endif
@@ -355,7 +376,7 @@
                                                         @php $totalDeductions += $deductions->amount; @endphp
                                                         <tr>
                                                             <td>{{ optional($deductions->deduction)->deduction_name ?? 'Other Deduction' }}</td>
-                                                            <td class="text-end">{!! Common::formatCurrency($deductions->amount, $payCurrency) !!}</td>
+                                                            <td class="text-end">{!! Common::formatRequestCurrency($deductions->amount, $payCurrency) !!}</td>
                                                         </tr>
                                                     @endforeach
                                                 @endif
@@ -363,7 +384,7 @@
                                             <tfoot>
                                                 <tr>
                                                     <th>Total Deductions</th>
-                                                    <th class="text-end" id="totalDeductions">{!! Common::formatCurrency($totalDeductions, $payCurrency) !!}</th>
+                                                    <th class="text-end" id="totalDeductions">{!! Common::formatRequestCurrency($totalDeductions, $payCurrency) !!}</th>
                                                 </tr>
                                             </tfoot>
                         </table>
@@ -402,8 +423,8 @@
                         <div class="fsr-net-left">
                             <div class="fsr-ct"><h2>Net pay</h2></div>
                             <div class="fsr-nline">
-                                <div class="fsr-nrow"><span class="fsr-lbl">Gross Earnings</span><span class="fsr-amt" id="grossEarnings">{!! Common::formatCurrency($totalEarnings, $payCurrency) !!}</span></div>
-                                <div class="fsr-nrow"><span class="fsr-lbl">Total Deductions</span><span class="fsr-amt fsr-red" id="totalDeductions1">− {!! Common::formatCurrency($totalDeductions, $payCurrency) !!}</span></div>
+                                <div class="fsr-nrow"><span class="fsr-lbl">Gross Earnings</span><span class="fsr-amt" id="grossEarnings">{!! Common::formatRequestCurrency($totalEarnings, $payCurrency) !!}</span></div>
+                                <div class="fsr-nrow"><span class="fsr-lbl">Total Deductions</span><span class="fsr-amt fsr-red" id="totalDeductions1">− {!! Common::formatRequestCurrency($totalDeductions, $payCurrency) !!}</span></div>
                             </div>
                             <div class="fsr-words"><b>In words:</b> <span id="netPayWords">{{ $payCurrency }} {{ convertToWords($totalEarnings - $totalDeductions) }} Only</span></div>
                             {{-- Bank Name + Account Number come from the employee's
@@ -436,7 +457,7 @@
                         </div>
                         <div class="fsr-net-hero">
                             <div class="fsr-nh-lab">Total Net Payable</div>
-                            <div class="fsr-nh-big" id="netPayable">{!! Common::formatCurrency($totalEarnings - $totalDeductions, $payCurrency) !!}</div>
+                            <div class="fsr-nh-big" id="netPayable">{!! Common::formatRequestCurrency($totalEarnings - $totalDeductions, $payCurrency) !!}</div>
                             {{-- Lock banner once the settlement is finalized — replaces
                                  the Submit button with a read-only status, preventing
                                  accidental re-finalize (the controller also rejects a

@@ -56,7 +56,7 @@ class DemoLeaveSeeder
     private array $categories;      // leave_type => row
     private array $transport;       // option => id
     private array $budget = [];     // [emp][category id] => [allocated, prorated this year]
-    private array $taken = [];      // [emp][category id][year] => days
+    private array $taken = [];      // [emp][category id][period] => days (period: see period())
     private array $busy = [];       // [emp][Y-m-d] => true
     private array $passChains = [];
     private array $approved = [];   // fully approved leaves, to mark in the attendance
@@ -209,19 +209,22 @@ class DemoLeaveSeeder
         for ($try = 0; $try < 15 && $room > 0; $try++) {
             $from = $earliest->copy()->startOfDay()->addDays(mt_rand(0, $room - 1));
             $to = $from->copy()->addDays($length - 1);
-            if (($from->isFriday() && $length === 1) || $from->year !== $to->year) {
-                continue; // Friday isn't a working day; a leave across New Year would count against both years' balance
+            $period = $this->period($e, $cat, $from);
+            if (($from->isFriday() && $length === 1) || $period !== $this->period($e, $cat, $to)) {
+                continue; // Friday isn't a working day; a leave across two leave years would count against both balances
             }
             if ($this->isLogin($e) && $from->lte($this->today->copy()->addWeek()) && $to->gte($this->today)) {
                 continue; // a demo login is never away this week — the presenter signs in as them
             }
             $days = Common::calculateLeaveWorkingDays($from, $to);
             [$allocated, $prorated] = $this->budget[$e->id][$cat->id];
-            $allowance = $from->year === $this->today->year ? $prorated : $allocated;
-            if ($days < 1 || ($this->taken[$e->id][$cat->id][$from->year] ?? 0) + $days > $allowance || $this->overlaps($e->id, $from, $to)) {
+            $current = $this->period($e, $cat, $this->today);
+            // Annual leave of a work year that hasn't started isn't earned yet.
+            $allowance = $period === $current ? $prorated : ($period > $current && $cat->leave_type === 'Annual Leave' ? 0 : $allocated);
+            if ($days < 1 || ($this->taken[$e->id][$cat->id][$period] ?? 0) + $days > $allowance || $this->overlaps($e->id, $from, $to)) {
                 continue;
             }
-            $this->taken[$e->id][$cat->id][$from->year] = ($this->taken[$e->id][$cat->id][$from->year] ?? 0) + $days;
+            $this->taken[$e->id][$cat->id][$period] = ($this->taken[$e->id][$cat->id][$period] ?? 0) + $days;
             for ($d = $from->copy()->subDay(); $d->lte($to->copy()->addDay()); $d->addDay()) {
                 $this->busy[$e->id][$d->format('Y-m-d')] = true; // a day's gap between two leaves
             }
@@ -229,6 +232,14 @@ class DemoLeaveSeeder
             return true;
         }
         return false;
+    }
+
+    /** The leave year a date counts in, as Common::leaveBucket: work year (from the joining date) for annual leave, else the calendar year. */
+    private function period(object $e, object $cat, Carbon $day): int
+    {
+        return $cat->leave_type === 'Annual Leave' && $e->joining_date
+            ? (int) floor(Carbon::parse($e->joining_date)->startOfDay()->diffInYears($day->copy()->startOfDay(), false))
+            : $day->year;
     }
 
     private function overlaps(int $empId, Carbon $from, Carbon $to): bool

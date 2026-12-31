@@ -91,6 +91,20 @@ class BudgetCostController extends Controller
     }
     public function store_costs(Request $request)
     {
+        // WFP audit M6 (rules 6 and 9): the create path checks what the inline edit already checks — a name, an
+        // amount of 0 or more, status active/inactive, payroll flag yes/no (was copied in as typed: -500, 'banana', 5).
+        $v = \Validator::make($request->all(), [
+            'cost' => 'nullable|string|max:255|required_without:cost_name',
+            'cost_name' => 'nullable|string|max:255',
+            'particulars' => 'nullable|string|max:255',
+            'amount' => 'required|numeric|min:0',
+            'status' => 'required|in:active,inactive',
+            'is_payroll_allowance' => 'nullable|in:0,1',
+        ], ['amount.min' => 'Amount is not accepted negative value', 'cost.required_without' => 'The cost name is required.']);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'message' => $v->errors()->first(), 'errors' => $v->errors()], 422);
+        }
+
         try {
             $resort_id = Auth::guard('resort-admin')->user()->resort_id;
 
@@ -196,6 +210,17 @@ class BudgetCostController extends Controller
             // Scoped — bare findOrFail($id) let any resort-admin delete
             // another resort's budget cost line item.
             $cost = ResortBudgetCost::where('resort_id', Auth::guard('resort-admin')->user()->resort_id)->findOrFail($id);
+            // WFP audit H5 (rule 7): a cost item used by employees' allowances or budget cost settings is kept (the
+            // allowance FK cascaded and silently removed payroll allowances; now RESTRICT, migration 2026_12_31_1401).
+            $inUse = \DB::table('employees_allowance')->where('allowance_id', $cost->id)->exists();
+            foreach (['resort_employee_budget_cost_configurations', 'resort_vacant_budget_cost_configurations', 'resort_vacant_budget_cost_assignments', 'resort_budget_cost_assignments'] as $t) {
+                if (!$inUse && \Schema::hasTable($t) && \Schema::hasColumn($t, 'resort_budget_cost_id')) {
+                    $inUse = \DB::table($t)->where('resort_budget_cost_id', $cost->id)->exists();
+                }
+            }
+            if ($inUse) {
+                return response()->json(['success' => false, 'message' => 'Cannot delete this cost: employees\' allowances or budget settings use it. Make it inactive instead.']);
+            }
             $cost->delete();  // Soft delete if you're using soft deletes, otherwise use forceDelete()
 
             return response()->json(['success' => true, 'message' => 'Cost deleted successfully.']);

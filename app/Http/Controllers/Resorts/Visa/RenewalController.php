@@ -488,15 +488,8 @@ class RenewalController extends Controller
                             // from the payment-request workflow (child_id present).
                             $PaymentRequestChild = $child_id ? PaymentRequestChild::where('employee_id', $emp_id)->where('id', $child_id)->first() : null;
                             if ($PaymentRequestChild) {
-                                $PaymentRequestChild->OngoingSteps = $PaymentRequestChild->OngoingSteps + 1;
-                                if($PaymentRequestChild->OverallSteps == $PaymentRequestChild->OngoingSteps )
-                                {
-                                    $PaymentRequestChild->ChildStatus = 'Complete';
-                                    PaymentRequest::where('id', $PaymentRequestChild->Requested_Id)->update(['Status' => 'Approved']);
-                                }
-                                $PaymentRequestChild->InsuranceShow = 'No';
-                                $PaymentRequestChild->InsuranceStep = 'Yes';
-                                $PaymentRequestChild->save();
+                                // Counts once; completes only when every requested fee is paid (H4).
+                                $PaymentRequestChild->markStepDone('InsuranceShow', 'InsuranceStep');
                             }
                             DB::Commit();
 
@@ -606,15 +599,8 @@ class RenewalController extends Controller
                             // Payment-request bookkeeping only when launched from that workflow.
                             $PaymentRequestChild = $child_id ? PaymentRequestChild::where('employee_id', $emp_id)->where('id', $child_id)->first() : null;
                             if ($PaymentRequestChild) {
-                                $PaymentRequestChild->OngoingSteps = $PaymentRequestChild->OngoingSteps + 1;
-                                if($PaymentRequestChild->OverallSteps == $PaymentRequestChild->OngoingSteps )
-                                {
-                                    $PaymentRequestChild->ChildStatus = 'Complete';
-                                    PaymentRequest::where('id', $PaymentRequestChild->Requested_Id)->update(['Status' => 'Approved']);
-                                }
-                                $PaymentRequestChild->MedicalReportShow = 'No';
-                                $PaymentRequestChild->MedicalReportStep = 'Yes';
-                                $PaymentRequestChild->save();
+                                // Counts once; completes only when every requested fee is paid (H4).
+                                $PaymentRequestChild->markStepDone('MedicalReportShow', 'MedicalReportStep');
                             }
 
 
@@ -708,15 +694,8 @@ class RenewalController extends Controller
                         // Payment-request bookkeeping only when launched from that workflow.
                         $PaymentRequestChild = $child_id ? PaymentRequestChild::where('employee_id', $emp_id)->where('id', $child_id)->first() : null;
                         if ($PaymentRequestChild) {
-                            $PaymentRequestChild->OngoingSteps = $PaymentRequestChild->OngoingSteps + 1;
-                            if($PaymentRequestChild->OverallSteps == $PaymentRequestChild->OngoingSteps )
-                            {
-                                $PaymentRequestChild->ChildStatus = 'Complete';
-                                PaymentRequest::where('id', $PaymentRequestChild->Requested_Id)->update(['Status' => 'Approved']);
-                            }
-                            $PaymentRequestChild->VisaShow = 'No';
-                            $PaymentRequestChild->VisaStep = 'Yes';
-                            $PaymentRequestChild->save();
+                            // Counts once; completes only when every requested fee is paid (H4).
+                            $PaymentRequestChild->markStepDone('VisaShow', 'VisaStep');
                         }
                         DB::Commit();
                    
@@ -858,17 +837,17 @@ class RenewalController extends Controller
                 return response()->json(['success'=>false,'message'=>'Please select a payment type.','status'=>500]);
             }
 
-            // Both Lumpsum and Installment create the SAME 12-month schedule — the
-            // yearly Quota Slot deposit split across 12 months (first month 174, the
-            // remaining 11 share the balance and the last absorbs any rounding so the
-            // rows total the deposit exactly). The Lumpsum option used to create a
-            // SINGLE row, so it never appeared as a 12-month schedule. payment_type is
-            // recorded on each row; how it's settled (all at once vs monthly) is a
-            // payment-time concern.
+            // Both Lumpsum and Installment create the SAME 12-month schedule: the
+            // yearly Quota Slot deposit split by QuotaSlotRenewal::splitDeposit (the
+            // split the Xpat Sync uses; the old fixed first month of 174 gave
+            // negative / zero months for a small or missing deposit). payment_type
+            // is recorded on each row; how it's settled is a payment-time concern.
             $deposit  = (float) ($qotaslotAMt['amount'] ?? 0);
             $unit     = $qotaslotAMt['unit'] ?? 'MVR';
-            $firstAmt = 174;
-            $perMonth = $deposit > $firstAmt ? round(($deposit - $firstAmt) / 11, 2) : 0;
+            if ($deposit <= 0) {
+                return response()->json(['success'=>false,'message'=>'The Quota Slot deposit is not set up in the visa cost settings. Add it before renewing.','status'=>422]);
+            }
+            $split = QuotaSlotRenewal::splitDeposit($deposit, 12);
 
             // Continue from the month after the latest existing row so cycles don't
             // overlap (mirrors the Work Permit renewal).
@@ -883,23 +862,13 @@ class RenewalController extends Controller
                 $dueDay = Carbon::today()->day;
             }
 
-            // Lumpsum = one upfront payment, so every month is created already PAID
-            // with today's payment date. Installment = pay monthly, so rows start
-            // Pending (Unpaid).
-            $isLumpsum    = ($payment_type === 'Lumpsum');
-            $rowStatus    = $isLumpsum ? 'Paid' : 'Unpaid';
-            $rowPaymentDt = $isLumpsum ? Carbon::today()->format('Y-m-d') : null;
-
-            $allocated = 0;
+            // Rule 5 (H5): every month starts Unpaid, Lumpsum included. A payment is
+            // recorded through Mark as Paid with a receipt; it used to be created
+            // already Paid with no receipt and no payer.
             for ($i = 0; $i < 12; $i++) {
-                $monthDate = $anchor->copy()->addMonths($i);
+                $monthDate = $anchor->copy()->addMonthsNoOverflow($i);
                 $day = min($dueDay, $monthDate->copy()->endOfMonth()->day);
                 $due = $monthDate->copy()->day($day);
-
-                if ($i === 0)        { $amt = $firstAmt; }
-                elseif ($i === 11)   { $amt = round($deposit - $allocated, 2); }
-                else                 { $amt = $perMonth; }
-                $allocated += $amt;
 
                 QuotaSlotRenewal::create([
                     'resort_id'    => $this->resort->resort_id,
@@ -907,19 +876,15 @@ class RenewalController extends Controller
                     'employee_id'  => $emp_id,
                     'Month'        => $due->format('m'),
                     'Currency'     => $unit,
-                    'Amt'          => $amt,
+                    'Amt'          => $split[$i],
                     'PaymentType'  => $payment_type,
-                    'Status'       => $rowStatus,
-                    'Payment_Date' => $rowPaymentDt,
+                    'Status'       => 'Unpaid',
+                    'Payment_Date' => null,
                 ]);
             }
 
-            // Track the lifetime slot total (guard against a missing snapshot row).
-            $TotalExpensessSinceJoing = TotalExpensessSinceJoing::where('resort_id', $this->resort->resort_id)->where('employees_id', $emp_id)->first();
-            if ($TotalExpensessSinceJoing) {
-                $TotalExpensessSinceJoing->Total_slot_Payment += $deposit;
-                $TotalExpensessSinceJoing->save();
-            }
+            // H10: the lifetime total is what has been paid, not the deposit scheduled.
+            TotalExpensessSinceJoing::syncFeeTotals((int) $this->resort->resort_id, (int) $emp_id);
 
             return response()->json(['success'=>true,'message'=>"Quota Slot renewed for 12 months ({$payment_type}).",'status'=>200]);
         }
@@ -1305,9 +1270,8 @@ class RenewalController extends Controller
             'type'        => 'required|in:visa,work_permit,slot,insurance',
             'id'          => 'nullable|integer',
             'emp_id'      => 'nullable|integer',
-            'amount'      => 'nullable|numeric',
+            'amount'      => 'nullable|numeric|min:0', // never negative (H5)
             'expiry_date' => 'nullable|date',
-            'status'      => 'nullable|string',
         ]);
 
         // type => [model, amountColumn, dateColumn, statusColumn|null, allowedStatuses]
@@ -1356,9 +1320,8 @@ class RenewalController extends Controller
         if ($request->filled('expiry_date')) {
             $record->{$dateCol} = Carbon::parse($request->expiry_date)->format('Y-m-d');
         }
-        if ($statusCol && $request->filled('status') && in_array($request->status, $allowedStatuses, true)) {
-            $record->{$statusCol} = $request->status;
-        }
+        // Rule 5 (H5): this screen corrects dates and amounts only. A fee becomes
+        // Paid through Mark as Paid, with a receipt number and the payer recorded.
         $wasAdd = !$request->filled('id');
         $record->save();
 

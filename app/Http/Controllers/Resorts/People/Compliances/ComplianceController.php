@@ -1766,37 +1766,9 @@ class ComplianceController extends Controller
           // VisaEnd
 
           // Incident Compliance Start
-               $ministryHours = (int) PolicyResolver::get('compliance.ministry_notify_hours', null, null, $resort->resort_id);
-               $fourtieenEightHoursAgo = Carbon::now()->subHours($ministryHours);
-               $Incidentemployees= array();
-               // Missing resort scope — every resort's compliance run pulled
-               // EVERY resort's severe/high-priority incidents and wrote new
-               // Compliance rows for those other resorts' employees. Same bug
-               // as the People Module block above, just not fixed here yet.
-               $incidents = incidents::with(['Investigation','victim.resortAdmin','victim.position','victim.department'])
-                                   ->where('resort_id', $this->resort->resort_id)
-                                   ->where('priority', 'high')
-                                   ->where('severity', 'Severe')
-                                   ->where('created_at', '<=', $fourtieenEightHoursAgo)
-                                   ->whereHas( 'Investigation', function ($query) use ($fourtieenEightHoursAgo) {
-                                        $query->where('Ministry_notified','No');
-                                   })
-                                    ->get()->map(function ($incident) use(&$Incidentemployees, $ministryHours) 
-                                   {
-                                        $incident->Fullname = $incident->victim->resortAdmin->first_name . ' ' . $incident->victim->resortAdmin->last_name;
-                                        $incident->poistion = $incident->victim->position->position_title;
-                                        $incident->department = $incident->victim->department->name;
-                                             $Incidentemployees[] = [
-                                                            'resort_id' =>$incident->resort_id,
-                                                            'employee_id' => $incident->victims,
-                                                            'module_name' => 'Incident Compliance',
-                                                            'compliance_breached_name' => 'Ministry is not Notified yet',
-                                                            'description' => "High severity incident for {$incident->Fullname} was created more than {$ministryHours} hours ago and ministry has not been notified yet.",
-                                                            'reported_on' => Carbon::now(),
-                                                            'status' => 'Breached'
-                                                       ];
-                                        return $incident;
-                                   });
+               // QA 18-H5/M8: same rule as CheckHourly:IncidentCompliance (shared
+               // helper) — several victims, no investigation row, latest Ministry value.
+               $Incidentemployees = \App\Models\Incidents::ministryBreachRows((int) $this->resort->resort_id);
 
                     if(!empty($Incidentemployees))
                     {

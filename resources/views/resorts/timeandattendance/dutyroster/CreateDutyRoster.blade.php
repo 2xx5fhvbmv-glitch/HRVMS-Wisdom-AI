@@ -3174,7 +3174,7 @@
         updateFilterWiseTable();
     });
 
-    document.getElementById('DutyRosterCreateDatePickerFilter').addEventListener('input', function () {
+    document.getElementById('DutyRosterCreateDatePickerFilter')?.addEventListener('input', function () {
             let rawDate = this.value; // Format: YYYY-MM-DD
             if (rawDate) {
                 let parts = rawDate.split('-');

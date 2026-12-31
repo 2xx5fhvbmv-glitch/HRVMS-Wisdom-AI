@@ -46,6 +46,8 @@ class ConversationController extends Controller
             }
             $data = [
                 'id' => $resortAdmin->id,
+                // Module 15 M1 (rule 6): a thread with someone who left stays readable but read-only.
+                'can_reply' => self::isWorking($resortAdmin->GetEmployee),
                 'name' => $resortAdmin->first_name . ' ' . $resortAdmin->last_name,
                 'profile' => Common::getResortUserPicture($resortAdmin->id),
                 'gender' => $resortAdmin->gender,
@@ -56,12 +58,10 @@ class ConversationController extends Controller
             if (!$group) {
                 return response()->json(['success' => false, 'message' => 'Group not found.'], 404);
             }
-            // Actual members can always view; the HR administrative override
-            // ("manage groups created by the HR department") is meaningless
-            // if HR can add/remove/rename a group without ever seeing what's
-            // in it, so it grants viewing too.
+            // Module 15 H3 (rule 7): only members open a group. The HR admin override
+            // (isChatGroupAdmin) still manages it (add/remove/rename/delete) but no longer reads it.
             $isMember = $group->groupMembers()->where('user_id', $resort->id)->exists();
-            if (!$isMember && !Common::isChatGroupAdmin($group, $resort)) {
+            if (!$isMember) {
                 return response()->json(['success' => false, 'message' => 'You are not a member of this group.'], 403);
             }
 
@@ -126,9 +126,14 @@ class ConversationController extends Controller
     private function messageThread($resort, $type, $otherPartyId)
     {
         if ($type === 'group') {
+            // Module 15 H3 (rule 7): a member sees only messages sent since they (last) joined.
+            $joinedAt = \App\Models\GroupChatMember::where('chat_group_id', $otherPartyId)
+                ->where('user_id', $resort->id)
+                ->max('joined_at');
             $messages = Conversation::where('resort_id', $resort->resort_id)
                 ->where('type', 'group')
                 ->where('type_id', $otherPartyId)
+                ->when($joinedAt, fn ($q) => $q->where('created_at', '>=', $joinedAt))
                 ->orderBy('created_at', 'asc')
                 ->get(['id','type', 'type_id', 'sender_id', 'message','attachment', 'created_at']);
         } else {
@@ -185,6 +190,12 @@ class ConversationController extends Controller
         })->values()->all();
     }
 
+    /** Still working here (rule 6): Active, On Leave, Onboarding or Offboarding — the login-allowed statuses. */
+    public static function isWorking($employee): bool
+    {
+        return $employee && in_array($employee->status, \App\Models\Employee::LOGIN_ALLOWED_STATUSES, true);
+    }
+
     /**
      * sent | delivered | read for one message I sent, from its chat_message_read rows (one per recipient).
      * A group message is 'read' only once every recipient read it.
@@ -239,12 +250,12 @@ class ConversationController extends Controller
             // 'message' at all — this used to hard-require it, so every
             // caption-less image send failed validation before the upload
             // ever ran.
-            'message' => 'nullable|string|required_without:attachment',
+            'message' => 'nullable|string|max:5000|required_without:attachment', // Module 15 M2: refused, not cut at 65,535
             'attachment' => 'nullable|file|mimes:jpg,jpeg,png,pdf,doc,docx,xls,xlsx|max:10240',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+            return response()->json(['success' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 400);
         }
 
         if (!$this->resort) {
@@ -259,11 +270,15 @@ class ConversationController extends Controller
         // guessing another resort's id. Group messages additionally require
         // the sender to actually be a member of that group.
         if ($request->type === 'individual') {
-            $recipientInResort = ResortAdmin::where('id', $request->type_id)
+            $recipient = ResortAdmin::where('id', $request->type_id)
                 ->where('resort_id', $resort->resort_id)
-                ->exists();
-            if (!$recipientInResort || (int) $request->type_id === (int) $resort->id) {
+                ->first();
+            if (!$recipient || (int) $request->type_id === (int) $resort->id) {
                 return response()->json(['success' => false, 'message' => 'Recipient not found.'], 404);
+            }
+            // Module 15 M1 (rule 6): no new messages to someone who has left.
+            if (!self::isWorking($recipient->GetEmployee)) {
+                return response()->json(['success' => false, 'message' => 'This person is no longer with the organization. You can read the chat but not reply.'], 422);
             }
         } else {
             $group = GroupChat::where('id', $request->type_id)
@@ -272,8 +287,9 @@ class ConversationController extends Controller
             if (!$group) {
                 return response()->json(['success' => false, 'message' => 'Group not found.'], 404);
             }
+            // Module 15 H3: only members post (the HR admin override manages, it does not post).
             $isMember = $group->groupMembers()->where('user_id', $resort->id)->exists();
-            if (!$isMember && !Common::isChatGroupAdmin($group, $resort)) {
+            if (!$isMember) {
                 return response()->json(['success' => false, 'message' => 'You are not a member of this group.'], 403);
             }
         }

@@ -12,11 +12,21 @@ class AuditLogs extends Model
     use HasFactory;
 
     public $table='audit_logs';
-    public $fillable = ['resort_id','file_id','TypeofAction','file_path','created_by','modified_by'];
+    public $fillable = ['resort_id','file_id','TypeofAction','file_path','file_name','created_by','modified_by'];
 
 
     public static function boot(){
         parent::boot();
+
+        // FM H1 (rule 5): keep the file's name on the row itself, so the log still says what was deleted after the
+        // file row is gone (file_id becomes NULL then).
+        self::creating(function ($model) {
+            static $hasColumn = null;
+            $hasColumn ??= \Illuminate\Support\Facades\Schema::hasColumn('audit_logs', 'file_name');
+            if ($hasColumn && empty($model->file_name) && $model->file_id) {
+                $model->file_name = ChildFileManagement::where('id', $model->file_id)->value('File_Name');
+            }
+        });
 
         self::saving(function ($model) {
             // if (!$model->exists) {
