@@ -134,10 +134,13 @@
                                         @endforeach
                                     @endif
 
+                                    {{-- The allowances' total: only when they are not listed one by one above. --}}
+                                    @if(!$review || $review->allowances->isEmpty())
                                     <tr>
                                         <td>Fixed Allowance</td>
                                         <td>{{ $review?->earnings_allowance ?? 0 }}</td>
                                     </tr>
+                                    @endif
                                     <tr>
                                         <td>Service Charge</td>
                                         <td>{{ $review?->service_charge ?? 0 }}</td>

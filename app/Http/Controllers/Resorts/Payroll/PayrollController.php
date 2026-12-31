@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Resorts\Payroll;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Session;
 use Maatwebsite\Excel\Facades\Excel;
@@ -55,6 +54,7 @@ use Config;
 use DB;
 use App\Helpers\Common;
 use App\Services\Policy\PolicyResolver;
+use App\Services\Payroll\RamadanAllowance;
 
 class PayrollController extends Controller
 {
@@ -67,7 +67,7 @@ class PayrollController extends Controller
         // approver checks the GM must pass through, and
         // fetchTotalPayrollAmount lets the GM read the totals of a run sent
         // for approval — none of those can be gated by the blanket HR/Finance rule.
-        $this->middleware('payroll.access')->except(['index', 'approvePayroll', 'getApprovalStatus', 'fetchTotalPayrollAmount']);
+        $this->middleware('payroll.access')->except(['index', 'approvePayroll', 'getApprovalStatus', 'fetchTotalPayrollAmount', 'ramadanSummary']);
 
         $this->resort = Auth::guard('resort-admin')->user();
         if(!$this->resort) return;
@@ -518,9 +518,9 @@ class PayrollController extends Controller
             $allowances = collect($r['allowances'])->map(fn ($a) => ['type' => $a['name'], 'amount' => round((float) $a['amount'], 2)])->values()->all();
             $allowanceTotal = round(array_sum(array_column($allowances, 'amount')), 2);
 
-            // Ramadan bonus is taxable (rule 11), not pensionable: it goes in with the extra payments.
+            // The Ramadan allowance is taxable (rule 11), not pensionable: it goes in with the extra payments.
             [$pension, $ewt, $taxableMvr, $ewtMvr] = $this->pensionAndEwt($emp, (float) $r['earned_salary'], (float) $r['totalOTPay'],
-                $shares[$id], $entered('extra_payment') + (float) $r['ramadan_bonus'], $currency, $rate);
+                $shares[$id], $entered('extra_payment') + (float) $r['ramadan_allowance'], $currency, $rate);
             $deductions = [
                 'attendance_deduction' => round((float) $r['absent_deduction'], 2),
                 'city_ledger' => $entered('city_ledger'),
@@ -530,7 +530,7 @@ class PayrollController extends Controller
                 'ewt' => $ewt,
                 'other' => $entered('other_deduction'),
             ];
-            $totalEarnings = round((float) $r['earned_salary'] + (float) $r['totalOTPay'] + $allowanceTotal + $serviceCharge + (float) $r['ramadan_bonus'], 2);
+            $totalEarnings = round((float) $r['earned_salary'] + (float) $r['totalOTPay'] + $allowanceTotal + $serviceCharge, 2);
             $deductions = $this->capDeductions($deductions, $totalEarnings);
 
             $out[$id] = [
@@ -1126,6 +1126,8 @@ class PayrollController extends Controller
                 );
             }
             PayrollEmployees::where('payroll_id', $payroll->id)->whereNotIn('employee_id', $kept ?: [0])->delete();
+            // N3: someone taken out of the run no longer gets the Ramadan allowance here (and can get it elsewhere).
+            DB::table('ramadan_allowances')->where('payroll_id', $payroll->id)->whereNotIn('employee_id', $kept ?: [0])->delete();
             DB::commit();
 
             return response()->json([
@@ -1317,7 +1319,13 @@ class PayrollController extends Controller
             // "Add deduction" window come back unchanged and need none.
             $inPayroll = PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id', 'Emp_id');
             $posted = [];
-            foreach ($request->DeductionData ?? [] as $deduction) {
+            // One JSON field: as form fields, PHP silently drops everything past 1,000 of them (about 90 employees).
+            $rows = is_string($request->DeductionData) ? json_decode($request->DeductionData, true) : $request->DeductionData;
+            if (!is_array($rows)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'The deductions did not arrive completely. Please try again.'], 422);
+            }
+            foreach ($rows as $deduction) {
                 if ($employeeId = $inPayroll[$deduction['id'] ?? ''] ?? null) {
                     $posted[] = [(int) $employeeId, 'city_ledger', (float) ($deduction['cityLedger'] ?? 0)];
                     $posted[] = [(int) $employeeId, 'other_deduction', (float) ($deduction['other'] ?? 0)];
@@ -1386,6 +1394,167 @@ class PayrollController extends Controller
         }
     }
 
+    /** The GM approves on the run's totals; everyone else outside HR/Finance stays out. */
+    private function abortUnlessTotalsReader($payrollId): void
+    {
+        abort_unless(Common::canAccessPayroll()
+            || ((Common::getEmployeeRankPosition($this->resort->GetEmployee)['rank'] ?? null) === 'GM'
+                && PayrollApproval::where('payroll_id', $payrollId)->where('resort_id', $this->resort->resort_id)->exists()), 403);
+    }
+
+    /** N3: this run's employees for the Ramadan allowance pop-up — who the grid includes, who needs attention, what is confirmed. */
+    public function ramadanList(Request $request)
+    {
+        $payroll = Payroll::where('id', $request->payroll_id)->where('resort_id', $this->resort->resort_id)->first();
+        if (!$payroll) {
+            return response()->json(['success' => false, 'message' => 'Payroll not found.'], 404);
+        }
+        if ($payroll->payroll_category === 'Casual' || !RamadanAllowance::gridDefinesOne((int) $payroll->resort_id)) {
+            return response()->json(['success' => true, 'available' => false]);
+        }
+        $ramadan = RamadanAllowance::forRun($payroll);
+        $rows = RamadanAllowance::rows((int) $payroll->resort_id, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+            $ramadan['year'], (int) $payroll->id);
+        $confirmed = RamadanAllowance::confirmation((int) $payroll->id);
+        $chosen = DB::table('ramadan_allowances')->where('payroll_id', $payroll->id)->pluck('employee_id')->map(fn ($id) => (int) $id);
+        $known = $chosen->merge(array_column($confirmed->left_out ?? [], 'id'));
+        return response()->json([
+            'success' => true, 'available' => true, 'editable' => $payroll->status === 'draft',
+            'year' => $ramadan['year'], 'starts' => $ramadan['starts']->format('d M Y'), 'due' => $ramadan['due'],
+            'can_set_religion' => Common::canManageEmployeeRecords(),
+            'rows' => $rows->whereIn('status', ['eligible', 'attention'])->values(),
+            'not_covered' => $rows->where('status', 'not_covered')->count(),
+            'confirmed' => $confirmed && $chosen->isNotEmpty() ? [
+                'employees' => $chosen, 'filters' => $confirmed->filters,
+                'reasons' => (object) collect($confirmed->left_out)->where('reason', '!=', 'Not in the filter')->pluck('reason', 'id')->all(),
+                // Joined the grid's list after HR confirmed (added to the run, religion filled in): HR should look again.
+                'new' => $rows->where('status', 'eligible')->whereNotIn('id', $known->all())->count(),
+            ] : null,
+        ]);
+    }
+
+    /** N3: HR confirms who gets it. The browser sends the choice and the reasons; amounts come from the grid. */
+    public function ramadanSave(Request $request)
+    {
+        $data = $request->validate([
+            'payroll_id' => 'required|integer',
+            'who' => 'required|in:' . implode(',', array_keys(RamadanAllowance::FILTERS)),
+            'departments' => 'nullable|array', 'departments.*' => 'integer',
+            'employees' => 'required|array', 'employees.*' => 'integer',
+            'reasons' => 'nullable|array', 'reasons.*' => 'nullable|string|max:300',
+        ]);
+        DB::beginTransaction();
+        [$payroll, $error] = $this->editablePayrollOrError($data['payroll_id'], $this->resort->resort_id);
+        if (!$error && $payroll->payroll_category === 'Casual') {
+            $error = response()->json(['success' => false, 'message' => 'Casual employees have no benefit grid, so there is no Ramadan allowance in this run.'], 422);
+        }
+        if ($error) {
+            DB::rollBack();
+            return $error;
+        }
+        try {
+            $message = RamadanAllowance::confirm($payroll, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+                ['who' => $data['who'], 'departments' => $data['departments'] ?? []], $data['reasons'] ?? [], $data['employees'], Auth::guard('resort-admin')->id());
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+            $message = 'Someone on the list was just given this Ramadan\'s allowance in another payroll or final settlement. Open the list again.';
+        }
+        if ($message) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $message], 422);
+        }
+        return $this->recomputeAndRespond($payroll, ['deductions', 'review'], 'Ramadan allowance added to this payroll.');
+    }
+
+    public function ramadanRemove(Request $request)
+    {
+        $request->validate(['payroll_id' => 'required|integer']);
+        DB::beginTransaction();
+        [$payroll, $error] = $this->editablePayrollOrError($request->payroll_id, $this->resort->resort_id);
+        if ($error) {
+            DB::rollBack();
+            return $error;
+        }
+        RamadanAllowance::remove($payroll, Auth::guard('resort-admin')->id());
+        return $this->recomputeAndRespond($payroll, ['deductions', 'review'], 'Ramadan allowance removed from this payroll.');
+    }
+
+    /** N3: HR fills in a missing religion from the payroll screen; it is saved on the employee's profile. */
+    public function ramadanSetReligion(Request $request)
+    {
+        abort_unless(Common::canManageEmployeeRecords(), 403);
+        $data = $request->validate(['payroll_id' => 'required|integer', 'employee_id' => 'required|integer', 'religion' => 'required|in:0,1']);
+        [$payroll, $error] = $this->editablePayrollOrError($data['payroll_id'], $this->resort->resort_id);
+        if ($error) {
+            return $error;
+        }
+        $employee = Employee::where('id', $data['employee_id'])->where('resort_id', $this->resort->resort_id)
+            ->whereIn('id', PayrollEmployees::where('payroll_id', $payroll->id)->select('employee_id'))->first();
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'This employee is not in the payroll.'], 404);
+        }
+        if (in_array((string) $employee->religion, ['0', '1'], true)) {
+            return response()->json(['success' => false, 'message' => 'The religion is already recorded. Change it on the employee\'s profile.'], 422);
+        }
+        $employee->religion = (string) $data['religion'];
+        $employee->save();
+        // HR has answered: tell whoever asked, once nobody is missing any more.
+        $askedBy = DB::table('resort_notifications')->where('resort_id', $payroll->resort_id)->where('page_id', 'ramadan-religion')
+            ->where('request_id', $payroll->id)->orderByDesc('id')->value('created_by');
+        $asker = $askedBy ? Employee::where('resort_id', $payroll->resort_id)->where('Admin_Parent_id', $askedBy)->value('id') : null;
+        if ($asker && $this->ramadanMissing($payroll)->isEmpty()) {
+            try {
+                Common::notifyEmployees($payroll->resort_id, [$asker], 'Employee Religion Updated',
+                    'HR has added every missing religion. You can now confirm the Ramadan allowance in the payroll run.', 'Payroll', $payroll->id);
+            } catch (\Exception $e) {
+                Log::warning('Ramadan religion notice failed: ' . $e->getMessage());
+            }
+        }
+        return response()->json(['success' => true, 'message' => 'Religion saved on the employee\'s profile.']);
+    }
+
+    /** This run's employees with no religion recorded, except those the grid leaves out anyway. */
+    private function ramadanMissing(Payroll $payroll)
+    {
+        return RamadanAllowance::rows((int) $payroll->resort_id, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+            RamadanAllowance::forRun($payroll)['year'], (int) $payroll->id)->where('status', '!=', 'not_covered')->whereNull('religion')->values();
+    }
+
+    /** N3: Finance runs payroll but only HR records a religion, so Finance asks HR from the payroll screen. */
+    public function ramadanAskHr(Request $request)
+    {
+        [$payroll, $error] = $this->editablePayrollOrError($request->payroll_id, $this->resort->resort_id);
+        if ($error) {
+            return $error;
+        }
+        $missing = $this->ramadanMissing($payroll);
+        $hr = Common::getResortHrEmployeeIds($payroll->resort_id);
+        if ($missing->isEmpty() || !$hr) {
+            return response()->json(['success' => false, 'message' => $hr ? 'No religion is missing any more.' : 'No active HR employee was found to ask.'], 422);
+        }
+        Common::notifyEmployees($payroll->resort_id, $hr, 'Employee Religion Request',
+            $missing->count() . ' employee(s) have no religion recorded, so their Ramadan allowance cannot be decided. Please add it before the payroll is sent for approval.',
+            'Payroll', $payroll->id, 'ramadan-religion');
+        return response()->json(['success' => true, 'message' => 'HR has been asked to add the missing religions.']);
+    }
+
+    /** N3: the short page HR opens from that notice (HR heads cannot open a draft run itself). */
+    public function ramadanMissingReligion($id)
+    {
+        abort_unless(Common::canManageEmployeeRecords(), 403);
+        $payroll = Payroll::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        return view('resorts.payroll.run.missing_religion', ['page_title' => 'Missing Religion', 'payroll' => $payroll,
+            'rows' => $payroll->status === 'draft' ? $this->ramadanMissing($payroll) : collect()]);
+    }
+
+    /** N3: what the approvers see about the allowance (total, filter, who was left out, who confirmed it). */
+    public function ramadanSummary(Request $request)
+    {
+        $payroll = Payroll::where('id', $request->payroll_id)->where('resort_id', $this->resort->resort_id)->first();
+        abort_unless($payroll, 404);
+        $this->abortUnlessTotalsReader($payroll->id);
+        return response()->json(['success' => true, 'summary' => RamadanAllowance::summary($payroll)]);
+    }
+
     public function fetchTotalPayrollAmount(Request $request)
     {
         $request->validate([
@@ -1397,10 +1566,7 @@ class PayrollController extends Controller
 
         $payrollId = $request->payrollId;
 
-        // The GM approves on these totals; everyone else outside HR/Finance stays out.
-        abort_unless(Common::canAccessPayroll()
-            || ((Common::getEmployeeRankPosition($this->resort->GetEmployee)['rank'] ?? null) === 'GM'
-                && PayrollApproval::where('payroll_id', $payrollId)->where('resort_id', $this->resort->resort_id)->exists()), 403);
+        $this->abortUnlessTotalsReader($payrollId);
 
         // Sum net salary from payroll_review table
         $totalPayroll = PayrollReview::where('payroll_id', $payrollId)->sum('net_salary');
@@ -1672,7 +1838,8 @@ class PayrollController extends Controller
         return response()->json(['success' => true, 'rows' => \App\Services\Payroll\PayrollChecks::anomalies($payroll),
             'threshold' => PolicyResolver::get('payroll.anomaly_threshold_pct', null, null, (int) $payroll->resort_id),
             // Wave C: computed commentary now, AI-phrased once the queued job has stored it (no AI call in this GET)
-            'commentary' => \App\Services\Payroll\PayrollCommentary::forRun($payroll)]);
+            // Nothing to say before the review is saved the first time (it read "0.00 across 0 employees, -100%").
+            'commentary' => DB::table('payroll_reviews')->where('payroll_id', $payroll->id)->exists() ? \App\Services\Payroll\PayrollCommentary::forRun($payroll) : null]);
     }
 
     /** Wave A: BML bank upload / MIRA EWT / MRPS file of an approved or locked run (?type=xlsx for Excel). */
@@ -1883,8 +2050,10 @@ class PayrollController extends Controller
         $employee = $currentUser->GetEmployee ?? null;
         $userApprovalStep = self::actionableStepFor($employee, $this->resort->resort_id, $payrollId);
 
-        // Check if current user is the supervisor (person who ran the payroll)
-        $isSupervisor = $employee && $employee->rank == 5; // SUP rank
+        // Whoever runs the payroll may send it: a supervisor, or Finance HOD / EXCOM (the same people index() lets in).
+        // Supervisors have been app-only since May 2026, so with "supervisor" alone nobody could send a run.
+        $isSupervisor = $employee && ((int) $employee->rank === 5
+            || (in_array((int) $employee->rank, [1, 2], true) && Common::isFinanceDepartment($employee->Dept_id ?? null)));
 
         return response()->json([
             'success' => true,
@@ -2707,30 +2876,13 @@ class PayrollController extends Controller
         // Day-offs and no-shows live in the roster, not in attendance rows.
         $rosterContext = Common::payrollRosterContext($resortId, $scopedEmployeeIds, $request->startDate, $request->endDate, $attendanceRecords->pluck('id'));
 
-        // Check if next month is Ramadan (based on start date)
-        $nextMonthDate = Carbon::parse($request->startDate)->addMonthNoOverflow()->startOfMonth();
-        // External lookup: a slow / unreachable / odd answer must not break the payroll
-        // calculation — treat it as "not Ramadan" (only affects the Ramadan-bonus hint).
-        // A successful answer is cached for the month, so the bonus can't flip between saving the run and the
-        // re-check at each approval step (G1) just because the lookup failed once.
-        $ramadanKey = 'payroll:ramadan:' . $nextMonthDate->format('Y-m');
-        $isNextMonthRamadan = \Cache::get($ramadanKey);
-        if ($isNextMonthRamadan === null) {
-            try {
-                $response = Http::timeout(5)->get("https://api.aladhan.com/v1/gToH", ['date' => $nextMonthDate->format('d M Y')]);
-                $isNextMonthRamadan = $response->successful() && (int) data_get($response->json(), 'data.hijri.month.number') === 9;
-                if ($response->successful()) {
-                    \Cache::put($ramadanKey, $isNextMonthRamadan, now()->addDays(62));
-                }
-            } catch (\Throwable $e) {
-                \Log::warning('Ramadan lookup failed: ' . $e->getMessage());
-                $isNextMonthRamadan = false;
-            }
-        }
-
         // One-off extra payments HR added to this run (G1) are paid as allowance lines.
         $extraPayments = $request->payrollId
-            ? PayrollManualEntry::live()->where('payroll_id', $request->payrollId)->where('kind', 'extra_payment')->get()->groupBy('employee_id')
+            ? PayrollManualEntry::live()->where('payroll_id', $request->payrollId)->where('kind', 'extra_payment')->get()->toBase()
+                // N3: the Ramadan allowance HR confirmed for this run — its own allowance line.
+                ->concat(DB::table('ramadan_allowances')->where('resort_id', $resortId)->where('payroll_id', $request->payrollId)
+                    ->get(['employee_id', 'amount', 'currency'])->each(function ($r) { $r->label = RamadanAllowance::LABEL; $r->ramadan = true; }))
+                ->groupBy('employee_id')
             : collect();
 
         // Load employee data
@@ -2748,7 +2900,6 @@ class PayrollController extends Controller
             $settings,
             $request,
             $extraPayments,
-            $isNextMonthRamadan,
             $rosterContext
         ) {
             if (!isset($employees[$empId])) return null;
@@ -3072,7 +3223,7 @@ class PayrollController extends Controller
                 } elseif ($currency === 'Dollar' && $entry->currency === 'MVR') {
                     $amount /= $settings->DollertoMVR;
                 }
-                return ['name' => $entry->label ?: 'Extra payment', 'amount' => round($amount, 2), 'unit' => $entry->currency];
+                return ['name' => $entry->label ?: 'Extra payment', 'amount' => !empty($entry->ramadan) ? RamadanAllowance::cents($amount) : round($amount, 2), 'unit' => $entry->currency, 'ramadan' => !empty($entry->ramadan)];
             })->values();
             $totalAllowance += $extras->sum('amount');
 
@@ -3085,37 +3236,12 @@ class PayrollController extends Controller
                 $serviceCharge = $serviceCharge;
              }
             // dd($serviceCharge);
-            // Ramadan Bonus check
-            $ramadanBonus = 0;
-            if ($isNextMonthRamadan && $employee->resort?->benefitGrid) {
-                $grid = $employee->resort->benefitGrid;
-                $eligibility = $grid->ramadan_bonus_eligibility;
-                $isLocal = Common::isLocal($employee);
-                $eligible = match ($eligibility) {
-                    'all' => true,
-                    'all_muslim' => $employee->religion === 'Muslim',
-                    'local_muslim' => $employee->religion === 'Muslim' && $isLocal,
-                    'all_local' => $isLocal,
-                    default => false
-                };
-                if ($eligible && $grid->ramadan_bonus) {
-                    $ramadanBonus = floatval($grid->ramadan_bonus);
-                    // The grid's own Ramadan bonus currency (MVR by default, rule 11) — was assumed USD.
-                    $bonusUnit = $grid->ramadan_bonus_currency ?? 'MVR';
-                    if ($currency === 'MVR' && $bonusUnit === 'USD') {
-                        $ramadanBonus *= $settings->DollertoMVR;
-                    } elseif ($currency !== 'MVR' && $bonusUnit === 'MVR') {
-                        $ramadanBonus /= $settings->DollertoMVR;
-                    }
-                }
-            }
-
             $deduction = DB::table('payroll_deductions')
             ->where('employee_id', $employee->id)
             ->where('payroll_id', $request->payrollId)
             ->value('total_deductions');
 
-            // dd($presentCount,$totalOTPay ,$totalAllowance ,$serviceCharge ,$earnedSalary , $ramadanBonus); 
+            // dd($presentCount,$totalOTPay ,$totalAllowance ,$serviceCharge ,$earnedSalary); 
 
             // QA M4 (rules 9, 10): no paid day at all (no roster, no punch, no paid leave) = unpaid, profile
             // allowances included; HR's one-off extra payments for the run still stand.
@@ -3125,7 +3251,7 @@ class PayrollController extends Controller
                 $allowanceBreakdown = [];
             }
 
-            $normalPay = round($totalOTPay + $totalAllowance + $serviceCharge + $earnedSalary + $ramadanBonus, 2);
+            $normalPay = round($totalOTPay + $totalAllowance + $serviceCharge + $earnedSalary, 2);
 
             return [
                 'empid' => $employee->id,
@@ -3171,7 +3297,7 @@ class PayrollController extends Controller
                     ];
                 })->concat($extras)->values(),
                 'service_charge' => $serviceCharge,
-                'ramadan_bonus' => $ramadanBonus,
+                'ramadan_allowance' => round($extras->where('ramadan', true)->sum('amount'), 2),   // already one of 'allowances'
                 'normal_pay' => $normalPay,
                 'image' => Common::getResortUserPicture($employee->Admin_Parent_id),
                 'leave_types' => $this->formatLeaveTypes($leaveDetails),
@@ -4395,21 +4521,6 @@ class PayrollController extends Controller
             });
 
         return response()->json(['success' => true,'data' => $recoveryData]);
-    }
-
-    public function isRamadanMonth($carbonDate)
-    {
-        $day = $carbonDate->format('d');
-        $month = $carbonDate->format('m');
-        $year = $carbonDate->format('Y');
-
-        try {
-            $response = Http::timeout(5)->get("https://api.aladhan.com/v1/gToH", ['date' => "$day-$month-$year"]);
-            return $response->successful() && (int) data_get($response->json(), 'data.hijri.month.number') === 9; // 9 = Ramadan
-        } catch (\Throwable $e) {
-            \Log::warning('Ramadan lookup failed: ' . $e->getMessage());
-            return false;
-        }
     }
 
     public function downloadBankAndCashSheets(Request $request, $payroll_id)

@@ -219,6 +219,7 @@ window.WAIGuideContent = {
       ['Step 4: check the Deductions', 'Attendance, City Ledger, Staff Shop, Advance Loan, Pension, EWT and Other. Use Add Deduction for one-off items, or upload the City Ledger Excel. Then press Next.', 'payroll.run', '#msform .next'],
       ['Step 5: enter the service charge and press Distribute Amount', 'Type the total service charge amount, then press Distribute Amount. It is shared out using each person’s working days.', 'payroll.run', '#distribute-service-charge'],
       ['Press Next to review', 'Check the amounts that were worked out for each person.', 'payroll.run', '#msform .next'],
+      ['Before Ramadan: press Add Ramadan allowance', 'The button shows on the review step in the payroll that ends before Ramadan starts. Check the list, untick anyone who should not get it and give a reason, then Confirm. If a religion is missing, HR can add it there. Finance presses Ask HR to add the missing religions.', 'payroll.run', '#add-ramadan'],
       ['Step 6: review everything', 'Tabs: Time & Attendance, Overtime, Earnings, Deductions and Summary. When you are happy, press Next.', 'payroll.run', '#msform .next'],
       ['Step 7: send it for approval', 'Check Net Payroll (total earnings minus total deductions). Save as Draft keeps it for later. Send Payroll for Approval starts the approval: Finance EXCOM, then HR EXCOM, then GM.', 'payroll.run', '#sendForApproval, #saveAsDraft']] },
     'pay-approve': { t: 'Approve or reject a payroll', m: 'pay', who: 'Finance, HR, GM', mins: 5, steps: [
@@ -240,7 +241,7 @@ window.WAIGuideContent = {
     'pay-final': { t: 'Settle the final pay of a leaver', m: 'pay', who: 'HR', mins: 10, steps: [
       ['Open Final Settlement', 'Use it for staff who have resigned.', 'payroll.final.settlement'],
       ['Choose the employee', 'Pick the employee. Their details and settlement are then loaded.', 'payroll.final.settlement', '.dd[data-target="#select_emp"], #select_emp', '', 'change'],
-      ['Check the earnings', 'Earned salary, service charge and leave encashment are worked out for you. Earned salary can be edited by hand.', 'payroll.final.settlement', '#earned_salary', '', 'view'],
+      ['Check the earnings', 'Earned salary, service charge and leave encashment are worked out for you. Leave covers unused Annual Leave of this work year and of last year while it can still be used. Tick Ramadan allowance if it applies. Earned salary can be edited by hand.', 'payroll.final.settlement', '#earned_salary', '', 'view'],
       ['Check the deductions', 'EWT / LWT, pension (MRPS), loan or advance and any notice period charge. Add deduction adds others.', 'payroll.final.settlement', '#tax', '', 'view'],
       ['Check the net settlement', 'It is earnings minus deductions. Reset puts leave rows back to the system values.', 'payroll.final.settlement', '#reset-payable-leaves', '', 'view'],
       ['Press Submit settlement', 'You then see the settlement document, which you can print or download.', 'payroll.final.settlement', '#final-settlement-form #submit'],
@@ -883,7 +884,7 @@ window.WAIGuideContent = {
       ['Choose the grievant', 'Select the employee. Employee ID, job title, department and supervisor fill in.', 'GrievanceAndDisciplinery.grivance.CreateGrivance', '.dd[data-target="#Employee_id"], #Employee_id', '', 'change'],
       ['Describe what happened', 'Date and time, location, witnesses and a description.', 'GrievanceAndDisciplinery.grivance.CreateGrivance', '#description', '', 'input'],
       ['Say what outcome you want', 'Explain your desired resolution. You can attach a PNG, JPEG, HEIC or PDF file.', 'GrievanceAndDisciplinery.grivance.CreateGrivance', '#Grivance_Eexplination_description', '', 'input'],
-      ['Choose Confidential or Anonymous, then Submit', 'The employee’s identity is withheld from everyone except the assigned committee.', 'GrievanceAndDisciplinery.grivance.CreateGrivance', '#GrivanceSubmitForm button[type="submit"]'],
+      ['Choose Confidential or Anonymous, then Submit', 'Confidential hides the name from everyone except the assigned committee. Anonymous stores no name at all: write down the code you get, it is the only way to check the status.', 'GrievanceAndDisciplinery.grivance.CreateGrivance', '#GrivanceSubmitForm button[type="submit"]'],
       ['Follow it in Grievances', 'Each case shows its status and confidentiality.', 'GrievanceAndDisciplinery.grivance.GrivanceIndex']] },
     'gd-investigate': { t: 'Investigate a grievance', m: 'gd', who: 'HR, committee', mins: 10, steps: [
       ['Open Grievances', 'Cases are listed with category, employee, confidentiality, status and date.', 'GrievanceAndDisciplinery.grivance.GrivanceIndex'],

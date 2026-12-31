@@ -138,6 +138,7 @@ class CasualPayrollController extends Controller
             ->addColumn('department', fn($e) => $e->department->name ?? '')
             ->addColumn('photo', fn($e) => Common::getResortUserPicture($e->Admin_Parent_id))
             ->addColumn('gender', fn($e) => $e->resortAdmin->gender ?? null)
+            ->escapeColumns([]) // the page escapes every value itself (cpEsc)
             ->make(true);
     }
 

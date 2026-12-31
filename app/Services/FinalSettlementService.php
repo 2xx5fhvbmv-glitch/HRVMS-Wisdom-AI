@@ -16,8 +16,6 @@ use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Facades\Cache;
 
 class FinalSettlementService
 {
@@ -185,42 +183,6 @@ class FinalSettlementService
             ];
         }
 
-        $ramadanBonus = 0;
-        $nextMonth = Carbon::parse($payrollStart)->addMonthNoOverflow()->startOfMonth();
-        $isNextMonthRamadan = Cache::remember(
-            'is_ramadan_' . $nextMonth->format('Y_m'),
-            now()->addDays(10),
-            function () use ($nextMonth) {
-                // Same guard as PayrollController's lookup: a slow / unreachable / odd answer means
-                // "not Ramadan" instead of breaking the settlement page.
-                try {
-                    $response = Http::timeout(5)->get("https://api.aladhan.com/v1/gToH", ['date' => $nextMonth->format('d M Y')]);
-                    return $response->successful() && (int) data_get($response->json(), 'data.hijri.month.number') === 9;
-                } catch (\Throwable $e) {
-                    \Log::warning('Ramadan lookup failed: ' . $e->getMessage());
-                    return false;
-                }
-            }
-        );
-
-        if ($isNextMonthRamadan && $employee->resort?->benefitGrid) {
-            $grid = $employee->resort->benefitGrid;
-            $eligibility = $grid->ramadan_bonus_eligibility;
-            $isLocal = Common::isLocal($employee);
-            $eligible = match ($eligibility) {
-                'all' => true,
-                'all_muslim' => $employee->religion === 'Muslim',
-                'local_muslim' => $employee->religion === 'Muslim' && $isLocal,
-                'all_local' => $isLocal,
-                default => false
-            };
-            if ($eligible && $grid->ramadan_bonus) {
-                // Settlement works in MVR; the grid says which currency the bonus is in (MVR by default).
-                $ramadanBonus = floatval($grid->ramadan_bonus) * (($grid->ramadan_bonus_currency ?? 'MVR') === 'USD' ? $conversionRate : 1);
-            }
-        }
-
-
         // Allowances prorate by worked days the same way basic salary does.
         // Per HR policy: allowances are monthly entitlements — if the
         // employee worked 12 of 27 days in the period, they receive
@@ -249,8 +211,8 @@ class FinalSettlementService
             ? round($proratedBasic * ((float) PolicyResolver::get('payroll.pension_employer_rate', $employee) / 100), 2) : 0.0;
 
         // EWT on what is actually paid (the pro-rated basic), not the full monthly basic.
-        $taxableIncome = max(0, $proratedBasic + $totalOtAmount + $totalAllowanceProrated + $ramadanBonus - $pension);
-        $earnedSalary = $proratedBasic + $totalOtAmount + $totalAllowanceProrated + $ramadanBonus + $leaveEncashment;
+        $taxableIncome = max(0, $proratedBasic + $totalOtAmount + $totalAllowanceProrated - $pension);
+        $earnedSalary = $proratedBasic + $totalOtAmount + $totalAllowanceProrated + $leaveEncashment;
 
         // ─── Notice Period Charge ──────────────────────────────────
         // Pulled from the Notice Period module config
@@ -430,7 +392,6 @@ class FinalSettlementService
             'regular_ot_amount' => round($regularOtAmount,2),
             'holiday_ot_amount' => round($holidayOtAmount,2),
             'total_ot_amount' => round($totalOtAmount,2),
-            'ramadan_bonus' => round($ramadanBonus,2),
             'loan_recovery' => round($recoveryData,2),
             'recovery_schedule_ids' => $recoveryScheduleIds,
             // Per-bucket recovery breakdown so HR can see how the field
@@ -463,7 +424,7 @@ class FinalSettlementService
             // same name → just basic-salary-for-paid-days, matching
             // PayrollController::generateReview() at line 2173. Other
             // components (OT, allowance, leave encashment, service
-            // charge, ramadan bonus) stay as their own line items in
+            // charge) stay as their own line items in
             // the F&F so the UI table can add them up to a Gross
             // Earning total. `gross_earning` is the bundled sum for
             // convenience.
@@ -533,11 +494,8 @@ class FinalSettlementService
         // instead of 6 reported on resort 26 / DR-24). Once they're gone,
         // they're gone — no more entitlement ticks.
         //
-        // Mirrors the Day Off accrual model below so Annual Leave and Day
-        // Off both reset on the joining anniversary. Removes the previous
-        // calendar-year carry-forward block: per HR policy, the anniversary
-        // is a hard reset — unused annual leave from the prior cycle does
-        // NOT carry into the new one.
+        // Annual Leave from the work year before is still usable (leave rule 3: until the end of the next work
+        // year), so it is paid too — added per row below (owner decision, 2026-12-31).
         $today = Carbon::now();
         $resignationLastDay = $employee->resignation && $employee->resignation->last_working_day
             ? Carbon::parse($employee->resignation->last_working_day)
@@ -606,6 +564,19 @@ class FinalSettlementService
             // as "This value seems to be invalid" on the F&F page.
             $finalAvailable = round(max(0, $available - $usedDays), 2);
 
+            // Leavers are paid for both work years: this year's days so far plus last work year's unused days that
+            // have not lapsed, less what was taken this year. Carried days and days taken come from the same
+            // balance the leave screens use; leave dated after the last working day is not counted.
+            $carriedDays = 0.0;
+            if (Common::isAnnualLeaveCategory($grid->leave_category_id)) {
+                $balance = Common::getEmployeeLeaveBalance($employee->id, $resortId, $grid->leave_category_id,
+                    ['as_of' => $cycleEndStr, 'leaves_until' => $cycleEndStr])[$grid->leave_category_id] ?? null;
+                if ($balance) {
+                    $carriedDays = (float) $balance['carry_forward'];
+                    $finalAvailable = round(max(0, $available + $carriedDays - (float) $balance['used']), 2);
+                }
+            }
+
             // ─── Encashment-eligibility policy ───────────────────────
             // Resort policy (per HR): only ANNUAL LEAVE is shown in the
             // F&F breakdown. Event-based leaves (Maternity / Paternity /
@@ -633,6 +604,7 @@ class FinalSettlementService
                 'encashable_days'      => $encashableDays,
                 'is_encashable'        => true,
                 'not_encashable_reason'=> null,
+                'carried_days'         => $carriedDays,   // unused days of the work year before, included above
             ];
 
             $totalLeaveDays += $encashableDays;

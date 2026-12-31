@@ -19,7 +19,7 @@ class FinalSettlement extends Model
         'doc_date','reference_no','status',
         // Server-worked figures frozen at save (payroll audit H6/H17/M9); leave_breakdown_json was being
         // dropped by the mass-assignment guard.
-        'earned_salary','ot_amount','notice_period_charge','employer_pension','recovery_schedule_ids','leave_breakdown_json',
+        'earned_salary','ot_amount','notice_period_charge','employer_pension','recovery_schedule_ids','leave_breakdown_json','ramadan_allowance',
         // Were missing here — submit() has been passing these to update()
         // since finalize existed, but Eloquent's mass-assignment guard
         // silently dropped both every time (confirmed: no other code path

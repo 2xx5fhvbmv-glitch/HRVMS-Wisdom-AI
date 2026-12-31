@@ -59,7 +59,8 @@ class GrivanceSubmissionModel extends Model
                 
                 $user = Auth::guard('api')->user() ?? Auth::guard('resort-admin')->user();
 
-                if ($user) {
+                // N6: an anonymous case never records who filed it.
+                if ($user && $model->Grivance_Submission_Type !== 'No') {
                     if (!$model->exists) {
                         $model->created_by = $user->id;
                         $model->modified_by = $user->id;

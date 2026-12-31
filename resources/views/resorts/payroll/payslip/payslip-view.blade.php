@@ -97,7 +97,9 @@
                         <tr><td>{{ $allowance->allowance_type }}</td><td>{{ number_format($amount, 2) }}</td></tr>
                     @endforeach
 
+                    @if(!$review || $review->allowances->isEmpty())
                     <tr><td>Fixed Allowance</td><td>{{ number_format($review?->earnings_allowance, 2) }}</td></tr>
+                    @endif
                     <tr><td>Service Charge</td><td>{{ number_format($review?->service_charge, 2) }}</td></tr>
                     <tr><td>Total OT Amount</td><td>{{ number_format($review?->earnings_overtime, 2) }}</td></tr>
                 </tbody>

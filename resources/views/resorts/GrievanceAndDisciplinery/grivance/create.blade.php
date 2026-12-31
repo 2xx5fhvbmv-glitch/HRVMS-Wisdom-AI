@@ -89,7 +89,7 @@
         <h3>Grievant Information</h3>
     </div>
     <div class="row g-xl-4 g-3 mb-md-4 mb-3">
-        <div class="col-md-4 col-sm-6">
+        <div class="col-md-4 col-sm-6 grievant-field">
             <label for="employee_name" class="form-label">Employee Name</label>
             <select class="form-select dd-native-select" name="Employee_id" id="Employee_id"
                 required data-parsley-errors-container="#error-Employee_id"
@@ -118,22 +118,22 @@
             <div id="error-Employee_id"></div>
         </div>
 
-        <div class="col-md-4 col-sm-6">
+        <div class="col-md-4 col-sm-6 grievant-field">
             <label class="form-label">Employee ID</label>
             <input type="text" class="form-control" readonly id="employee_main_id" placeholder="Employee ID">
         </div>
 
-        <div class="col-md-4 col-sm-6">
+        <div class="col-md-4 col-sm-6 grievant-field">
             <label class="form-label">Job Title</label>
             <input type="text" class="form-control" readonly id="job_title" placeholder="Job Title">
         </div>
 
-        <div class="col-md-4 col-sm-6">
+        <div class="col-md-4 col-sm-6 grievant-field">
             <label class="form-label">Department</label>
             <input type="text" class="form-control" readonly id="Department" placeholder="Department">
         </div>
 
-        <div class="col-md-4 col-sm-6">
+        <div class="col-md-4 col-sm-6 grievant-field">
             <label class="form-label">Supervisor</label>
             <input type="text" class="form-control" readonly id="supervisor" placeholder="Supervisor">
         </div>
@@ -205,17 +205,18 @@
         </div>
 
         <div class="col-lg-4 col-sm-6">
-            <label class="form-label">CONFIDENTIALITY / ANONYMOUS REQUEST</label>
+            <label class="form-label">CONFIDENTIALITY</label>
             <div class="mt-sm-2">
                 <div class="form-check form-check-inline">
                     <input class="form-check-input" type="checkbox" id="inlineCheckbox1" name="Confidential" value="option1" checked>
                     <label class="form-check-label" for="inlineCheckbox1">Confidential</label>
                 </div>
                 <div class="form-check form-check-inline">
-                    <input class="form-check-input" type="checkbox" name="Anonymous" id="inlineCheckbox2" value="option2" checked>
+                    <input class="form-check-input" type="checkbox" id="inlineCheckbox2" name="Anonymous" value="option2">
                     <label class="form-check-label" for="inlineCheckbox2">Anonymous</label>
                 </div>
             </div>
+            <div class="small text-muted mt-1 d-none" id="anonymousNote">No name is stored and nobody can look it up later. You get a code after you submit: it is the only way to check the status. Do not write your name in the text, and check that files do not show it.</div>
         </div>
     </div>
 
@@ -227,6 +228,23 @@
         </div>
     </div>
 </form>
+        </div>
+
+        <div class="alert alert-warning mt-4 d-none" id="caseCodeBox" role="alert">
+            <strong>Write this code down now: <span id="caseCode" class="fs-5"></span></strong>
+            <button type="button" class="btn eb-btn-accent btn-sm ms-2" id="copyCaseCode">Copy</button>
+            <div class="small mt-1">It is shown only once and cannot be sent again. Use it below, or in the mobile app, to see the status of this grievance.</div>
+        </div>
+        <div class="card mt-4">
+            <div class="card-title"><h3>Check an anonymous grievance</h3></div>
+            <form id="anonymousStatusForm" class="d-flex flex-wrap gap-2 align-items-end">
+                <div>
+                    <label for="statusCode" class="form-label">CASE CODE</label>
+                    <input type="text" class="form-control" id="statusCode" maxlength="20" autocomplete="off" placeholder="XXXX-XXXX-XXXX" required>
+                </div>
+                <button type="submit" class="btn eb-btn-primary btn-sm">Check status</button>
+            </form>
+            <div id="anonymousStatusResult" class="mt-3" aria-live="polite"></div>
         </div>
     </div>
 </div>
@@ -253,7 +271,9 @@ $(document).ready(function() {
         }
     });
     flatpickr('.datepicker', {
-        dateFormat: 'd/m/Y',
+        enableTime: true,
+        maxDate: new Date(),
+        dateFormat: 'd M Y H:i', // month as a word: the server read 05/12 as 12 May
         allowInput: true,
         appendTo: document.body
     });
@@ -270,6 +290,30 @@ $(document).ready(function() {
             });
 
             $('#GrivanceSubmitForm').parsley();
+
+            // Anonymous and Confidential exclude each other; an anonymous case has no grievant.
+            $('#inlineCheckbox1, #inlineCheckbox2').on('change', function () {
+                if (this.checked) $('#inlineCheckbox1, #inlineCheckbox2').not(this).prop('checked', false);
+                var anonymous = $('#inlineCheckbox2').is(':checked');
+                $('.grievant-field').toggleClass('d-none', anonymous);
+                $('#anonymousNote').toggleClass('d-none', !anonymous);
+                $('#Employee_id').prop('disabled', anonymous).prop('required', !anonymous);
+                $('#GrivanceSubmitForm').parsley().refresh();
+            });
+            $('#copyCaseCode').on('click', function () { navigator.clipboard && navigator.clipboard.writeText($('#caseCode').text()); $(this).text('Copied'); });
+            $('#anonymousStatusForm').on('submit', function (e) {
+                e.preventDefault();
+                $.post("{{ route('GrievanceAndDisciplinery.grivance.anonymousStatus') }}", { _token: "{{ csrf_token() }}", code: $('#statusCode').val() })
+                    .done(function (res) {
+                        var d = res.data, $r = $('#anonymousStatusResult').empty();
+                        [['Case', d.grievance_id], ['Filed on', d.submitted_on], ['Status', d.status], ['Outcome', d.outcome], ['Reason', d.reason]].forEach(function (row) {
+                            if (row[1]) $r.append($('<div>').append($('<strong>').text(row[0] + ': '), document.createTextNode(row[1])));
+                        });
+                    })
+                    .fail(function (xhr) {
+                        $('#anonymousStatusResult').empty().append($('<div class="text-danger">').text(xhr.status === 429 ? 'Too many tries. Wait a minute and try again.' : ((xhr.responseJSON || {}).message || 'Could not check the code.')));
+                    });
+            });
         $('#GrivanceSubmitForm').on('submit', function(e)
         {
             e.preventDefault();
@@ -288,6 +332,11 @@ $(document).ready(function() {
                     success: function(response) {
                         console.log(response.success);
                         if (response.success) {
+                            if (response.case_code) {
+                                $('#caseCode').text(response.case_code);
+                                $('#caseCodeBox').removeClass('d-none')[0].scrollIntoView({ block: 'center' });
+                                form.find('[type=submit]').prop('disabled', true);   // a second click would file it twice
+                            }
                             // Show success message
                             toastr.success(response.message,"Success",
                             {

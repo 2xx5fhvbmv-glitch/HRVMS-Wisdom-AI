@@ -5,23 +5,21 @@ Work done on branch `people-ai-80-20`, finished 31 December 2026.
 
 ## In short
 
-- **489 points fixed**, 7 were already fixed, 1 was not a real problem.
-- **19 points are not done.** Most need a decision from you, or they are really new features. They are listed below.
-- **68 points are new features** ("N" items in the document). They were not built, because the request was to fix the issues.
+- **491 points fixed**, 7 were already fixed, 1 was not a real problem.
+- **17 points are not done.** Most need a decision from you, or they are really new features. They are listed below.
+- **66 points are new features** ("N" items in the document) that are not built, because the request was to fix the issues. Two were built afterwards at your request: the Ramadan allowance and anonymous grievances.
 - Every fix was made by one agent and read again by a second one. The second agent corrected 33 of them.
 
 ## Points not done, and what they need
 
 | Module | Point | Needs |
 |---|---|---|
-| 1 Payroll | H3 Ramadan bonus is never paid | Build N3 (an allowance HR confirms). **Staff are still not paid this bonus.** |
 | 2 Login and settings | M3 Exchange rate not frozen on payroll runs | Do together with the USD/MVR salary split (N1) |
 | 3 Super-admin | Two organizations (25 and 28) share the prefix SR | You choose which one changes |
 | 6 People | L5 Any department member can answer the clearance form | Decide who may answer |
 | 8 Talent | M12 Applicant files are not encrypted | Partly done; encryption needs new download routes |
 | 9 Grievance | H8 Disciplinary action takes effect without approval | Build the approval steps (N4) |
 | 9 Grievance | H9 Overdue and escalation never fire | Build the daily job (N3) |
-| 9 Grievance | H11 Anonymous grievances still store who sent them | Build N6. **Do not promise staff anonymity until then.** |
 | 9 Grievance | M8 Several settings screens do nothing | Decide: connect them or hide them |
 | 9 Grievance | M9 Appeals gaps | On hold by your own rule 5 |
 | 10 Files | H6 A new version becomes a separate file | Clashes with how WAI reads policy files; needs a design |
@@ -38,7 +36,7 @@ Work done on branch `people-ai-80-20`, finished 31 December 2026.
 
 These points are fixed. A smaller part of each still needs you, or old data still needs a look. The tables below mark every such part with **Left open**. The ones that matter most:
 
-- **Final settlement and leave (4, H4):** settlement still pays only this work year's unused annual leave. The code records that as your HR policy, but your new rule 3 lets last year's days be used too. **Which one should a leaver be paid by?** Until you decide, a leaver may be paid too little.
+- **Final settlement and leave (4, H4):** you decided that leavers are paid for both work years. Done: last year's unused days are paid while they can still be used. Settlements already finalized stay as they are; a settlement still in draft must be opened and saved again to get the new figure.
 - **Closed grievance and disciplinary cases (9, H5)** cannot be reopened by anyone. The Reopen action is a new feature (N1).
 - **Old attendance data (5, C1 and H3):** 76 repeated day records and 37 night shifts with wrong hours in the local data need a manual review.
 - **A case against the HR head (9, H6)** is not yet sent to the GM.
@@ -180,7 +178,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | C5 | Friday shifts are paid at 2.5x instead of 1.5x | Fixed | Yes, corrected in review | fetchTimeAttendance now splits a premium day. The shift hours, min(day hours - recorded OT, shift length), are paid only at perHour x (multiplier - 1), so salary 1x + 0.5x = 1.5x. Extra hours keep otPayFormula at 1.5x once. |
 | H1 | Payroll ignores overtime and holiday entitlement | Fixed | Yes | New Common::payrollOtEntitlement($employee) returns overtime, premium_day and premium_rates. **Left open:** Not done: the grid field paid_worked_public_holiday_and_friday is empty in every grid and has no UI, so it is not enforced (part of N2). |
 | H2 | Normal shift on a declared public holiday is paid at 1x | Fixed | Yes | New Common::payrollPremiumDay() returns 'holiday' for public holidays (publicHolidayDates or resortholidays) and 'friday' for Fridays. |
-| H3 | Ramadan bonus is never paid (three faults) | Not done |  | The three faults are confirmed. PayrollController (~line 2552) and FinalSettlementService call Aladhan with 'd M Y'. They read $employee->resort?->benefitGrid, which is not a relation, and compare religion === 'Muslim' although the column stores '1'. I did not fix them: rule 15 says the Ramadan allowance is added only when HR confirms it in a run (N3). |
+| H3 | Ramadan bonus is never paid (three faults) | Fixed | Yes | Replaced by the allowance HR confirms (N3 below). The amount comes from the benefit grid, once per person per Ramadan, taxed and not pensionable. |
 | H4 | Ramadan bonus amount would be read as USD | Fixed | Yes | Added resort_benifit_grid.ramadan_bonus_currency (migration 0102, default MVR, guarded). The grid edit form has an MVR/USD select both in the Blade view and in the JS row it rebuilds when the rank changes. **Left open:** I did not change the grids holding 195 / 194.55, because whether those are USD amounts needs HR to confirm. |
 | H5 | Ramadan bonus is not taxed | Fixed | Yes | In computePayroll, pensionAndEwt now receives the Ramadan bonus (display currency) together with the extra payments. That makes it taxable income for EWT while staying out of pension, which is still worked out on earned salary. |
 | H6 | Final settlement deducts pension from foreign employees | Fixed | Yes | FinalSettlementService took 7% of the full monthly basic from everyone. It now uses the monthly run's rule: Common::isLocal only, on the pro-rated basic actually paid (pensionFormula, or proratedBasic × … |
@@ -212,8 +210,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L4 | Every run is treated as a monthly run | Fixed | Yes | saveDraftPayroll checks that the chosen period equals the cutoff cycle derived from the end date and PayrollConfig cutoff_day (default 15), and returns 422 otherwise. Pay maths stays month-based, matching the cycle. |
 | N1 | Split salary payout between USD and MVR | New feature, not built |  | New feature, not a bug. C3 puts each employee on exactly one sheet; a ponytail comment in downloadBankAndCashSheets marks where a split payout would go. |
 | N2 | Manager holiday work: pay or replacement day | New feature, not built |  | New feature. Groundwork only: the policy payroll.exempt_holiday_work ('day_off' default or 'pay') decides whether exempt ranks are paid for Friday/holiday work. |
-| N3 | HR-confirmed Ramadan allowance in the payroll run | New feature, not built |  | Approved but large (pop-up, stored selection, once-per-Ramadan constraint, approver view); well over the ~30-line limit. H3 is waiting on it. |
-| N3 | HR-confirmed Ramadan allowance in the payroll run | New feature, not built |  | New feature. It also overlaps the Ramadan bonus fixes (H3/H4/H5/M11) owned by the other developer. |
+| N3 | HR-confirmed Ramadan allowance in the payroll run | Built |  | "Add Ramadan allowance" on the review step: who gets it, amounts, untick with a reason, confirm, remove. Approvers see a summary. Missing religions are listed there; HR can fill them in, and Finance can ask HR with one button. Also available in the final settlement. **Left open:** benefit grids need the right eligibility, amount and currency. |
 
 ### 2. Login, permissions and site settings
 
@@ -437,7 +434,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | H8 | Disciplinary action takes effect without approval | Not done |  | Needs the N4 feature: a pending-approval state read from disciplinary_approval_roles, an approver screen, and telling the employee only after approval. This is a new workflow plus status/schema change, not a fix. |
 | H9 | Overdue and escalation never fire | Not done |  | Needs the N3 feature: a daily command for the due-date reminder to HR and escalation to the GM after the category's N days, plus an Overdue badge. The 'Expired Offense' dashboard tile (DashboardController:79-93 and 318-326, still 30 days) is left for the same job so it reads the same dates. M6 and H9 disagree on what that tile should count, so it needs a product decision. |
 | H10 | Witness statements rewritable/reset; disciplinary witnesses have no screen | Fixed | Yes | Partial. In mobile submitWitnessStatement, a second submit is refused once status=Submitted (422), and so is any submit on a closed case. **Left open:** Not built: clarification entries saved as new rows, and the disciplinary mobile statement screen/endpoint. |
-| H11 | Anonymous grievances stored with the person's identity | Not done |  | This is N6: storing no person link, a case code, a status-check endpoint, and keeping attachments out of the employee folder. It changes how my-grievances, notifications and file storage work. New feature with a schema change; not done as a fix. |
+| H11 | Anonymous grievances stored with the person's identity | Fixed | Yes | Built as N6. No name, login or employee folder is stored, only the day is kept, and files are renamed. The filer gets a code once and checks the status with it (web and mobile). **Left open:** anonymous grievances filed before this still hold the name; you decide what happens to them. |
 | M1 | Re-assigning a committee creates a second investigation record | Fixed | Yes | In AssignToComittee, GrivanceInvestigationModel::create is replaced with updateOrCreate on (resort_id, Grievance_s_id), so a case has one investigation record that moves to the new committee. |
 | M2 | Web grievance form: no validation, foreign category, unrestricted files, not transactional | Fixed | Yes | GrievanceSubmiteStore now validates: category and sub category with organization-scoped Rule::exists (the sub category must belong to the category); required date, description and desired resolution; |
 | M3 | Portal user can file a grievance in another employee's name | Fixed | Yes | created_by already records the real author. When the named employee isn't the filer, they now get an app alert: 'Grievance GR-x was filed on your behalf by <name>'. This is skipped for anonymous filings (rule 10). |
@@ -458,7 +455,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | N3 | Overdue reminders and escalation | New feature, not built |  | New scheduled command plus a dashboard change (see H9). |
 | N4 | Approver sign-off on every disciplinary action | New feature, not built |  | New approval workflow (see H8). |
 | N5 | Witness statement locking and disciplinary mobile statement screen | New feature, not built |  | Locking was done as part of H10; clarification rows and the disciplinary mobile statement endpoint/screen are new features. |
-| N6 | Truly anonymous filing with a case code | New feature, not built |  | Schema and flow change (see H11). |
+| N6 | Truly anonymous filing with a case code | Built |  | See H11. |
 
 ### 10. File management
 

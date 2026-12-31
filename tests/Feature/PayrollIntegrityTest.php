@@ -106,7 +106,7 @@ class PayrollIntegrityTest extends TestCase
         $this->assertNotEmpty($entry->reason);
 
         // Changing an input keeps the old entry, marked removed.
-        $this->postJson(route('payroll.saveDeductions'), ['payroll_id' => $this->run->id, 'reason' => 'corrected', 'DeductionData' => [['id' => $this->line->Emp_id, 'cityLedger' => 25, 'other' => 15]]])->assertOk();
+        $this->postJson(route('payroll.saveDeductions'), ['payroll_id' => $this->run->id, 'reason' => 'corrected', 'DeductionData' => json_encode([['id' => $this->line->Emp_id, 'cityLedger' => 25, 'other' => 15]])])->assertOk();
         $this->assertSame(1, DB::table('payroll_manual_entries')->where('id', $entry->id)->whereNotNull('deleted_at')->whereNotNull('deleted_by')->count());
         $this->assertEqualsWithDelta(25, $this->saved('payroll_deductions', 'city_ledger'), 0.01);
     }

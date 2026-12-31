@@ -157,6 +157,10 @@
                                     'amount'     => $amount,
                                 ];
                             }
+                        } elseif ($finalSettlement->status !== 'draft' && $finalSettlement->leave_encashment !== null) {
+                            // Sent or finalized without a breakdown: show what was saved, not today's calculation.
+                            $leaveDaysSalaryTotal = (float) $finalSettlement->leave_encashment;
+                            $leaveRows[] = ['leave_type' => 'Leave balance', 'days' => (float) $finalSettlement->leave_balance, 'amount' => $leaveDaysSalaryTotal];
                         } elseif (!empty($leaveBalances['details'])) {
                             foreach ($leaveBalances['details'] as $b) {
                                 $amount = ($b['available_days'] ?? 0) * $dailySalaryDisplay;
@@ -278,6 +282,15 @@
                                                     <td class="text-end">{!! Common::formatRequestCurrency($serviceCharge, $payCurrency) !!}</td>
                                                 </tr>
                                                 @php $totalEarnings += $serviceCharge; @endphp
+
+                                                @if((float) $finalSettlement->ramadan_allowance > 0)
+                                                    <tr>
+                                                        <td>Ramadan Allowance</td>
+                                                        <td class="text-end">—</td>
+                                                        <td class="text-end">{!! Common::formatRequestCurrency($finalSettlement->ramadan_allowance, $payCurrency) !!}</td>
+                                                    </tr>
+                                                    @php $totalEarnings += (float) $finalSettlement->ramadan_allowance; @endphp
+                                                @endif
 
                                                 {{-- Allowances are shown one-per-row below via
                                                      $finalSettlement->earnings, so the aggregate

@@ -23,6 +23,7 @@ use App\Models\GrievanceCommitteeMemberParent;
 use App\Models\GrivanceInvestigationChildModel;
 use App\Models\GrivanceInvestigationModel;
 use App\Models\GrivanceKeyPerson;
+use App\Services\AnonymousGrievance;
 use App\Http\Controllers\Controller;
 use App\Events\ResortNotificationEvent;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -169,7 +170,7 @@ class GrivanceController extends Controller
 
     public function CreateGrivance()
     {
-        $page_title="Create Grivanec Submission";
+        $page_title="Create Grievance Submission";
         $GrievanceCategory = GrievanceCategory::where("resort_id",$this->resort->resort_id)->get();
         $GrievanceSubcategory =  GrievanceSubcategory::where('resort_id',$this->resort->resort_id)->get();
         $Employee =  Employee::with(['resortAdmin'])->where('resort_id',$this->resort->resort_id)->get();
@@ -232,10 +233,11 @@ class GrivanceController extends Controller
         // Audit 2026-12-23 M2: nothing was validated — another organization's category id, no sub category (the
         // case page then 404s on its inner join), any file type/size. Same fields the form marks required.
         $resortId = $this->resort->resort_id;
+        $anonymous = $request->Confidential != 'option1' && $request->Anonymous == 'option2';
         $validator = Validator::make($request->all(), [
             'Grivance_Cat_id'                   => ['required', \Illuminate\Validation\Rule::exists('grievance_categories', 'id')->where('resort_id', $resortId)],
             'Grivance_Sub_cat'                  => ['required', \Illuminate\Validation\Rule::exists('grievance_subcategories', 'id')->where('resort_id', $resortId)->where('Grievance_Cat_id', $request->Grivance_Cat_id)],
-            'Employee_id'                       => ['required', 'string'],
+            'Employee_id'                       => [$anonymous ? 'nullable' : 'required', 'string'],
             'date'                              => ['required', 'string', 'max:30'],
             'Grivance_description'              => ['required', 'string', 'max:10000'],
             'Grivance_Eexplination_description' => ['required', 'string', 'max:10000'],
@@ -251,8 +253,9 @@ class GrivanceController extends Controller
         // the caller's resort — any employee id from any resort could be
         // written in here (the actual storage-side mechanism behind
         // cross-resort witnesses/grievants showing up).
-        $employeeId = base64_decode($request->Employee_id);
-        if (!Employee::where('id', $employeeId)->where('resort_id', $this->resort->resort_id)->exists()) {
+        // N6: an anonymous case never stores who it is from, whatever the browser sent.
+        $employeeId = $anonymous ? null : base64_decode($request->Employee_id);
+        if (!$anonymous && !Employee::where('id', $employeeId)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid employee.'], 422);
         }
         $witnessIds = [];
@@ -303,7 +306,12 @@ class GrivanceController extends Controller
 
         $Path = $path."/".$this->resort->resort->resort_id."/".$GrivanceSubmission->Grivance_id;
 
-        if($request->hasFile('Attachments'))
+        $caseCode = $anonymous ? AnonymousGrievance::issueCode($GrivanceSubmission) : null;
+        if ($anonymous && $request->hasFile('Attachments')) {
+            GrivanceSubmissionModel::where('id', $GrivanceSubmission->id)->toBase()
+                ->update(['Attachements' => AnonymousGrievance::storeFiles($request->file('Attachments'), $Path)]);
+        }
+        elseif($request->hasFile('Attachments'))
         {
             $collection =array();
             foreach($request->Attachments as $file)
@@ -361,8 +369,17 @@ class GrivanceController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Grievance Created Successfully',
-        ], 200);
+        ] + ($caseCode ? ['case_code' => $caseCode] : []), 200);
     }
+    /** N6: the status of an anonymous case, for whoever holds its code. Nothing about the asker is kept. */
+    public function anonymousStatus(Request $request)
+    {
+        $status = AnonymousGrievance::status((int) $this->resort->resort_id, $request->input('code'));
+        return $status
+            ? response()->json(['success' => true, 'data' => $status])
+            : response()->json(['success' => false, 'message' => 'No anonymous grievance was found for this code.'], 404);
+    }
+
     public function InvestigationReport($id)
     {        
         
@@ -389,15 +406,15 @@ class GrivanceController extends Controller
         {
         
         }
-        $Grivance_Parent = GrivanceSubmissionModel::join('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
-                        ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
-                        ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
-                        ->join('resort_positions as t4',"t4.id","=","t1.Position_id")
+        $Grivance_Parent = GrivanceSubmissionModel::leftJoin('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
+                        ->leftJoin('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
+                        ->leftJoin('resort_departments as t3',"t3.id","=","t1.Dept_id")
+                        ->leftJoin('resort_positions as t4',"t4.id","=","t1.Position_id")
                         ->join('grievance_subcategories as t6',"t6.id","=","grivance_submission_models.Grivance_Sub_cat")
                         ->join('grievance_categories as t7',"t7.id","=","grivance_submission_models.Grivance_Cat_id")
 
                         ->leftjoin('action_stores as t5',"t5.id","=","grivance_submission_models.action_taken")
-                        ->where("t1.resort_id",$this->resort->resort_id)
+                        ->where("grivance_submission_models.resort_id",$this->resort->resort_id)
                         ->where("grivance_submission_models.id",$id)
                         ->first(['t7.Category_Name as CatName','t6.Sub_Category_Name as SubCatName','t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t2.gender','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
             if (!$Grivance_Parent) {
@@ -859,14 +876,14 @@ class GrivanceController extends Controller
             // ->where("t1.resort_id",$this->resort->resort_id)
             // ->where("grivance_submission_models.id",$id)
             // ->first(['t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
-            $Grivance_Parent = GrivanceSubmissionModel::join('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
-                                                        ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
-                                                        ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
-                                                        ->join('resort_positions as t4',"t4.id","=","t1.Position_id")
+            $Grivance_Parent = GrivanceSubmissionModel::leftJoin('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
+                                                        ->leftJoin('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
+                                                        ->leftJoin('resort_departments as t3',"t3.id","=","t1.Dept_id")
+                                                        ->leftJoin('resort_positions as t4',"t4.id","=","t1.Position_id")
                                                         ->join('grievance_subcategories as t6',"t6.id","=","grivance_submission_models.Grivance_Sub_cat")
                                                         ->join('grievance_categories as t7',"t7.id","=","grivance_submission_models.Grivance_Cat_id")
                                                         ->leftjoin('action_stores as t5',"t5.id","=","grivance_submission_models.action_taken")
-                                                        ->where("t1.resort_id",$this->resort->resort_id)
+                                                        ->where("grivance_submission_models.resort_id",$this->resort->resort_id)
                                                         ->where("grivance_submission_models.id",$id)
                                                         ->first(['t7.Category_Name as CatName','t6.Sub_Category_Name as SubCatName','t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t2.gender','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
 
@@ -1055,11 +1072,11 @@ class GrivanceController extends Controller
     
                                         
             $GrivanceSubmissionModel = GrivanceSubmissionModel::
-            join('employees as t1', 't1.id', '=', 'grivance_submission_models.Employee_id')
-            ->join('resort_admins as t2', 't2.id', '=', 't1.Admin_Parent_id')
-            ->join('resort_departments as t3', 't3.id', '=', 't1.Dept_id')
+            leftJoin('employees as t1', 't1.id', '=', 'grivance_submission_models.Employee_id')
+            ->leftJoin('resort_admins as t2', 't2.id', '=', 't1.Admin_Parent_id')
+            ->leftJoin('resort_departments as t3', 't3.id', '=', 't1.Dept_id')
             ->leftJoin('resort_sections as t4', 't4.id', '=', 't1.Section_id') // corrected join
-            ->join('resort_positions as t5', 't5.id', '=', 't1.Position_id')
+            ->leftJoin('resort_positions as t5', 't5.id', '=', 't1.Position_id')
             ->join('grievance_categories as t6', 't6.id', '=', 'grivance_submission_models.Grivance_Cat_id')
             ->where('grivance_submission_models.status', 'resolved')
             ->where('grivance_submission_models.resort_id', $this->resort->resort_id)

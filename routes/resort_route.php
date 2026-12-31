@@ -950,6 +950,14 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::post('/payroll/entries/add', 'Payroll\PayrollController@addPayrollEntry')->name('payroll.entries.add');
     Route::post('/payroll/entries/remove', 'Payroll\PayrollController@removePayrollEntry')->name('payroll.entries.remove');
     Route::post('/payroll/entries/list', 'Payroll\PayrollController@listPayrollEntries')->name('payroll.entries.list');
+    // N3: the Ramadan allowance HR confirms in the run.
+    Route::post('/payroll/ramadan/list', 'Payroll\PayrollController@ramadanList')->name('payroll.ramadan.list');
+    Route::post('/payroll/ramadan/save', 'Payroll\PayrollController@ramadanSave')->name('payroll.ramadan.save');
+    Route::post('/payroll/ramadan/remove', 'Payroll\PayrollController@ramadanRemove')->name('payroll.ramadan.remove');
+    Route::post('/payroll/ramadan/religion', 'Payroll\PayrollController@ramadanSetReligion')->name('payroll.ramadan.religion');
+    Route::post('/payroll/ramadan/ask-hr', 'Payroll\PayrollController@ramadanAskHr')->name('payroll.ramadan.ask-hr');
+    Route::get('/payroll/ramadan/missing-religion/{id}', 'Payroll\PayrollController@ramadanMissingReligion')->whereNumber('id')->name('payroll.ramadan.missing-religion');
+    Route::post('/payroll/ramadan/summary', 'Payroll\PayrollController@ramadanSummary')->name('payroll.ramadan.summary');
     Route::post('/payroll/city-ledger', 'Payroll\PayrollController@uploadCityLedger')->name('payroll.cityLedger.upload');
 
     Route::post('payroll/fetch-time-attendance', 'Payroll\PayrollController@fetchTimeAttendance')->name('fetch.time.attendance');
@@ -1263,6 +1271,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
 
 
     Route::get('grievance-and-disciplinary/grievance-index', 'GrievanceAndDisciplinery\GrivanceController@GrivanceIndex')->name('GrievanceAndDisciplinery.grivance.GrivanceIndex')->withoutMiddleware('checkResortPermission'); // W2-F: the controller checks the page tick OR committee membership
+    Route::post('grievance-and-disciplinary/anonymous-status', 'GrievanceAndDisciplinery\GrivanceController@anonymousStatus')->middleware('throttle:10,1')->name('GrievanceAndDisciplinery.grivance.anonymousStatus');
     Route::get('grievance-and-disciplinary/create-grievance', 'GrievanceAndDisciplinery\GrivanceController@CreateGrivance')->name('GrievanceAndDisciplinery.grivance.CreateGrivance');
     Route::post('grievance-and-disciplinary/grievance-submit-store', 'GrievanceAndDisciplinery\GrivanceController@GrievanceSubmiteStore')->name('GrievanceAndDisciplinery.grivance.GrievanceSubmiteStore');
     Route::get('grievance-and-disciplinary/get-employee-details', 'GrievanceAndDisciplinery\GrivanceController@GetEmployeeDetails')->name('GrievanceAndDisciplinery.grivance.GetEmployeeDetails');

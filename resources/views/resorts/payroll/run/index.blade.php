@@ -425,6 +425,9 @@
                                             <p>Review the final payroll data</p>
                                         </div>
                                     </div>
+                                    <div class="col-auto d-none" id="ramadan-btn-wrap">
+                                        <a href="#ramadan-modal" data-bs-toggle="modal" id="add-ramadan" class="btn payroll-btn-secondary btn-sm">Add Ramadan allowance</a>
+                                    </div>
                                     <div class="col-auto">
                                         <a href="#extraPayment-modal" data-bs-toggle="modal" id="add-extra-payment" class="btn payroll-btn-primary btn-sm">Add extra payment</a>
                                     </div>
@@ -432,6 +435,8 @@
                             </div>
                             {{-- Wave A: net pay far from the employee's own recent baseline (filled by loadPayrollAnomalies) --}}
                             <div class="alert alert-warning d-none mb-3" id="payrollAnomalies"></div>
+                            {{-- N3: reminder before Ramadan, and employees whose religion is not recorded (loadRamadan) --}}
+                            <div class="alert alert-info d-none mb-3" id="ramadanNotice"></div>
                             {{-- Wave C: plain-English run commentary (computed; AI rewording once the queued job stored it) --}}
                             <div class="alert alert-info d-none mb-3" id="payrollCommentary"></div>
                             <ul class="nav nav-tabs mb-3" id="reviewTabs" role="tablist">
@@ -553,6 +558,9 @@
                                     </div>
                                 </div>
                             </div>
+
+                            {{-- N3: what the approvers need to know about the Ramadan allowance (loadRamadanSummary) --}}
+                            <div class="bg-themeGrayLight p-3 rounded mb-3 d-none" id="ramadanSummary"></div>
 
                             {{-- Approval Timeline --}}
                             <div class="col-lg-12 mb-3" id="approval-timeline-wrapper">
@@ -737,6 +745,50 @@
                         <button type="submit" class="btn payroll-btn-primary" id="submitDeduction">Submit</button>
                     </div>
                 </form>
+            </div>
+        </div>
+    </div>
+    {{-- N3: HR confirms the Ramadan allowance. The list and the amounts come from the benefit grid. --}}
+    <div class="modal fade" id="ramadan-modal" tabindex="-1" aria-labelledby="ramadanLabel" aria-hidden="true">
+        <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <div>
+                        <h5 class="modal-title" id="ramadanLabel">Ramadan allowance</h5>
+                        <div class="small text-muted" id="ramadan-when"></div>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <div id="ramadan-attention" class="mb-4"></div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-4">
+                            <label for="ramadan-who" class="form-label">WHO GETS IT</label>
+                            <select class="form-select" id="ramadan-who">
+                                @foreach(\App\Services\Payroll\RamadanAllowance::FILTERS as $key => $label)
+                                    <option value="{{ $key }}">{{ $label }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div class="col-md-8">
+                            <div class="form-label">DEPARTMENTS <span class="text-muted">(none ticked = all)</span></div>
+                            <div id="ramadan-departments" class="d-flex flex-wrap gap-3"></div>
+                        </div>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table mb-0" id="ramadan-table">
+                            <thead><tr><th>Pay</th><th>ID</th><th>Employee</th><th>Department</th><th>Grade</th><th>Nationality</th><th>Religion</th><th class="text-end">Amount</th></tr></thead>
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <div id="ramadan-total" class="fw-600 mt-3" aria-live="polite"></div>
+                    <div id="ramadan-warning" class="alert alert-warning mt-3 mb-0 d-none"></div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-outline-danger me-auto d-none" id="ramadan-remove">Remove from this payroll</button>
+                    <button type="button" data-bs-dismiss="modal" class="btn payroll-btn-secondary">Cancel</button>
+                    <button type="button" class="btn payroll-btn-primary" id="ramadan-confirm">Confirm</button>
+                </div>
             </div>
         </div>
     </div>
@@ -948,6 +1000,160 @@
             getstep6data(currency, 1);
         }).fail(function (xhr) { payrollXhrError(xhr, 'Could not add the extra payment.'); });
     });
+
+    // ── N3: Ramadan allowance ────────────────────────────────────────────────
+    var ramadanTimer = null;
+    var ramadan = null;             // last answer of payroll.ramadan.list
+    var ramadanOut = {};            // employee id → reason HR typed for leaving them out
+    function ramadanEsc(text) { return $('<i>').text(text == null ? '' : text).html().replace(/"/g, '&quot;'); }
+    function ramadanPost(url, data) {
+        return $.post(url, $.extend({ payroll_id: localStorage.getItem('payroll_id'), _token: '{{ csrf_token() }}' }, data || {}));
+    }
+
+    function loadRamadan(keepChoice) {
+        if (isViewOnly || !localStorage.getItem('payroll_id')) return $.Deferred().resolve();
+        return ramadanPost('{{ route("payroll.ramadan.list") }}').done(function (res) {
+            ramadan = res;
+            var show = res.available && res.editable;
+            $('#ramadan-btn-wrap').toggleClass('d-none', !show);
+            if (!show) { $('#ramadanNotice').addClass('d-none'); return; }
+            $('#add-ramadan').text(res.confirmed ? 'Change Ramadan allowance' : 'Add Ramadan allowance');
+
+            var noReligion = res.rows.filter(function (r) { return r.reason === 'Religion missing'; }).length;
+            var lines = [];
+            if (res.due && !res.confirmed) lines.push('Ramadan starts about ' + res.starts + '. This is the last payroll before it, and no Ramadan allowance has been added.');
+            if (res.confirmed && res.confirmed.new) lines.push(res.confirmed.new + ' more employee(s) can now get the Ramadan allowance. Open it to include or leave them out.');
+            if ((res.due || res.confirmed) && noReligion) lines.push(noReligion + ' employee(s) have no religion recorded, so the Ramadan allowance cannot be decided for them. Add it in the Ramadan allowance window.');
+            $('#ramadanNotice').toggleClass('d-none', !lines.length).html(lines.map(ramadanEsc).join('<br>'));
+
+            if (!keepChoice) {
+                var c = res.confirmed || { filters: {}, reasons: {} };
+                ramadanOut = $.extend({}, c.reasons);
+                $('#ramadan-who').val(c.filters.who || 'all').trigger('change.select2');
+                var depts = {};
+                res.rows.forEach(function (r) { if (r.status === 'eligible') depts[r.dept_id] = r.department; });
+                $('#ramadan-departments').html(Object.keys(depts).map(function (id) {
+                    var on = (c.filters.departments || []).map(String).indexOf(id) > -1;
+                    return '<label class="form-check mb-0"><input type="checkbox" class="form-check-input ramadan-dept" value="' + id + '"' + (on ? ' checked' : '') + '> ' + ramadanEsc(depts[id]) + '</label>';
+                }).join(''));
+            }
+            drawRamadan();
+        }).fail(function (xhr) { payrollXhrError(xhr, 'Could not load the Ramadan allowance list.'); });
+    }
+
+    function ramadanReligionCell(r) {
+        if (r.religion !== null) return r.religion === '1' ? 'Muslim' : 'Non-Muslim';
+        if (!ramadan.can_set_religion) return '<span class="text-danger">Missing</span>';
+        return '<div class="d-flex gap-2"><select class="form-select form-select-sm ramadan-religion" aria-label="Religion of ' + ramadanEsc(r.name) + '"><option value="">Missing: choose</option>'
+            + '<option value="1">Muslim</option><option value="0">Non-Muslim</option></select><button type="button" class="btn payroll-btn-primary btn-sm ramadan-religion-save" data-id="' + r.id + '">Save</button></div>';
+    }
+
+    // The same filter the server applies (RamadanAllowance::passes); the server refuses a list that differs from its own.
+    function ramadanListed() {
+        var who = $('#ramadan-who').val(), depts = $('.ramadan-dept:checked').map(function () { return +this.value; }).get();
+        return ramadan.rows.filter(function (r) {
+            return r.status === 'eligible' && (['muslim', 'local_muslim'].indexOf(who) < 0 || r.religion === '1')
+                && (['local', 'local_muslim'].indexOf(who) < 0 || r.local) && (!depts.length || depts.indexOf(r.dept_id) > -1);
+        });
+    }
+
+    function drawRamadan() {
+        $('#ramadan-when').text('Ramadan starts about ' + ramadan.starts + ' (the moon sighting can move it by a day or two). Amounts come from the benefit grid.');
+        var need = ramadan.rows.filter(function (r) { return r.status === 'attention'; });
+        need.sort(function (a, b) { return (b.reason === 'Religion missing') - (a.reason === 'Religion missing'); });
+        $('#ramadan-attention').html(!need.length ? '' : '<h6 class="fw-600">Needs attention (' + need.length + ')</h6><p class="small text-muted mb-2">These employees are not paid the allowance until this is sorted out.</p>'
+            + '<div class="table-responsive" style="max-height:260px"><table class="table table-sm mb-0"><thead><tr><th>ID</th><th>Employee</th><th>Department</th><th>What is wrong</th><th>Religion</th></tr></thead><tbody>'
+            + need.map(function (r) {
+                return '<tr><td>' + ramadanEsc(r.emp_id) + '</td><td>' + ramadanEsc(r.name) + '</td><td>' + ramadanEsc(r.department) + '</td><td>' + ramadanEsc(r.reason) + '</td><td>' + ramadanReligionCell(r) + '</td></tr>';
+            }).join('') + '</tbody></table></div>'
+            + (!ramadan.can_set_religion && ramadan.rows.some(function (r) { return r.religion === null; })
+                ? '<div class="d-flex flex-wrap align-items-center gap-2 mt-2"><span class="small">Only HR can record a religion.</span><button type="button" class="btn payroll-btn-primary btn-sm" id="ramadan-ask-hr">Ask HR to add the missing religions</button></div>' : ''));
+
+        var rows = ramadanListed();
+        $('#ramadan-table tbody').html(rows.map(function (r) {
+            var out = ramadanOut.hasOwnProperty(r.id);
+            return '<tr><td><input type="checkbox" class="form-check-input ramadan-pay" data-id="' + r.id + '" aria-label="Pay ' + ramadanEsc(r.name) + '"' + (out ? '' : ' checked') + '></td><td>' + ramadanEsc(r.emp_id) + '</td><td>' + ramadanEsc(r.name)
+                + (out ? '<input type="text" class="form-control form-control-sm mt-1 ramadan-reason" data-id="' + r.id + '" maxlength="300" placeholder="Reason for leaving out (required)" aria-label="Reason for leaving out ' + ramadanEsc(r.name) + '" value="' + ramadanEsc(ramadanOut[r.id]) + '">' : '')
+                + '</td><td>' + ramadanEsc(r.department) + '</td><td>' + ramadanEsc(r.grade) + '</td><td>' + ramadanEsc(r.nationality) + '</td><td>' + ramadanReligionCell(r) + '</td><td class="text-end">' + r.currency + ' ' + fmtNum(r.amount) + '</td></tr>';
+        }).join('') || '<tr><td colspan="8" class="text-center text-muted">No employee in this payroll matches.</td></tr>');
+
+        var paid = rows.filter(function (r) { return !ramadanOut.hasOwnProperty(r.id); }), totals = {};
+        paid.forEach(function (r) { totals[r.currency] = (totals[r.currency] || 0) + r.amount; });
+        $('#ramadan-total').text(paid.length + ' employee(s)' + Object.keys(totals).map(function (c) { return ' · ' + c + ' ' + fmtNum(totals[c]); }).join(''));
+        var min = {{ \App\Services\Payroll\RamadanAllowance::LOCAL_MINIMUM_MVR }};
+        var localsOut = ramadan.rows.filter(function (r) { return r.status === 'eligible' && r.local && paid.indexOf(r) < 0; }).length;
+        var localsLow = paid.filter(function (r) { return r.local && r.amount_mvr < min - 0.5; }).length;
+        var warn = [];
+        if (localsOut) warn.push(localsOut + ' Maldivian employee(s) are left out.');
+        if (localsLow) warn.push(localsLow + ' Maldivian employee(s) get less than MVR ' + min.toLocaleString() + '. Check the amount and currency in the benefit grid.');
+        if (warn.length) warn.push('The law expects at least MVR ' + min.toLocaleString() + ' for Maldivian employees before Ramadan.');
+        $('#ramadan-warning').toggleClass('d-none', !warn.length).text(warn.join(' '));
+        $('#ramadan-remove').toggleClass('d-none', !ramadan.confirmed);
+        $('#ramadan-confirm').prop('disabled', !paid.length);
+    }
+
+    $(document).on('show.bs.modal', '#ramadan-modal', function () { loadRamadan(); });
+    $(document).on('change', '#ramadan-who, .ramadan-dept', drawRamadan);
+    $(document).on('change', '.ramadan-pay', function () {
+        var id = $(this).data('id');
+        if (this.checked) { delete ramadanOut[id]; } else { ramadanOut[id] = ''; }
+        drawRamadan();
+        $('.ramadan-reason[data-id="' + id + '"]').trigger('focus');
+    });
+    $(document).on('input', '.ramadan-reason', function () { ramadanOut[$(this).data('id')] = this.value; });
+    $(document).on('click', '.ramadan-religion-save', function () {
+        var value = $(this).closest('div').find('.ramadan-religion').val();
+        if (value === '') { toastr.error('Choose the religion first.', 'Error', { positionClass: 'toast-bottom-right' }); return; }
+        $(this).prop('disabled', true);
+        ramadanPost('{{ route("payroll.ramadan.religion") }}', { employee_id: $(this).data('id'), religion: value })
+            .done(function (res) { toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' }); })
+            .fail(function (xhr) { payrollXhrError(xhr, 'Could not save the religion.'); })
+            .always(function () { loadRamadan(true); });
+    });
+    $(document).on('click', '#ramadan-ask-hr', function () {
+        var $btn = $(this).prop('disabled', true);
+        ramadanPost('{{ route("payroll.ramadan.ask-hr") }}')
+            .done(function (res) { $btn.text('HR has been asked'); toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' }); })
+            .fail(function (xhr) { $btn.prop('disabled', false); payrollXhrError(xhr, 'Could not send the request to HR.'); });
+    });
+    function ramadanDone(request, fallback) {
+        $('#ramadan-confirm, #ramadan-remove').prop('disabled', true);
+        request.done(function (res) {
+            toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' });
+            $('#ramadan-modal').modal('hide');
+            applyDeductionRows(res.rows);
+            getstep6data(currency, 1);
+            loadRamadan();
+        }).fail(function (xhr) { payrollXhrError(xhr, fallback); })
+          .always(function () { $('#ramadan-confirm, #ramadan-remove').prop('disabled', false); });
+    }
+    $(document).on('click', '#ramadan-confirm', function () {
+        var reasons = {}, rows = ramadanListed();
+        rows.forEach(function (r) { if (ramadanOut.hasOwnProperty(r.id)) reasons[r.id] = ramadanOut[r.id]; });
+        ramadanDone(ramadanPost('{{ route("payroll.ramadan.save") }}', {
+            who: $('#ramadan-who').val(), departments: $('.ramadan-dept:checked').map(function () { return this.value; }).get(),
+            employees: rows.filter(function (r) { return !reasons.hasOwnProperty(r.id); }).map(function (r) { return r.id; }), reasons: reasons
+        }), 'Could not add the Ramadan allowance.');
+    });
+    $(document).on('click', '#ramadan-remove', function () {
+        ramadanDone(ramadanPost('{{ route("payroll.ramadan.remove") }}'), 'Could not remove the Ramadan allowance.');
+    });
+
+    function loadRamadanSummary() {
+        if (!localStorage.getItem('payroll_id')) return;
+        ramadanPost('{{ route("payroll.ramadan.summary") }}').done(function (res) {
+            var s = res.summary, $box = $('#ramadanSummary').toggleClass('d-none', !res.summary).empty();
+            if (!s) return;
+            $box.append($('<h6 class="fw-600 mb-2"></h6>').text('Ramadan allowance'))
+                .append($('<div></div>').text(s.employees + ' employee(s) · ' + Object.keys(s.totals).map(function (c) { return c + ' ' + fmtNum(s.totals[c]); }).join(' · ')))
+                .append($('<div class="small text-muted"></div>').text('Who gets it: ' + s.filter + '. Confirmed by ' + s.confirmed_by + ', ' + s.confirmed_at + '.'));
+            s.warnings.forEach(function (w) { $('<div class="text-danger small mt-1"></div>').text(w).appendTo($box); });
+            if (s.left_out.length) {
+                var $d = $('<details class="small mt-2"></details>').append($('<summary></summary>').text('Left out (' + s.left_out.length + ')')).appendTo($box);
+                s.left_out.forEach(function (p) { $('<div></div>').text(p.emp_id + ' ' + p.name + ': ' + p.reason).appendTo($d); });
+            }
+        });
+    }
 
     // Helper: get selected employee IDs (numeric) — uses checkboxes or falls back to localStorage
     function getSelectedEmployeeIds() {
@@ -1442,11 +1648,11 @@
 
                 // Send AJAX request to save employees in payroll
                 $.ajax({
+                    // Only the id: the server works every figure out itself, and rows of form fields past PHP's 1,000 are dropped silently.
                     url: '{{ route("payroll.saveAttendance") }}', // Laravel route
                     method: 'POST',
                     data: {
                         payroll_id: payrollId,
-                        attendance: AttendaceData,
                         _token: '{{ csrf_token() }}'
                     },
                     success: function (response) {
@@ -1537,7 +1743,6 @@
                     method: 'POST',
                     data: {
                         payroll_id: payrollId,
-                        ServiceChargesData : ServiceChargesData,
                         total_service_charge: totalServiceCharge,
                         reason: $("#total-ser-reason").val(),
                         _token: '{{ csrf_token() }}'
@@ -1628,7 +1833,7 @@
                     method: 'POST',
                     data: {
                         payroll_id: payrollId,
-                        DeductionData : DeductionData,
+                        DeductionData : JSON.stringify(DeductionData),
                         _token: '{{ csrf_token() }}'
                     },
                     success: function (response) {
@@ -1743,7 +1948,6 @@
                     method: 'POST',
                     data: {
                         payroll_id: payrollId,
-                        reviewData : reviewData,
                         _token: '{{ csrf_token() }}'
                     },
                     success: function (response) {
@@ -2470,6 +2674,7 @@
     var anomalyObserver = new MutationObserver(function () {
         if ($('fieldset[data-step="6"]').css('visibility') === 'visible') {
             loadPayrollAnomalies();
+            clearTimeout(ramadanTimer); ramadanTimer = setTimeout(loadRamadan, 300);   // the step fades in: one call, not one per frame
         }
     });
     $('fieldset[data-step="6"]').each(function () {
@@ -2481,6 +2686,7 @@
         var step7 = $('fieldset[data-step="7"]');
         if (step7.css('visibility') === 'visible') {
             loadApprovalStatus();
+            clearTimeout(ramadanTimer); ramadanTimer = setTimeout(loadRamadanSummary, 300);
         }
     });
     $('fieldset[data-step="7"]').each(function() {

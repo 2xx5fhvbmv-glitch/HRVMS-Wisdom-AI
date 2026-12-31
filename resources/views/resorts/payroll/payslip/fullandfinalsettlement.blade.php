@@ -175,6 +175,16 @@
                                             name="service_charge" placeholder="0.00" data-parsley-required="true">
                                     </div>
                                 </div>
+                                {{-- N3: off unless HR ticks it; the amount is the benefit grid's. --}}
+                                <div class="ffs-lrow d-none" id="ramadan-row">
+                                    <div class="ffs-lk">
+                                        <label class="ffs-t" for="ramadan_allowance">Pay the Ramadan allowance</label>
+                                        <div id="ramadan-note" class="ffs-n"></div>
+                                    </div>
+                                    <div class="ffs-lv">
+                                        <input type="checkbox" class="form-check-input" id="ramadan_allowance" name="ramadan_allowance" value="1">
+                                    </div>
+                                </div>
                                 <div class="ffs-lrow">
                                     <div class="ffs-lk">
                                         <div class="ffs-t">Leave balance <span class="ffs-u">days</span> <span class="ffs-req">*</span></div>
@@ -720,7 +730,9 @@
         } else {
             typeCell = (row.leave_type || 'Leave') +
                 ' <span class="badge bg-success-subtle text-success ms-1"' +
-                ' style="font-size:10px;">Encashable</span>';
+                ' style="font-size:10px;">Encashable</span>' +
+                (parseFloat(row.carried_days) > 0
+                    ? '<div class="small text-muted">Includes ' + parseFloat(row.carried_days) + ' day(s) from the previous work year</div>' : '');
         }
         var $tr = $('<tr>' +
             '<td>' + typeCell + '</td>' +
@@ -740,6 +752,7 @@
                     : '') +
             '</td>' +
         '</tr>');
+        $tr.data('leave-type', row.leave_type || 'Leave');   // the cell also shows badges and notes
         $tr.data('encashable', encashable);
         $('#payable-leaves tbody').append($tr);
     }
@@ -803,7 +816,7 @@
             var $typeCell = $r.find('.payable-leave-type');
             var typeName = $typeCell.length
                 ? ($typeCell.val() || '').trim()
-                : $r.find('td').first().text().replace(/Encashable/, '').trim();
+                : ($r.data('leave-type') || '');
             if (!typeName) return;
             var days = parseFloat($r.find('.payable-leave-days').val() || 0);
             if (!isFinite(days) || days < 0) days = 0;
@@ -832,7 +845,7 @@
         $('#payable-leaves tbody tr').each(function () {
             var $r = $(this);
             var typeCell = $r.find('.payable-leave-type');
-            var type = typeCell.length ? typeCell.val() : $r.find('td').first().text().replace(/Encashable/, '').trim();
+            var type = typeCell.length ? typeCell.val() : ($r.data('leave-type') || '');
             var d = parseFloat($r.find('.payable-leave-days').val() || 0).toFixed(2);
             parts.push((type || 'Leave') + ': ' + d + 'd');
         });
@@ -894,6 +907,9 @@
             { label: 'Service Charge',    value: serviceMvr },
             { label: 'Leave Encashment',  value: leaveMvr },
         ];
+        if ($('#ramadan_allowance').is(':checked')) {
+            earningRows.push({ label: 'Ramadan Allowance', value: parseFloat($sd.data('ramadan-mvr') || 0) });
+        }
 
         // ─── Deductions ────────────────────────────────────────────
         // All three top-of-form deduction inputs (EWT / Loan / Notice
@@ -999,7 +1015,7 @@
         // listener or the Earned-Salary toggle: Service Charge is the
         // only editable money field here, but include it so HR edits
         // ripple straight into Gross Earning + Net Settlement.
-        '#service_charge, ' +
+        '#service_charge, #ramadan_allowance, ' +
         // Deductions card top inputs (EWT / Loan / Notice).
         '#tax, #loan_payment, #notice_period_charge, ' +
         // Dynamic Deduction repeater rows (amount / select / unit).
@@ -1414,6 +1430,13 @@
                     $sd.data('base-daily-rate',       dailyRate);
                     $sd.data('base-allowances',       parseFloat(response.data.total_allowances_mvr || 0));
                     $sd.data('base-ot',               parseFloat(response.data.total_ot_amount || 0));
+                    var ramadan = response.data.ramadan || {};
+                    $sd.data('ramadan-mvr', parseFloat(ramadan.amount_mvr || 0));
+                    $('#ramadan-row').toggleClass('d-none', !(ramadan.amount > 0));
+                    $('#ramadan_allowance').prop('checked', !!(ramadan.eligible && ramadan.selected)).prop('disabled', !ramadan.eligible);
+                    $('#ramadan-note').text(ramadan.eligible
+                        ? ramadan.currency + ' ' + formatMoney(ramadan.amount) + ' from the benefit grid, for the Ramadan starting about ' + ramadan.starts + '. EWT is worked out when you submit.'
+                        : 'Not available: ' + (ramadan.reason || '') + '.');
                     $sd.data('base-service-charge',   parseFloat($('#service_charge').attr('data-raw') || 0));
                     // Clear any leftover manual-edit state from a previous
                     // employee selection so the pencil icon shows again.
@@ -1820,6 +1843,8 @@
                             let errorMessage = 'Submission failed.';
                             if (xhr.responseJSON?.errors) {
                                 errorMessage = Object.values(xhr.responseJSON.errors).flat().join('<br>');
+                            } else if (xhr.responseJSON?.message) {
+                                errorMessage = $('<i>').text(xhr.responseJSON.message).html();
                             }
                             toastr.error(errorMessage, "Error", {
                                 positionClass: 'toast-bottom-right'

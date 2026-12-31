@@ -135,6 +135,7 @@ return [
     'GrievanceAndDisciplinery.grivance.InvestigationReportStore' => ['GrievanceAndDisciplinery.Hrdashboard', 'create'], // url-prefix
     'GrievanceAndDisciplinery.grivance.RequestForStatement' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
     'GrievanceAndDisciplinery.grivance.RequestIdentity' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
+    'GrievanceAndDisciplinery.grivance.anonymousStatus' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
     'GrievanceAndDisciplinery.grivance.downloadReportPdf' => ['GrievanceAndDisciplinery.Hrdashboard', 'view'], // url-prefix
     'Performance.CreateMonltyCheckIn' => ['Performance.MonltyCheckIn', 'view'], // controller
     'Performance.DestroyNintyDayPerformanceForm' => ['Performance.configuration', 'delete'], // controller
@@ -530,6 +531,13 @@ return [
     'payroll.payslip.view' => ['final.settlement.list', 'view'], // controller
     'payroll.pension.former-employees' => ['payroll.pension.index', 'view'], // controller
     'payroll.pension.getdata' => ['payroll.pension.index', 'view'], // controller
+    'payroll.ramadan.ask-hr' => ['payroll.run', 'edit'], // controller
+    'payroll.ramadan.list' => ['payroll.run', 'view'], // controller
+    'payroll.ramadan.missing-religion' => ['payroll.run', 'view'], // controller
+    'payroll.ramadan.religion' => ['payroll.run', 'edit'], // controller
+    'payroll.ramadan.remove' => ['payroll.run', 'delete'], // controller
+    'payroll.ramadan.save' => ['payroll.run', 'edit'], // controller
+    'payroll.ramadan.summary' => ['payroll.run', 'edit'], // controller
     'payroll.save.draft' => ['payroll.run', 'edit'], // controller
     'payroll.saveAttendance' => ['payroll.run', 'edit'], // controller
     'payroll.saveAttendanceNote' => ['payroll.run', 'edit'], // controller

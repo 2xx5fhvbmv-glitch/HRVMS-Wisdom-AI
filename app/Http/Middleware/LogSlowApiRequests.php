@@ -47,7 +47,8 @@ class LogSlowApiRequests
                     'slowest_query_ms' => (int) $slowest[0],
                     'slowest_query' => mb_substr($slowest[1], 0, 300),
                     'status' => $response->getStatusCode(),
-                    'user' => optional($request->user('api'))->id,
+                    // a grievance call never names its caller: the time would match an anonymous case
+                    'user' => str_contains($request->path(), 'grievance') ? null : optional($request->user('api'))->id,
                 ]);
             } catch (\Throwable $e) {
                 // logging must never break the request

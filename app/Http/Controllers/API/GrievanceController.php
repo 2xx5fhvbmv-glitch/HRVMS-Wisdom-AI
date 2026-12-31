@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\GrivanceSubmissionModel;
+use App\Services\AnonymousGrievance;
 use App\Models\GrivanceSubmissionWitness;
 use App\Models\Employee;
 use App\Models\GrievanceCategory;
@@ -174,6 +175,16 @@ class GrievanceController extends Controller
             return response()->json(['success' => false,'errors' => $validator->errors()], 400);
         }
 
+        // N6: an anonymous case stores no employee, no login id, no employee folder and no file names.
+        $anonymous = $request->Confidential != 'option1' && $request->Anonymous == 'option2';
+        $attachmentFiles = $request->file('Attachments') ?? $request->file('attachments');
+        if ($anonymous && $attachmentFiles) {
+            $files = Validator::make(['files' => (array) $attachmentFiles], ['files.*' => 'file|mimes:png,jpg,jpeg,gif,webp,heic,heif,pdf|max:5120']);
+            if ($files->fails()) {
+                return response()->json(['success' => false, 'errors' => $files->errors()], 400);
+            }
+        }
+
         // Any employee id — from any resort — could be stored as a witness
         // with zero validation. Combined with the (now fixed)
         // GetEmployeeDetails lookup above, this was the full leak chain:
@@ -207,7 +218,7 @@ class GrievanceController extends Controller
                 // client-supplied — a stale/wrong Employee_id in the request
                 // body previously attributed the grievance to someone else
                 // (e.g. GR-0003 recorded as Priya Sharma when Rani Khan filed it).
-                'Employee_id'                                   =>  $this->user->GetEmployee->id,
+                'Employee_id'                                   =>  $anonymous ? null : $this->user->GetEmployee->id,
                 'status'                                        =>  'pending',
                 'date'                                          =>  date('Y-m-d',strtotime($request->date)),
                 'Grivance_description'                          =>  $request->Grivance_description,
@@ -226,8 +237,12 @@ class GrievanceController extends Controller
             // real mobile submission (grievance-store still returned success
             // with nothing to error on), which is why an uploaded file never
             // came back in the detail GET despite the store call succeeding.
-            $attachmentFiles = $request->file('Attachments') ?? $request->file('attachments');
-            if ($attachmentFiles) {
+            $caseCode = $anonymous ? AnonymousGrievance::issueCode($GrivanceSubmission) : null;
+            if ($anonymous && $attachmentFiles) {
+                $folder = config('settings.GrivanceAttachments') . '/' . $this->user->resort->resort_id . '/' . $GrivanceSubmission->Grivance_id;
+                GrivanceSubmissionModel::where('id', $GrivanceSubmission->id)->toBase()
+                    ->update(['Attachements' => AnonymousGrievance::storeFiles((array) $attachmentFiles, $folder)]);
+            } elseif ($attachmentFiles) {
 
                 foreach ($attachmentFiles as $file) {
 
@@ -278,6 +293,9 @@ class GrievanceController extends Controller
             DB::commit();
             $response['status']                             =   true;
             $response['message']                            =   'Grievance Created Successfully';
+            if ($caseCode) {
+                $response['case_code'] = $caseCode;   // shown once; only its hash is stored
+            }
             return response()->json($response);
 
         } catch (\Exception $e) {
@@ -287,6 +305,18 @@ class GrievanceController extends Controller
             \Log::emergency("Message: " . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /** POST resort/grievance/anonymous-status {code}: the status of an anonymous case, for whoever holds its code. */
+    public function anonymousStatus(Request $request)
+    {
+        if (!$this->user) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $status = AnonymousGrievance::status((int) $this->resort_id, $request->input('code'));
+        return $status
+            ? response()->json(['success' => true, 'data' => $status])
+            : response()->json(['success' => false, 'message' => 'No anonymous grievance was found for this code.'], 404);
     }
 
     /**

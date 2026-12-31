@@ -38,6 +38,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use App\Services\FinalSettlementService;
+use App\Services\Payroll\RamadanAllowance;
 
 use App\Mail\SharePayslipMail; // Import your Mailable class
 use App\Mail\FinalSettlementMail;
@@ -547,10 +548,29 @@ class PayslipController extends Controller
             'final_month_days'   => $payrollData['total_days'] ?? 0,
         ];
 
+        // N3: HR may pay this Ramadan's allowance with the settlement; never ticked by the system.
+        $settlementId = (int) FinalSettlement::where('employee_id', $employee->id)->value('id');
+        $employeeMeta['ramadan'] = $this->ramadanOffer($employee, $settlementId) + [
+            'selected' => $settlementId && DB::table('ramadan_allowances')->where('final_settlement_id', $settlementId)->exists(),
+        ];
+
         return response()->json([
             "success" => true,
             "data"    => array_merge($payrollData, $employeeMeta),
         ]);
+    }
+
+    /** N3: the leaver's Ramadan allowance per the benefit grid, for the Ramadan nearest to the last working day. */
+    private function ramadanOffer(Employee $employee, int $settlementId = 0): array
+    {
+        $lastDay = $employee->resignation->last_working_day ?? null;
+        $ramadan = RamadanAllowance::nearest($lastDay ? Carbon::parse($lastDay)->startOfDay() : Carbon::today());
+        $row = RamadanAllowance::rows((int) $employee->resort_id, [$employee->id], $ramadan['year'], null, $settlementId ?: null)->first();
+        return [
+            'year' => $ramadan['year'], 'starts' => $ramadan['starts']->format('d M Y'), 'eligible' => $row['status'] === 'eligible',
+            'reason' => $row['status'] === 'not_covered' ? 'The benefit grid does not include this employee' : $row['reason'],
+            'amount' => $row['amount'], 'currency' => $row['currency'], 'amount_mvr' => $row['amount_mvr'],
+        ];
     }
 
     public function store(Request $request)
@@ -593,6 +613,7 @@ class PayslipController extends Controller
             // the review page renders HR's signed-off values instead of
             // re-running the live accrual calc each visit.
             'leave_breakdown_json' => 'nullable|string',
+            'ramadan_allowance' => 'nullable|boolean',   // N3: only whether to pay it; the amount is the grid's
         ]);
 
         $deductions = json_decode($request->input('deductions'), true) ?? [];
@@ -669,11 +690,18 @@ class PayslipController extends Controller
             $otAmount        = $fromMvr($calc['total_ot_amount'] ?? 0);
             $leaveEncashment = $fromMvr($leaveEncashmentMvr);
             $allowanceRows   = collect($calc['allowances'] ?? [])->map(fn ($a) => ['id' => $a['id'], 'amount' => $fromMvr($a['converted_amount'] ?? 0)]);
-            $totalEarnings   = round($earnedSalary + $otAmount + $allowanceRows->sum('amount') + $serviceCharge + $leaveEncashment, 2);
+            $ramadan = !empty($validated['ramadan_allowance']) ? $this->ramadanOffer($employee, (int) ($existing->id ?? 0)) : null;
+            if ($ramadan && !$ramadan['eligible']) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Ramadan allowance cannot be paid: ' . $ramadan['reason'] . '.'], 422);
+            }
+            $ramadanMvr = (float) ($ramadan['amount_mvr'] ?? 0);
+            $ramadanAllowance = RamadanAllowance::cents((float) $toPayCurrency($ramadanMvr, 'MVR'));
+            $totalEarnings   = round($earnedSalary + $otAmount + $allowanceRows->sum('amount') + $serviceCharge + $leaveEncashment + $ramadanAllowance, 2);
 
-            // EWT on the settlement's taxable pay plus the service charge HR entered (taxable, as in the run).
+            // EWT on the settlement's taxable pay plus the service charge HR entered and the Ramadan allowance (taxable, as in the run).
             $serviceMvr = $payCurrency === 'USD' ? $serviceCharge * $usdToMvr : $serviceCharge;
-            $taxMvr = (float) Common::calculateEWT((float) ($calc['taxable_income'] ?? 0) + $serviceMvr, (int) $this->resort->resort_id);
+            $taxMvr = (float) Common::calculateEWT((float) ($calc['taxable_income'] ?? 0) + $serviceMvr + $ramadanMvr, (int) $this->resort->resort_id);
             $tax = $fromMvr($taxMvr);
             $pension = $fromMvr($calc['pension'] ?? 0);           // Maldivians only (service)
             $loanPayment = $fromMvr($calc['loan_recovery'] ?? 0);
@@ -703,6 +731,7 @@ class PayslipController extends Controller
                     'worked_days' => $calc['worked_days'] ?? null,
                     'total_earnings' => $totalEarnings,
                     'service_charge' => $serviceCharge,
+                    'ramadan_allowance' => $ramadanAllowance,
                     'payment_mode' => $validated['payment_mode'] ?? null,
                     // Both date columns are MySQL `date` typed; normalise whatever the form ships to Y-m-d.
                     'doc_date'          => $this->normaliseDateForDb($validated['doc_date'] ?? null)
@@ -717,6 +746,14 @@ class PayslipController extends Controller
                 ]
             );
             FinalSettlementApproval::where('final_settlement_id', $finalSettlement->id)->delete();
+
+            // Once per Ramadan, whichever pays it first: the unique key refuses a second one.
+            DB::table('ramadan_allowances')->where('final_settlement_id', $finalSettlement->id)->delete();
+            if ($ramadan) {
+                DB::table('ramadan_allowances')->insert(['resort_id' => $employee->resort_id, 'employee_id' => $employee->id,
+                    'hijri_year' => $ramadan['year'], 'final_settlement_id' => $finalSettlement->id, 'amount' => $ramadan['amount'],
+                    'currency' => $ramadan['currency'], 'created_by' => Auth::guard('resort-admin')->id(), 'created_at' => now(), 'updated_at' => now()]);
+            }
 
             // Refresh deductions
             FinalSettlementDeductions::where('final_settlement_id', $finalSettlement->id)->delete();

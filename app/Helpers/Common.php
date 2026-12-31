@@ -7924,6 +7924,7 @@ class Common
             ->whereIn('status', !empty($opt['include_pending']) ? ['Approved', 'Pending'] : ['Approved'])
             ->whereIn('leave_category_id', $catIds)
             ->when(!empty($opt['exclude_leave_id']), fn($q) => $q->where('id', '!=', (int) $opt['exclude_leave_id']))
+            ->when(!empty($opt['leaves_until']), fn($q) => $q->where('from_date', '<=', $opt['leaves_until']))   // final settlement
             ->get(['leave_category_id', 'from_date', 'to_date', 'total_days', 'status'])
             ->groupBy('leave_category_id');
 
@@ -10572,6 +10573,12 @@ class Common
                     return route('resort.budget.viewbudget', ['year' => $year]);
                 }
                 return url('resort/workforce-planning/hr-dashboard');
+
+            case 'payroll':
+                if (($notification->page_id ?? null) === 'ramadan-religion' && $requestId) {
+                    return route('payroll.ramadan.missing-religion', $requestId);
+                }
+                return url('resort/payroll/hr-dashboard');
 
             case 'payroll approval':
                 if ($requestId) {
