@@ -467,18 +467,18 @@ if (!function_exists('safeParseDate')) {
                                                                     <select name="religion" id="detail-religion" class="form-select dd-native-select edit-mode d-none" required>
                                                                         <option value="">Select Religion</option>
                                                                         <option {{$employee->religion == 1 ? "Selected" : ""}} value="1">Muslim</option>
-                                                                        <option {{$employee->religion == 0 ? "Selected" : ""}} value="0">Non-Muslim</option>
+                                                                        <option {{(string) $employee->religion === '0' ? "Selected" : ""}} value="0">Non-Muslim</option>
                                                                     </select>
                                                                     <div class="dd edit-mode d-none" data-target="#detail-religion">
                                                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                                            <span class="dd-lbl">{{ $employee->religion == '1' ? 'Muslim' : ($employee->religion == '0' ? 'Non-Muslim' : 'Select Religion') }}</span>
+                                                                            <span class="dd-lbl">{{ $employee->religion == '1' ? 'Muslim' : ((string) $employee->religion === '0' ? 'Non-Muslim' : 'Select Religion') }}</span>
                                                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                                         </button>
                                                                         <div class="dd-panel" role="listbox" aria-label="Religion">
                                                                             <div class="dd-scroll">
                                                                                 <div class="dd-item{{ ($employee->religion === null || $employee->religion === '') ? ' active' : '' }}" role="option" data-value=""><span class="dd-nm">Select Religion</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                                                 <div class="dd-item{{ $employee->religion == 1 ? ' active' : '' }}" role="option" data-value="1"><span class="dd-nm">Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                                                <div class="dd-item{{ $employee->religion == 0 ? ' active' : '' }}" role="option" data-value="0"><span class="dd-nm">Non-Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                                                <div class="dd-item{{ (string) $employee->religion === '0' ? ' active' : '' }}" role="option" data-value="0"><span class="dd-nm">Non-Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                                             </div>
                                                                         </div>
                                                                     </div>

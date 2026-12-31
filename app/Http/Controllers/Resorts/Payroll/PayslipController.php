@@ -380,7 +380,7 @@ class PayslipController extends Controller
             $deductionAmount = optional($deductions)->total_deductions ?? 0;
             $serviceAmount = optional($serviceCharge)->amount ?? 0;
 
-            $net_salary = $earnedSalary - $deductionAmount + $serviceAmount;
+            $net_salary = optional($review)->net_salary ?? ($earnedSalary - $deductionAmount + $serviceAmount);
             // QA M5: the run's figures are in the organization's display currency, not always USD.
             $siteSettings = \App\Models\ResortSiteSettings::where('resort_id', $resort_id)->first();
             $currencyCode = ($siteSettings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'USD';

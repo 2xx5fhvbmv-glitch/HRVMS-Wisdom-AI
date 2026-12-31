@@ -174,6 +174,27 @@ class RamadanAllowanceTest extends TestCase
         Carbon::setTestNow();
     }
 
+    public function test_a_reloaded_run_gets_its_period_in_the_format_the_page_reads()
+    {
+        $this->as('hr')->postJson(route('fetch.time.attendance'), ['payrollId' => $this->runId, 'getEmployeesOnly' => 1])
+            ->assertOk()->assertJsonPath('date_range', '16-12-2026 - 15-01-2027');
+    }
+
+    public function test_the_emailed_payslip_shows_the_net_salary()
+    {
+        $html = view('resorts.payroll.payslip.payslip-view', ['employee' => $this->emp('employee'), 'payroll' => \App\Models\Payroll::find($this->runId),
+            'net_salary' => 790.8, 'earnedSalary' => 0, 'deductions' => new \App\Models\PayrollDeduction(), 'review' => null, 'serviceCharge' => null, 'currencyCode' => 'USD', 'usdToMvr' => 15.42])->render();
+        $this->assertStringContainsString('Net Salary: USD 790.80', $html);
+    }
+
+    public function test_a_religion_nobody_entered_stays_missing_and_is_not_saved_as_non_muslim()
+    {
+        $column = collect(DB::select("SHOW COLUMNS FROM employees LIKE 'religion'"))->first();
+        $this->assertSame(['YES', null], [$column->Null, $column->Default]);
+        $map = new \ReflectionMethod(\App\Services\ResortDataSetup\ResortDataImporter::class, 'religion');
+        $this->assertSame([null, '1', '1', '0'], array_map(fn ($v) => $map->invoke(null, $v), [' ', 'Muslim', 'Islam', 'Non-Muslim']));
+    }
+
     public function test_hr_adds_a_missing_religion_from_the_payroll_screen()
     {
         DB::table('employees')->where('id', $this->people['employee'])->update(['religion' => null]);

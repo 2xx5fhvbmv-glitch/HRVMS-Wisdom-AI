@@ -1177,10 +1177,11 @@ class ResortDataImporter
         return null;
     }
 
-    private static function religion(string $value): string
+    private static function religion(string $value): ?string
     {
-        // employees.religion enum('0','1'): 0 = non-muslim, 1 = muslim.
-        return strtolower(trim($value)) === 'muslim' ? '1' : '0';
+        // employees.religion enum('0','1'): 0 = non-muslim, 1 = muslim, null = not recorded (HR is asked for it).
+        $value = strtolower(trim($value));
+        return $value === '' ? null : (in_array($value, ['muslim', 'islam'], true) ? '1' : '0');
     }
 
     private static function status(string $value): string

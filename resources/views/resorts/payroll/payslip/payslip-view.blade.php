@@ -137,7 +137,7 @@
         </div>
     </div>
 
-  
+    <p class="net-amount">Net Salary: {{ $currencyCode }} {{ number_format($net_salary, 2) }}</p>
 
     @if($employee?->payment_mode == 'Bank')
     <div class="section">

@@ -2704,7 +2704,8 @@ class PayrollController extends Controller
             $payroll = DB::table('payroll')->where('id', $request->payrollId)->where('resort_id', $resortId)->first(['start_date', 'end_date']);
             $dateRange = '';
             if ($payroll) {
-                $dateRange = Common::formatDate($payroll->start_date) . ' - ' . Common::formatDate($payroll->end_date);
+                // Read back by the page's scripts as DD-MM-YYYY, so not the organization's display format.
+                $dateRange = Carbon::parse($payroll->start_date)->format('d-m-Y') . ' - ' . Carbon::parse($payroll->end_date)->format('d-m-Y');
             }
             return response()->json([
                 'success' => !empty($empIds),
