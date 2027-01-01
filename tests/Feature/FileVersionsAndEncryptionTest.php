@@ -147,6 +147,14 @@ class FileVersionsAndEncryptionTest extends TestCase
         $this->assertSame($value, DB::table('applicant_form_data')->where('id', $applicant)->value('passport_img'));
     }
 
+    public function test_five_other_documents_of_an_applicant_fit_their_column()
+    {
+        $list = json_encode(array_map(fn ($i) => "87fca1b014/private/talent_acquisition/NDQ=/applicant_1788844850_2WjXdlW{$i}.pdf.enc", range(1, 5)));
+        $id = DB::table('applicant_form_data')->insertGetId(['resort_id' => $this->resortId, 'Parent_v_id' => 0, 'marital_status' => 'Single', 'terms_conditions' => 1, 'NotiesPeriod' => 0,
+            'first_name' => 'A', 'last_name' => 'B', 'email' => 'a@example.test', 'other_document' => $list, 'created_at' => now(), 'updated_at' => now()]);
+        $this->assertSame($list, DB::table('applicant_form_data')->where('id', $id)->value('other_document'));
+    }
+
     public function test_policy_files_show_hr_what_wisdom_ai_did_and_a_new_version_is_read_again()
     {
         config(['services.ai_service.url' => 'http://ai.test', 'services.wisdom_ai.internal_key' => 'k']);
