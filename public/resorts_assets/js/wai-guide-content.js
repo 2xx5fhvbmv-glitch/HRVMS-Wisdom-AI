@@ -51,7 +51,7 @@ window.WAIGuideContent = {
     'resort.positionconfig.index': ['wp', 'Position Configuration — Casuals & Interns'],
     'payroll.dashboard': ['pay', 'Dashboard'], 'payroll.run': ['pay', 'Dashboard › Run Payroll'], 'payroll.pension.index': ['pay', 'Pension'], 'payroll.ewt.index': ['pay', 'EWT'],
     'resort.casualPayroll.index': ['pay', 'Casual Payroll'], 'payroll.final.settlement': ['pay', 'Final Settlement'], 'final.settlement.list': ['pay', 'Final Settlement List'],
-    'shopkeepers.create': ['pay', 'Tuck Shop'], 'payroll.configration': ['pay', 'Configuration'], 'deductions.index': ['pay', 'Configuration › Deductions'],
+    'shopkeepers.create': ['pay', 'Tuck Shop'], 'shopkeepers.index': ['pay', 'Tuck Shop › All shops'], 'payroll.configration': ['pay', 'Configuration'], 'deductions.index': ['pay', 'Configuration › Deductions'],
     'resort.recruitement.hrdashboard': ['ta', 'Dashboard'], 'resort.vacancies.create': ['ta', 'Vacancies › Add Vacancy'], 'resort.ta.ViewVacancies': ['ta', 'Dashboard › All Vacancies'],
     'resort.vacancies.FreshApplicant': ['ta', 'Vacancies'], 'resort.ta.shortlistedapplicants': ['ta', 'Shortlisted Applicants'], 'resort.ta.TalentPool': ['ta', 'Talent Pool'],
     'resort.ta.emailtemplates': ['ta', 'Candidate Email Templates'], 'offline-interview.index': ['ta', 'Offline Interview'], 'offline-interview.create': ['ta', 'Offline Interview › New'],
@@ -264,6 +264,10 @@ window.WAIGuideContent = {
       ['Enter its contact number', 'A number the organization can reach.', 'shopkeepers.create', '#contact_no', '', 'input'],
       ['Press Submit', 'It appears under Recent shopkeepers.', 'shopkeepers.create', '#shopkeeperForm button[type="submit"]'],
       ['View a shop’s payments', 'Press View to see the total payable amount and which payments staff have consented to.']] },
+    'pay-shop-off': { t: 'Switch a shop off', m: 'pay', who: 'HR', mins: 1, steps: [
+      ['Open the list of shops', 'Every shop of the organization is listed here.', 'shopkeepers.index'],
+      ['Press the power button on the shop’s row', 'Confirm with Switch off. The shop can no longer sign in or sell. Purchases staff already made stay and are still deducted.', 'shopkeepers.index', '#shopkeeper-table .switch-row-btn'],
+      ['Press it again to switch the shop on', 'A shop without any purchase can also be deleted.']] },
     'pay-config': { t: 'Set up Payroll', m: 'pay', who: 'HR', mins: 8, steps: [
       ['Open Payroll › Configuration', 'Set these up once.', 'payroll.configration'],
       ['Choose the cutoff day', 'The day each payroll period ends.', 'payroll.configration', '.dd[data-target="#cutoff_day"], #cutoff_day', '', 'change'],
@@ -1127,6 +1131,7 @@ window.WAIGuideContent = {
     'resort.casualPayroll.index': { d: 'Pay Casual staff in their own run.' },
     'payroll.final.settlement': { d: 'Work out and approve the final pay of an employee who is leaving.' },
     'final.settlement.list': { d: 'Every final settlement and where it is in approval.' },
+    'shopkeepers.index': { t: 'All shops', d: 'Every shop, with its payments. Edit a shop, or switch it off so it can no longer sell.' },
     'shopkeepers.create': { t: 'Tuck Shop', d: 'Shops that staff buy from. What they buy is taken from their pay.' },
     'payroll.configration': { d: 'Cutoff day, previous service charge and deductions, set once.' },
     'resort.workforceplan.dashboard': { d: 'Where HR asks departments for next year’s manning and follows who has replied. Heads of department answer their request here.' },

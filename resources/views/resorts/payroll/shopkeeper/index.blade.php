@@ -85,7 +85,8 @@
         if (type !== 'display') return data;
         var photo = row.photo_url || null;
         var img = photo ? '<img src="' + skEsc(photo) + '" alt="' + skEsc(row.name) + '" onerror="this.remove()">' : '';
-        return '<div class="sk-nm"><span class="sk-av"><span class="sk-av-fallback">' + skEsc(skInitials(row.name)) + '</span>' + img + '</span><span class="sk-t">' + skEsc(row.name) + '</span></div>';
+        return '<div class="sk-nm"><span class="sk-av"><span class="sk-av-fallback">' + skEsc(skInitials(row.name)) + '</span>' + img + '</span><span class="sk-t">' + skEsc(row.name) + '</span>'
+            + (Number(row.is_active) ? '' : '<span class="sk-pill neutral"><span class="sk-dot"></span>Switched off</span>') + '</div>';
     }
 
     function skSyncSortIndicators() {
@@ -245,6 +246,23 @@
                 $btn.prop('disabled', false);
             }
         });
+    });
+
+    // ── Switch on / off ──────────────────────────────────────────────
+    $(document).on('click', '#shopkeeper-table .switch-row-btn', function () {
+        var active = $(this).data('active') ? 0 : 1;
+        var url = "{{ route('shopkeeper.switch', '__id__') }}".replace('__id__', $(this).data('shopkeeper-id'));
+        function send() {
+            $.post(url, { active: active, _token: "{{ csrf_token() }}" }).done(function (r) {
+                toastr.success(r.message, "Success", { positionClass: 'toast-bottom-right' });
+                skTable.ajax.reload(null, false);
+            }).fail(function (xhr) {
+                toastr.error((xhr.responseJSON && xhr.responseJSON.message) || "Something went wrong", "Error", { positionClass: 'toast-bottom-right' });
+            });
+        }
+        if (active) { return send(); }
+        wisdomConfirm({ title: 'Switch this shopkeeper off?', text: 'They can no longer sign in or sell. Purchases staff already made stay and are still deducted.', confirmText: 'Switch off', cancelText: 'Cancel' })
+            .then(function (result) { if (result.isConfirmed) send(); });
     });
 
     // ── Inline delete confirm ────────────────────────────────────────

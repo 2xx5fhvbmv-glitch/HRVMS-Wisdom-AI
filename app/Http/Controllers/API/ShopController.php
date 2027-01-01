@@ -99,6 +99,13 @@ class ShopController extends Controller
                 'owed_by_currency'                          =>  $owedRows->groupBy('currency')->map(fn ($r) => round($r->sum('owed'), 2)),
                 'most_spent_products'                       =>  $mostSpentProducts,
                 'pending_consent_requests'                  =>  $pendingConsentList,
+                // Shop N4: cash a shopkeeper recorded that this employee still has to confirm (POST shop/cash-confirm).
+                'pending_cash_confirmations'                =>  Payment::with('shopKeeper:id,name')
+                                                                    ->where('emp_id', $employeeId)
+                                                                    ->whereIn('status', ['Consented', 'Partial Paid'])
+                                                                    ->where('cash_pending', '>', 0)
+                                                                    ->orderByDesc('id')
+                                                                    ->get(['id', 'order_id', 'shopkeeper_id', 'product_name', 'quantity', 'price', 'currency', 'cash_pending', 'purchased_date']),
                 'scan_qr'                                   =>  '',
             ];
 
@@ -137,6 +144,7 @@ class ShopController extends Controller
                                                                     ->join('shopkeepers as sk', 'sk.id', '=', 'p.shopkeeper_id')
                                                                     ->where('p.id', $productId)
                                                                     ->where('sk.resort_id', $this->resort_id)
+                                                                    ->where('p.is_active', 1)->where('sk.is_active', 1)   // Shop N5
                                                                     ->select(
                                                                         'p.id', 'p.name', 'p.price', 'p.currency_type',
                                                                         'sk.id as shopkeeper_id', 'sk.name as shopkeeper_name'
@@ -176,7 +184,7 @@ class ShopController extends Controller
             // (a plain unrestricted select) had it all along. Also missing
             // currency — same fix as employeeDashboard's list above.
             $pendingConsentview                             =   Payment::with(['shopKeeper:id,name','product:id,name,currency_type'])
-                                                                    ->select('id', 'shopkeeper_id', 'quantity', 'price', 'currency', 'product_name', 'unit_price', 'status', 'product_id', 'purchased_date')
+                                                                    ->select('id', 'shopkeeper_id', 'quantity', 'price', 'currency', 'product_name', 'unit_price', 'status', 'product_id', 'purchased_date', 'reject_reason', 'cash_pending')
                                                                     ->where('emp_id', $employeeId)
                                                                     ->where('id',$consentRequestId)
                                                                     ->first();
@@ -203,6 +211,7 @@ class ShopController extends Controller
         $validator = Validator::make($request->all(), [
             'consent_request_id'                            =>  'required',
             'status'                                        =>  'required|in:Approved,Rejected',
+            'reason'                                        =>  'nullable|string|max:500',   // Shop N3: why it was rejected
         ]);
 
         if ($validator->fails()) {
@@ -246,6 +255,9 @@ class ShopController extends Controller
                 $pendingConsentview->consent_channel        =   'employee_app';
                 $pendingConsentview->consented_by           =   $employeeId;
             }
+            if ($request->status === 'Rejected') {
+                $pendingConsentview->reject_reason          =   $request->reason;
+            }
             $pendingConsentview->save();
 
             // Employee accept/reject never notified the shopkeeper at all —
@@ -259,7 +271,8 @@ class ShopController extends Controller
                 'user_id'    => $pendingConsentview->shopkeeper_id,
                 'module'     => 'Staff Shop',
                 'type'       => $pendingConsentview->status === 'Consented' ? 'Consent Accepted' : 'Consent Rejected',
-                'message'    => $employeeName . ' ' . $verb . ' the consent request for order ' . $pendingConsentview->order_id . '.',
+                'message'    => $employeeName . ' ' . $verb . ' the consent request for order ' . $pendingConsentview->order_id . '.'
+                    . ($pendingConsentview->reject_reason ? ' Reason: ' . $pendingConsentview->reject_reason : ''),
                 'status'     => 'unread',
                 'request_id' => $pendingConsentview->id,
                 'created_at' => now(),
@@ -274,6 +287,59 @@ class ShopController extends Controller
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Server error'], 500);
+        }
+    }
+
+    /**
+     * POST shop/cash-confirm {payment_id, status: Confirmed|Rejected}
+     * Shop rule 4: cash recorded by the shopkeeper counts only once the employee confirms it.
+     */
+    public function cashConfirm(Request $request)
+    {
+        if (!$this->user) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $validator = Validator::make($request->all(), ['payment_id' => 'required|integer', 'status' => 'required|in:Confirmed,Rejected']);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        }
+
+        try {
+            return DB::transaction(function () use ($request) {
+                $payment = Payment::where('emp_id', $this->user->GetEmployee->id)->where('id', $request->payment_id)->lockForUpdate()->first();
+                if (!$payment || $payment->cash_pending <= 0) {
+                    return response()->json(['success' => false, 'message' => 'There is no cash waiting for your confirmation on this purchase.'], 422);
+                }
+                $cash = (float) $payment->cash_pending;
+                $amount = ($payment->currency ?: 'USD') . ' ' . number_format($cash, 2);
+                $confirmed = $request->status === 'Confirmed';
+                // Payroll or HR may have taken the balance while the cash was waiting.
+                $tooLate = $confirmed && (!in_array($payment->status, ['Consented', 'Partial Paid'], true) || $cash > $payment->outstanding + 0.004);
+
+                $payment->cash_pending = 0;
+                if ($confirmed && !$tooLate) {
+                    $payment->cash_paid += $cash;
+                    $payment->status = $payment->outstanding < 0.005 ? 'Paid' : 'Partial Paid';
+                }
+                $payment->save();
+
+                [$type, $text] = match (true) {
+                    $tooLate => ['Cash Not Counted', "The {$amount} cash for order {$payment->order_id} was not counted: the purchase was already settled by payroll or HR. Please return the cash to the employee."],
+                    $confirmed => ['Cash Confirmed', "The employee confirmed {$amount} in cash for order {$payment->order_id}."],
+                    default => ['Cash Rejected', "The employee rejected the {$amount} cash recorded for order {$payment->order_id}. The amount is still owed."],
+                };
+                Payment::tellShopkeeper($this->resort_id, $payment->shopkeeper_id, $type, $text, $payment->id);
+
+                if ($tooLate) {
+                    return response()->json(['success' => false, 'message' => 'This purchase was already settled by payroll or HR, so the cash was not counted. Please ask the shop to return it.'], 422);
+                }
+
+                return response()->json(['success' => true, 'message' => $confirmed ? 'Cash payment confirmed.' : 'Cash payment rejected. The amount is still owed.',
+                    'payment_status' => $payment->status, 'amount_owed' => round(max(0, $payment->outstanding), 2), 'currency' => $payment->currency]);
+            });
+        } catch (\Exception $e) {
+            \Log::error('Shop cash confirm failed: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
     }
@@ -301,7 +367,7 @@ class ShopController extends Controller
             $all                                            =   $request->query('period') === 'all';
             $consentHistoryList                             =   Payment::with(['shopKeeper:id,name','product:id,name,currency_type'])
                                                                     ->where('emp_id', $employeeId)
-                                                                    ->whereIn('status', $all ? ['Consented', 'Rejected', 'Partial Paid', 'Paid'] : ['Consented', 'Rejected'])
+                                                                    ->whereIn('status', $all ? ['Consented', 'Rejected', 'Expired', 'Partial Paid', 'Paid'] : ['Consented', 'Rejected'])
                                                                     ->when(!$all, fn ($q) => $q->whereBetween('updated_at', [$startOfMonth, $endOfMonth]))
                                                                     ->orderBy('updated_at', 'DESC')
                                                                     ->get();

@@ -79,6 +79,7 @@ class PaymentConsentController extends Controller
                         'Partial Paid' => 'badge-info',
                         'Pending Consent' => 'badge-warning',
                         'Consented' => 'badge-theme',
+                        'Expired' => 'badge-theme',
                     ];
                     $class = $statusClasses[$row->status] ?? 'badge-secondary';
                     return '<span class="badge ' . $class . '">' . $row->status . '</span>';

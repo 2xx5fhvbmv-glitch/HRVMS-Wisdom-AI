@@ -1123,6 +1123,10 @@ return [
 	],
 
 	// Client CR 10: modules hidden in Super Admin > Permissions' Non-hospitality view (display only — stored ticks are kept).
+	// Shop N4: cash a shopkeeper records counts only after the employee confirms it in the app. Turn on
+	// (SHOP_CASH_CONFIRMATION=true) once the app has that screen; before that cash would stay unconfirmed.
+	'shop_cash_confirmation' => (bool) env('SHOP_CASH_CONFIRMATION', false),
+
 	// ponytail: default guess until the client confirms the split (question 10.1).
 	'hospitality_only_modules' => ['Accommodation', 'SOS'],
 

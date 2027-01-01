@@ -932,6 +932,7 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
     Route::get('payroll/shopkeepers/{id}/payments/export', 'Payroll\ShopkeeperController@paymentsExport')->name('resort.shopkeeper.payments.export');
     Route::post('payroll/shopkeepers/payments/bulk-update-status', 'Payroll\ShopkeeperController@bulkUpdatePaymentStatus')->name('resort.shopkeeper.payments.bulkUpdateStatus');
     Route::put('payroll/shopkeepers/inlineUpdate/{id?}', 'Payroll\ShopkeeperController@inlineUpdate')->name('shopkeeper.inlineUpdate');
+    Route::post('payroll/shopkeepers/{id}/switch', 'Payroll\ShopkeeperController@switchActive')->name('shopkeeper.switch');
     Route::delete('payroll/shopkeepers/destroy/{id?}', 'Payroll\ShopkeeperController@destroy')->name('shopkeeper.destroy');
 
     //Run Payroll

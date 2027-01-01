@@ -88,6 +88,9 @@ class ConfigurationController extends Controller
                 ->addColumn('action', function ($row) {
                     return '
                         <div class="d-flex align-items-center">
+                            ' . ($row->is_active ? '' : '<span class="badge badge-theme me-2">Switched off</span>') . '
+                            <button type="button" class="btn btn-sm eb-btn-secondary me-2 switch-row-btn" data-active="' . (int) $row->is_active . '"
+                            data-product-id="' . (int) $row->id . '">' . ($row->is_active ? 'Switch off' : 'Switch on') . '</button>
                             <a href="#" class="btn-tableIcon btnIcon-orange"
                             data-product-id="' . htmlspecialchars($row->id, ENT_QUOTES, 'UTF-8') . '">
                                 <i class="fa-regular fa-eye"></i>
@@ -210,7 +213,7 @@ class ConfigurationController extends Controller
         if (\App\Models\Payment::where('product_id', $product->id)->exists()) {
             return response()->json([
                 'success' => false,
-                'msg' => 'This product has purchases, so it cannot be deleted.',
+                'msg' => 'This product has purchases, so it cannot be deleted. Switch it off instead.',
             ], 422);
         }
 
@@ -255,6 +258,17 @@ class ConfigurationController extends Controller
             'success' => true,
             'msg' => 'Product updated successfully!',
         ]);
+    }
+
+    /** Shop N5: a switched-off product can't be sold; its purchases and history stay. */
+    public function switchActive(Request $request, $id)
+    {
+        $request->validate(['active' => 'required|boolean']);
+        $product = Product::where('shopkeeper_id', $this->shopkeeper->id)->findOrFail($id);
+        $product->is_active = $request->boolean('active');
+        $product->save();
+
+        return response()->json(['success' => true, 'msg' => $product->is_active ? 'Product switched on.' : 'Product switched off. It can no longer be sold.']);
     }
 
     public function exportProducts(Request $request)

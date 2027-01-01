@@ -7,7 +7,7 @@ Work done on branch `people-ai-80-20`. First part finished 31 December 2026; the
 
 - **506 points fixed**, 7 were already fixed, 1 was not a real problem.
 - **2 points need a person**, not code. They are listed below.
-- **8 new features built**, 59 not built ("N" items in the document).
+- **14 new features built**, 59 not built ("N" items in the document).
 - Every fix was made by one agent and read again by a second one. The second agent corrected 33 of them.
 
 ## What still needs a person
@@ -159,12 +159,12 @@ Wisdom AI stops answering, or can't look up data, without these:
 | 16. Workforce planning and budget | 19 | 0 | 0 | 0 | 0 | 3 | 22 |
 | 17. Performance | 21 | 0 | 0 | 0 | 0 | 6 | 27 |
 | 18. Incidents | 22 | 0 | 0 | 0 | 0 | 6 | 28 |
-| 19. Shop and shopkeeper | 13 | 0 | 0 | 0 | 0 | 2 | 15 |
+| 19. Shop and shopkeeper | 13 | 0 | 0 | 0 | 6 | 2 | 21 |
 | 20. Dashboards, reports and search | 13 | 3 | 0 | 0 | 0 | 1 | 17 |
 | 21. Learning and development | 15 | 0 | 0 | 0 | 0 | 6 | 21 |
 | 22. Survey | 15 | 0 | 0 | 0 | 0 | 3 | 18 |
 | 23. Support | 18 | 0 | 0 | 0 | 1 | 2 | 21 |
-| **All** | **506** | **7** | **1** | **2** | **8** | **59** | **583** |
+| **All** | **506** | **7** | **1** | **2** | **14** | **59** | **589** |
 
 ## Every point, module by module
 
@@ -757,10 +757,10 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 |---|---|---|---|---|
 | C1 | MVR purchases deducted from salary as if USD | Fixed | Yes, corrected in review | Migration 1701 adds payments.currency/product_name/unit_price, back-filled from today's product (3 MVR rows locally). The sale store() now records them. |
 | H1 | HR/Finance can consent for the employee | Fixed | Yes | The web Confirm is now 'Record consent in person'. It needs a reason (min 5 chars) and stores consent_channel=in_person_hr, consented_by and consent_reason. The shopkeeper notice now says HR recorded it in person. |
-| H2 | Cash / Paid recorded without employee or amount | Fixed | Yes | Partly fixed. HR bulk 'Mark paid' is now 'Settle selected'. It requires a method (Cash at office / Bank transfer / Written off / Other) and a note, and stores settled_amount (= the outstanding balance), settle_method, … **Left open:** Deferred: the employee confirming shopkeeper cash on the phone (rule 4 / N4). The one-off list of the 8 old short-Paid purchases was not built. |
-| H3 | Deleting product/shopkeeper hides owed purchases | Fixed | Yes | Deleting a product or a shopkeeper that has any purchase is now refused with a clear message. **Left open:** The is_active switch-off action and blocking login for switched-off shopkeepers are N5 and were not built. |
+| H2 | Cash / Paid recorded without employee or amount | Fixed | Yes | Partly fixed. HR bulk 'Mark paid' is now 'Settle selected'. It requires a method (Cash at office / Bank transfer / Written off / Other) and a note, and stores settled_amount (= the outstanding balance), settle_method, … The employee's confirmation of cash was built on 2027-01-01 (see N4). **Left open:** The one-off list of the 8 old short-Paid purchases was not built. |
+| H3 | Deleting product/shopkeeper hides owed purchases | Fixed | Yes | Deleting a product or a shopkeeper that has any purchase is now refused with a clear message. Switching off was built on 2027-01-01 (see N5). |
 | H4 | Products/sales not validated; raw SQL errors | Fixed | Yes | Product price must be gt:0 and max:10000 on store, inline edit and import. Repeated names are refused inside one import (distinct:ignore_case) and on inline rename. A sale's quantity must be 1-99. |
-| M1 | Consent never expires; Send Consent dead end | Fixed | Yes | Partly fixed. sendConsent now refuses anything that is not Pending Consent (422). The Rejected 'Resend Consent' button is removed from the shopkeeper dashboard and the payments list, since Rejected is final (rule 3). **Left open:** Not built (N3): the 7-day Expired status, the daily job and the reject reason, which need an enum migration plus a phone-app field. |
+| M1 | Consent never expires; Send Consent dead end | Fixed | Yes | Partly fixed. sendConsent now refuses anything that is not Pending Consent (422). The Rejected 'Resend Consent' button is removed from the shopkeeper dashboard and the payments list, since Rejected is final (rule 3). The 7-day expiry, the one re-send and the reject reason were built on 2027-01-01 (see N3). |
 | M2 | Outstanding shop balance not in exit/final settlement | New feature, not built |  | This is new feature N6 (exit checklist / final settlement deduction and blocking sales on an open exit). It belongs to the People exit module, so it was not built here. |
 | M3 | Employee not told about sale/deduction/settlement | Fixed | Yes | Common::notifyEmployees, wrapped in try/catch, now runs at sale (store), at payroll lock (amount deducted per employee, in the settle block) and at HR Settle (per purchase, with currency and method). The ids are employees.id; |
 | M4 | Phone shop totals wrong | Fixed | Yes | Totals now sum price only (it already includes quantity), convert each row to USD with the organization's rate, and keep decimals. The response adds spent_by_currency, amount_owed, owed_by_currency and totals_currency. |
@@ -769,7 +769,12 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L2 | Dashboard filter always true | Fixed | Yes | Removed the always-true condition `status != Paid OR status != Pending`. Every status was already listed, and the action column handles Paid, so behaviour is unchanged and the code is now honest. |
 | L3 | HR shopkeeper payments total full price, current year only | Fixed | Yes | The total is now the outstanding amount (price - cash - payroll - settled), converted by payments.currency. A year selector was added; list and export accept year, and a year without a month filters the whole year. |
 | L4 | Leftover dd() in product list | Fixed | Yes | Removed the 'storage/' branch containing dd($fullPath) in ConfigurationController::list. |
-| N1-N7 | Shop new features | New feature, not built |  | N1 (snapshot), N2 (in-person consent) and the HR part of N4 (Settle) were built as part of C1/H1/H2. |
+| N1-N2 | Purchase snapshot; consent in person | New feature, built | Yes | Built as part of C1 and H1. |
+| N3 | Consent expiry and rejection reason | New feature, built | Yes | Built 2027-01-01. `shop:expire-consents` (daily 01:30) sets Expired after 7 days; the shopkeeper can send it again once as a new request; the phone call takes an optional reason. **Left open:** the app's text box for the reason. |
+| N4 | Employee-confirmed cash and HR Settle | New feature, built | Yes | Built 2027-01-01. Settle was built with H2. Cash waits in `payments.cash_pending` until `POST shop/cash-confirm`; switched off (`SHOP_CASH_CONFIRMATION`) until the app has the screen, and until then the employee is notified of any cash recorded. **Left open:** the app's screen. |
+| N5 | Switch off products and shopkeepers | New feature, built | Yes | Built 2027-01-01. `is_active` on both; a switched-off product can't be sold, a switched-off shopkeeper is signed out and can't sign in. Purchases stay and are still deducted. |
+| N6 | Shop balance at exit | New feature, not built |  | Exit checklist and final settlement do not show the shop balance yet. |
+| N7 | Employee notices and amount owed | New feature, built | Yes | Built on the server with M3 and M4. **Left open:** the app has to show the amount owed and the full history. |
 
 ### 20. Dashboards, reports and search
 

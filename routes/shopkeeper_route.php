@@ -13,7 +13,7 @@ Route::prefix('shopkeeper')->namespace('Shopkeeper')->group(function () {
 
 });
 
-Route::prefix('shopkeeper')->middleware(['auth:shopkeeper','forcePasswordChange:shopkeeper','revalidate'])->namespace('Shopkeeper')->group(function () {
+Route::prefix('shopkeeper')->middleware(['auth:shopkeeper',\App\Http\Middleware\ActiveShopkeeper::class,'forcePasswordChange:shopkeeper','revalidate'])->namespace('Shopkeeper')->group(function () {
 
     /*** Logout ***/
     Route::get('/logout', 'ShopkeeperLoginController@logout')->name('shopkeeper.logout');
@@ -30,6 +30,7 @@ Route::prefix('shopkeeper')->middleware(['auth:shopkeeper','forcePasswordChange:
     Route::delete('/products/delete/{id?}', 'ConfigurationController@destroy')->name('shopkeeper.products.destroy');
     Route::put('/products/inline-update/{id?}', 'ConfigurationController@inlineUpdate')->name('shopkeeper.products.inlineUpdate');
   
+    Route::post('/products/switch/{id}', 'ConfigurationController@switchActive')->name('shopkeeper.products.switch');
     Route::get('/products/export', 'ConfigurationController@exportProducts')->name('shopkeeper.products.download');
     Route::post('products/import/preview', 'ConfigurationController@importPreview')->name('shopkeeper.products.import.preview');
     Route::post('products/imports/submit', 'ConfigurationController@submit')->name('shopkeeper.products.import.submit');

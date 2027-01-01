@@ -74,7 +74,7 @@ class PaymentController extends Controller
                         ->whereColumn('payroll_employees.employee_id', 'e.id');
                 })
                 ->where('payments.shopkeeper_id', $shopkeeper_id)
-                ->whereIn('payments.status', ['Paid', 'Partial Paid', 'Pending', 'Pending Consent', 'Consented', 'Rejected']);
+                ->whereIn('payments.status', ['Paid', 'Partial Paid', 'Pending', 'Pending Consent', 'Consented', 'Rejected', 'Expired']);
 
             // Fix: Apply search filter correctly
             if ($searchTerm) {
@@ -158,10 +158,11 @@ class PaymentController extends Controller
                         // already correctly uses for "Consented".
                         'Consented' => 'badge-theme',
                         'Rejected' => 'badge-danger',
+                        'Expired' => 'badge-theme',
                     ];
                     $class = $statusClasses[$row->status] ?? 'badge-secondary';
                     $label = $row->status ?: '—';
-                    return '<span class="badge ' . $class . '">' . e($label) . '</span>';
+                    return '<span class="badge ' . $class . '">' . e($label) . '</span>' . ($row->status === 'Rejected' && $row->reject_reason ? '<br><small>' . e($row->reject_reason) . '</small>' : '');
                 })
                 ->addColumn('action', function ($row) {
                     switch ($row->status) {
@@ -195,7 +196,7 @@ class PaymentController extends Controller
         $resort_id = $this->shopkeeper->resort_id;
         // Shop rule 5 / QA H4: only Active employees can be sold to.
         $employees = Employee::with('resortAdmin')->where('resort_id',$resort_id)->where('status', 'Active')->get();
-        $products = Product::where('shopkeeper_id',$shopkeeper->id)->get();
+        $products = Product::where('shopkeeper_id',$shopkeeper->id)->where('is_active', 1)->get();
         return view('shopkeeper.payments.add',compact('page_title','shopkeeper','employees','products'));
     }
 
@@ -225,7 +226,7 @@ class PaymentController extends Controller
         $request->validate([
             // Shop rule 5 / QA H4: Active employees of this organization only; quantity 1-99.
             'emp_id' => ['required', Rule::exists('employees', 'id')->where('resort_id', $shopkeeper->resort_id)->where('status', 'Active')],
-            'product_id' => ['required', Rule::exists('products', 'id')->where('shopkeeper_id', $shopkeeper->id)],
+            'product_id' => ['required', Rule::exists('products', 'id')->where('shopkeeper_id', $shopkeeper->id)->where('is_active', 1)],
             'quantity' => 'required|integer|between:1,99',
             'price' => 'required|numeric|min:0',
             'qr_code' => ['required', 'regex:/^data:image\/(png|jpeg|jpg);base64,/',], // Validate QR code as base64 string
@@ -266,26 +267,7 @@ class PaymentController extends Controller
                 'qr_code' => $request->qr_code,  // Store QR code base64 string
             ]);
 
-            // 'png' needs the imagick extension, which isn't installed on
-            // this server (only GD is) — 'svg' renders identically as a
-            // scannable QR once displayed in an <img> tag or printed, with
-            // no extra extension dependency.
-            //
-            // Was encoding a bare base64 number (e.g. "ODI=") with no URL
-            // or scheme at all — nothing for a phone's camera/scanner to
-            // act on, which is why scanning it did nothing/appeared to
-            // freeze. A real https:// URL always does *something*
-            // sensible on scan (opens a browser at worst); if the mobile
-            // app registers Android App Links / iOS Universal Links for
-            // this path, scanning opens the app directly to the consent
-            // screen instead. No web page exists at this path yet — that
-            // and the app-side link registration are follow-up work, not
-            // built here.
-            $qrCodeBase64 = 'data:image/svg+xml;base64,' . base64_encode(
-                QrCode::format('svg')->size(256)->generate(
-                    url('shop/consent-request/' . base64_encode((string) $payment->id))
-                )
-            );
+            $qrCodeBase64 = $this->consentQr($payment->id);
             $payment->qr_code = $qrCodeBase64;
             $payment->save();
 
@@ -314,6 +296,30 @@ class PaymentController extends Controller
                 'errors' => ['sale' => ['The sale could not be saved. Please try again.']],
             ], 500);
         }
+    }
+
+    private function consentQr($paymentId): string
+    {
+        // 'png' needs the imagick extension, which isn't installed on
+        // this server (only GD is) — 'svg' renders identically as a
+        // scannable QR once displayed in an <img> tag or printed, with
+        // no extra extension dependency.
+        //
+        // Was encoding a bare base64 number (e.g. "ODI=") with no URL
+        // or scheme at all — nothing for a phone's camera/scanner to
+        // act on, which is why scanning it did nothing/appeared to
+        // freeze. A real https:// URL always does *something*
+        // sensible on scan (opens a browser at worst); if the mobile
+        // app registers Android App Links / iOS Universal Links for
+        // this path, scanning opens the app directly to the consent
+        // screen instead. No web page exists at this path yet — that
+        // and the app-side link registration are follow-up work, not
+        // built here.
+        return 'data:image/svg+xml;base64,' . base64_encode(
+            QrCode::format('svg')->size(256)->generate(
+                url('shop/consent-request/' . base64_encode((string) $paymentId))
+            )
+        );
     }
 
     public function qrImage($id)
@@ -369,6 +375,42 @@ class PaymentController extends Controller
         return Excel::download($export, $filename);
     }
 
+    /** Shop rule 3: an expired request can be sent again once, as a new request for the same sale. */
+    private function resendExpired(Payment $old)
+    {
+        if ($old->resent_from || Payment::where('resent_from', $old->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This request was already sent again once. Please record a new sale.'], 422);
+        }
+        if (!Employee::where('id', $old->emp_id)->where('resort_id', $this->shopkeeper->resort_id)->where('status', 'Active')->exists()) {
+            return response()->json(['success' => false, 'message' => 'This employee is no longer active, so the request can\'t be sent.'], 422);
+        }
+
+        try {
+            $new = DB::transaction(function () use ($old) {
+                $new = $old->replicate();
+                $new->order_id = 'ORD-' . strtoupper(Str::random(8));
+                $new->status = 'Pending Consent';
+                $new->resent_from = $old->id;
+                $new->save();
+                $new->qr_code = $this->consentQr($new->id);
+                $new->save();
+                return $new;
+            });
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {   // pressed twice
+            return response()->json(['success' => false, 'message' => 'This request was already sent again once. Please record a new sale.'], 422);
+        }
+
+        try {
+            Common::notifyEmployees($this->shopkeeper->resort_id, [(int) $new->emp_id], 'Payment consent request',
+                "{$this->shopkeeper->name} sent a purchase again for your approval: {$new->quantity} x {$new->product_name}, {$new->currency} " . number_format((float) $new->price, 2) . ". Order #{$new->order_id}. Please approve or reject it in the app.",
+                'Payment Consent', $new->id);
+        } catch (\Throwable $e) {
+            \Log::warning('Shop resend notification failed: ' . $e->getMessage(), ['payment_id' => $new->id]);
+        }
+
+        return response()->json(['success' => true, 'message' => "Consent request sent again as order {$new->order_id}."]);
+    }
+
     public function sendConsent(Request $request)
     {
         $request->validate([
@@ -379,6 +421,10 @@ class PaymentController extends Controller
             ->where('shopkeeper_id', $this->shopkeeper->id)
             ->findOrFail($request->paymentID);
         $shopkeeper = $this->shopkeeper;
+
+        if ($payment->status === 'Expired') {
+            return $this->resendExpired($payment);
+        }
 
         // QA M1 / rule 3: only a purchase still waiting for consent can be sent again (Rejected is final).
         if ($payment->status !== 'Pending Consent') {

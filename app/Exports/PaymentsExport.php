@@ -36,7 +36,7 @@ class PaymentsExport implements FromCollection, WithHeadings, \Maatwebsite\Excel
             ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('products as p', 'p.id', '=', 'payments.product_id') // the purchase keeps its own name/currency (shop QA C1, H3)
             ->where('payments.shopkeeper_id', $this->shopkeeper->id)
-            ->whereIn('payments.status', ['Paid', 'Partial Paid', 'Pending', 'Pending Consent', 'Consented', 'Rejected']);
+            ->whereIn('payments.status', ['Paid', 'Partial Paid', 'Pending', 'Pending Consent', 'Consented', 'Rejected', 'Expired']);
 
         if ($this->startDate && $this->endDate) {
             $query->whereBetween('payments.purchased_date', [$this->startDate, $this->endDate]);

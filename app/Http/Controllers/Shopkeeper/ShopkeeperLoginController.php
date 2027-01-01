@@ -53,15 +53,11 @@ class ShopkeeperLoginController extends Controller
                 ]);
             }
 
-            // NOTE: the `shopkeepers` table has no status/active column at
-            // all (confirmed against the real schema) — there is currently
-            // no way to deactivate a shopkeeper account. The commented-out
-            // check the security review found was already dead code
-            // referencing a column that doesn't exist; reinstating it
-            // would be a silent no-op, not a real fix. Adding a genuine
-            // inactive-account gate here needs a schema migration + admin
-            // UI to toggle it — flagged as separate follow-up work, not
-            // done in this pass.
+            // Shop N5: switched off by HR. Said only after the right password, so it reveals nothing to others.
+            if (!$shopkeeper->is_active) {
+                Common::logLoginAttempt('shopkeeper', $request->email, false, $request);
+                return response()->json(['success' => false, 'msg' => 'This account is switched off. Please contact HR.']);
+            }
 
             Auth::guard('shopkeeper')->login( $shopkeeper, isset( $request->remember ) );
             Common::logLoginAttempt('shopkeeper', $request->email, true, $request);

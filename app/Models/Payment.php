@@ -21,7 +21,24 @@ class Payment extends Model
         'currency','product_name','unit_price',
         'consent_channel','consented_by','consent_reason',
         'settled_amount','settle_method','settle_note','settled_by','settled_at',
+        'reject_reason','resent_from','cash_pending',
     ];
+
+    /** Shop rule 3: days an employee has to answer a consent request. */
+    public const CONSENT_DAYS = 7;
+
+    /** In-app notice on the shopkeeper portal (never fails the action it belongs to). */
+    public static function tellShopkeeper($resortId, $shopkeeperId, string $type, string $message, $paymentId): void
+    {
+        try {
+            \Illuminate\Support\Facades\DB::table('resort_notifications')->insert([
+                'resort_id' => $resortId, 'user_id' => $shopkeeperId, 'module' => 'Staff Shop', 'type' => $type, 'message' => $message,
+                'status' => 'unread', 'request_id' => $paymentId, 'created_at' => now(), 'updated_at' => now(),
+            ]);
+        } catch (\Throwable $e) {
+            \Log::warning('Shopkeeper notice failed: ' . $e->getMessage(), ['payment_id' => $paymentId]);
+        }
+    }
 
     /** An amount stored in a purchase's own currency, in USD (rate = the resort's DollertoMVR). */
     public static function toUsd($amount, ?string $currency, $rate): float

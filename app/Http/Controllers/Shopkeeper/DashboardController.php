@@ -79,6 +79,7 @@ class DashboardController extends Controller
                     DB::raw('COALESCE(payments.product_name, p.name) as product_name'),
                     'payments.currency as product_currency_type',
                     'ra.profile_picture',
+                    DB::raw('EXISTS (SELECT 1 FROM payments r WHERE r.resent_from = payments.id) as was_resent'),
                 ])
                 ->get();
         
@@ -121,12 +122,19 @@ class DashboardController extends Controller
                         'Pending Consent' => 'badge-warning',
                         'Consented' => 'badge-theme',
                         'Rejected' => 'badge-danger',
+                        'Expired' => 'badge-theme',
                     ];
                     $class = $statusClasses[$row->status] ?? 'badge-secondary';
                     $label = $row->status ?: '—';
-                    return '<span class="badge ' . $class . '">' . e($label) . '</span>';
+                    $note = $row->status === 'Rejected' && $row->reject_reason ? e($row->reject_reason)
+                        : ($row->cash_pending > 0 && in_array($row->status, ['Consented', 'Partial Paid']) ? 'Cash ' . number_format($row->cash_pending, 2) . ' waiting for the employee' : '');
+                    return '<span class="badge ' . $class . '">' . e($label) . '</span>' . ($note !== '' ? '<br><small>' . $note . '</small>' : '');
                 })
                 ->addColumn('action', function ($row) {
+                    // Shop N4: only with the employee's confirmation (settings.shop_cash_confirmation).
+                    if (config('settings.shop_cash_confirmation') && in_array($row->status, ['Consented', 'Partial Paid']) && $row->cash_pending <= 0) {
+                        return '<button class="btn btn-info btn-sm deduct-now" data-id="' . (int) $row->id . '" data-amount="' . number_format($row->outstanding, 2, '.', '') . '">Record cash</button>';
+                    }
                     switch ($row->status) {
                         case 'Pending Consent':
                             return '<button class="btn btn-warning btn-sm resend-consent" data-id="'.$row->id.'">Send Consent</button>';
@@ -134,7 +142,11 @@ class DashboardController extends Controller
                             // Approved by employee on app — no Deduct Now; deduction handled in payroll
                             return '<span class="text-muted">Consented</span>';
                         case 'Partial Paid':
-                            return '<button class="btn btn-info btn-sm continue-deduction" data-id="'.$row->id.'">Continue Deduction</button>';
+                            return '<span class="text-muted">Partly paid</span>';
+                        case 'Expired':
+                            // Shop rule 3: one re-send, as a new request.
+                            return $row->resent_from || $row->was_resent ? '<span class="text-muted">Expired</span>'
+                                : '<button class="btn btn-warning btn-sm resend-consent" data-id="'.$row->id.'">Send again</button>';
                         case 'Paid':
                             return '<button class="btn btn-success btn-sm" disabled>Paid</button>';
                         case 'Rejected':
@@ -246,7 +258,7 @@ class DashboardController extends Controller
         // dd($request->all());
         $request->validate([
             'paymentID' => 'required|exists:payments,id',
-            'deduction_amt'  => 'required|numeric|min:0',
+            'deduction_amt'  => 'required|numeric|min:0|decimal:0,2',
         ]);
 
         $cutoff_day = PayrollConfig::where('resort_id', $this->shopkeeper->resort_id)->value('cutoff_day');
@@ -268,11 +280,32 @@ class DashboardController extends Controller
                 return response()->json(['error' => 'Cash can only be recorded on a consented purchase, up to its outstanding amount.'], 422);
             }
 
-            $payment->cash_paid += $request->deduction_amt;
-            $payment->status = $payment->cash_paid + $payment->payroll_deducted + (float) $payment->settled_amount >= $payment->price ? 'Paid' : 'Partial Paid';
+            $confirm = config('settings.shop_cash_confirmation');
+            if ($confirm) {
+                // Shop rule 4: the balance stays owed until the employee confirms the cash in the app.
+                if ($payment->cash_pending > 0) {
+                    return response()->json(['error' => 'Cash for this purchase is already waiting for the employee to confirm.'], 422);
+                }
+                $payment->cash_pending = $request->deduction_amt;
+            } else {
+                $payment->cash_paid += $request->deduction_amt;
+                $payment->status = $payment->outstanding < 0.005 ? 'Paid' : 'Partial Paid';
+            }
             $payment->save();
 
-            return response()->json(['success' => 'Cash payment recorded.']);
+            $amount = ($payment->currency ?: 'USD') . ' ' . number_format((float) $request->deduction_amt, 2);
+            DB::afterCommit(function () use ($payment, $amount, $confirm) {
+                try {
+                    Common::notifyEmployees($this->shopkeeper->resort_id, [(int) $payment->emp_id], $confirm ? 'Confirm your cash payment' : 'Cash payment recorded',
+                        "{$this->shopkeeper->name} recorded {$amount} in cash from you for order #{$payment->order_id}. "
+                        . ($confirm ? 'Please confirm or reject it in the app.' : 'If you did not pay this, please tell HR.'),
+                        'Payment Consent', $payment->id);
+                } catch (\Throwable $e) {
+                    \Log::warning('Shop cash notification failed: ' . $e->getMessage(), ['payment_id' => $payment->id]);
+                }
+            });
+
+            return response()->json(['success' => $confirm ? 'Cash recorded. It counts once the employee confirms it.' : 'Cash payment recorded.']);
         });
     }
 

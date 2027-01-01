@@ -133,6 +133,17 @@
             });
         });
 
+        $(document).on('click', '#productTable .switch-row-btn', function () {
+            const active = $(this).data('active') ? 0 : 1;
+            const url = "{{ route('shopkeeper.products.switch', '__id__') }}".replace('__id__', $(this).data('product-id'));
+            const send = () => $.post(url, { active: active, _token: $('meta[name="csrf-token"]').attr('content') })
+                .done(r => { toastr.success(r.msg, "Success", { positionClass: 'toast-bottom-right' }); ProductList(); })
+                .fail(() => toastr.error("Something went wrong. Please try again.", "Error", { positionClass: 'toast-bottom-right' }));
+            if (active) { return send(); }
+            wisdomConfirm({ title: 'Switch this product off?', text: 'It can no longer be sold. Its purchases and history stay.', confirmText: 'Switch off', cancelText: 'Cancel' })
+                .then(result => { if (result.isConfirmed) send(); });
+        });
+
         $(document).on('click', '#productTable .delete-row-btn', function (e) {
             e.preventDefault();
             const productId = $(this).data('product-id');

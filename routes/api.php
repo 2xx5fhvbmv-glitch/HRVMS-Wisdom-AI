@@ -572,6 +572,7 @@ use Illuminate\Support\Facades\Route;
 		Route::get('shop/employee-dashboard', [App\Http\Controllers\API\ShopController::class, 'employeeDashboard'])->middleware('api.module:payroll');
 		Route::get('shop/consent-request-view/{consent_request_id}', [App\Http\Controllers\API\ShopController::class, 'consentRequestview'])->middleware('api.module:payroll');
 		Route::post('shop/consent-request-handle', [App\Http\Controllers\API\ShopController::class, 'consentRequestHandle'])->middleware('api.module:payroll');
+		Route::post('shop/cash-confirm', [App\Http\Controllers\API\ShopController::class, 'cashConfirm'])->middleware('api.module:payroll');
 		Route::get('shop/consent-request-history', [App\Http\Controllers\API\ShopController::class, 'consentRequestHistory'])->middleware('api.module:payroll');
 		Route::get('shop/product-details/{product_id}', [App\Http\Controllers\API\ShopController::class, 'productDetails'])->middleware('api.module:payroll');
 

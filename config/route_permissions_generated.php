@@ -1261,6 +1261,7 @@ return [
     'send.email.to.travel.partner' => ['leave.apply', 'edit'], // controller
     'shopkeeper.destroy' => ['shopkeepers.create', 'delete'], // controller
     'shopkeeper.inlineUpdate' => ['shopkeepers.create', 'edit'], // controller
+    'shopkeeper.switch' => ['shopkeepers.create', 'edit'], // controller
     'shopkeepers.index' => ['shopkeepers.create', 'view'], // controller
     'shopkeepers.list' => ['shopkeepers.create', 'view'], // controller
     'shopkeepers.save' => ['shopkeepers.create', 'create'], // controller

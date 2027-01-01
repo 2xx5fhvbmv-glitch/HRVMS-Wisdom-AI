@@ -81,6 +81,7 @@ class Kernel extends ConsoleKernel
         // F6 task module: day-before reminders + one overdue alert for high/urgent tasks.
         $schedule->command('tasks:remind')->dailyAt('08:30');
         $schedule->command('grievance:remind-overdue')->dailyAt('08:45')->withoutOverlapping(); // Grievance N3: due date -> HR once, category's escalation days later -> GM once
+        $schedule->command('shop:expire-consents')->dailyAt('01:30')->withoutOverlapping(); // Shop N3: unanswered for 7 days
         // A1 leave approval SLA: remind the approver once, then tell the HR head once (never auto-approves).
         $schedule->command('leave:sla-escalate')->hourly()->withoutOverlapping();
         // Wave B: nightly compliance run, stored calendar events, report distribution, HR ticket SLA, billing.

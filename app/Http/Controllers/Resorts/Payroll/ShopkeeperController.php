@@ -121,7 +121,8 @@ class ShopkeeperController extends Controller
                 $viewBtn = '<a href="' . $viewUrl . '" class="sk-ico view" title="View"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></a>';
                 $editBtn = $edit_class === 'd-none' ? '' : '<button type="button" class="sk-ico edit edit-row-btn" title="Edit" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>';
                 $delBtn = $delete_class === 'd-none' ? '' : '<button type="button" class="sk-ico del delete-row-btn" title="Delete" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>';
-                return '<div class="sk-acts">' . $viewBtn . $editBtn . $delBtn . '</div>';
+                $switchBtn = $edit_class === 'd-none' ? '' : '<button type="button" class="sk-ico switch-row-btn" title="' . ($row->is_active ? 'Switch off' : 'Switch on') . '" data-active="' . (int) $row->is_active . '" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>';
+                return '<div class="sk-acts">' . $viewBtn . $editBtn . $switchBtn . $delBtn . '</div>';
             })
             // escapeColumns(['action']) previously meant "escape (break)
             // the action column's HTML" — yajra's default is '*' (escape
@@ -252,6 +253,20 @@ class ShopkeeperController extends Controller
         }
     }
 
+    /** Shop N5: a switched-off shopkeeper can't sign in or sell. Purchases stay and are still deducted. */
+    public function switchActive(Request $request, $id)
+    {
+        if (Common::checkRouteWisePermission('shopkeepers.create', config('settings.resort_permissions.edit')) == false) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        $request->validate(['active' => 'required|boolean']);
+        $shopkeeper = Shopkeeper::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        $shopkeeper->is_active = $request->boolean('active');
+        $shopkeeper->save();
+
+        return response()->json(['success' => true, 'message' => $shopkeeper->is_active ? 'Shopkeeper switched on.' : 'Shopkeeper switched off. They can no longer sign in or sell.']);
+    }
+
     public function destroy($id)
     {
         // Was ungated — same gap as inlineUpdate() above, matched to the
@@ -264,7 +279,7 @@ class ShopkeeperController extends Controller
             $shopkeeper = Shopkeeper::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
             // Shop rule 7 / QA H3: never erase a shopkeeper with purchases (they may still be owed and deducted).
             if (Payment::where('shopkeeper_id', $shopkeeper->id)->exists()) {
-                return response()->json(['success' => false, 'message' => 'This shopkeeper has purchases, so they cannot be deleted.']);
+                return response()->json(['success' => false, 'message' => 'This shopkeeper has purchases, so they cannot be deleted. Switch them off instead.']);
             }
             $shopkeeper->delete();
 
