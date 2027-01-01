@@ -63,8 +63,12 @@ class EncryptOldFiles extends Command
                 DB::transaction(function () use ($uses, $path, $new, $fileId) {
                     foreach ($uses as [$table, $column, $id]) {
                         $value = (string) DB::table($table)->where('id', $id)->lockForUpdate()->value($column);
-                        DB::table($table)->where('id', $id)->update([$column => str_replace(
-                            [$path, str_replace('/', '\/', $path)], [$new, str_replace('/', '\/', $new)], $value)]);
+                        $value = str_replace([$path, str_replace('/', '\/', $path)], [$new, str_replace('/', '\/', $new)], $value);
+                        DB::table($table)->where('id', $id)->update([$column => $value]);
+                        // The database is not strict: a value too long for its column is cut without an error.
+                        if (DB::table($table)->where('id', $id)->value($column) !== $value) {
+                            throw new \RuntimeException("new path does not fit {$table}.{$column} (id {$id})");
+                        }
                     }
                     if ($fileId) {
                         DB::table('child_file_management')->where('policy_path', $path)->update(['policy_path' => $new]);   // not a new policy version

@@ -135,6 +135,16 @@ class FileVersionsAndEncryptionTest extends TestCase
         $this->assertStringContainsString('/private/talent_acquisition/', $row->passport_img);
         $this->assertSame('passport', StorageHelper::bytes($row->passport_img));
         $this->artisan('files:encrypt-old')->expectsOutputToContain('Encrypted 0')->assertSuccessful();
+
+        // A link that would be cut by its column: reported, and the plain file and its link stay.
+        $long = "{$base}/public/talent_acquisition/NQ==/applicant_2_b.pdf";
+        StorageHelper::put($long, 'cv');
+        $value = str_pad($long . ',', 191, 'x');
+        DB::table('applicant_form_data')->where('id', $applicant)->update(['passport_img' => $value]);
+        $this->assertSame($value, DB::table('applicant_form_data')->where('id', $applicant)->value('passport_img'));
+        $this->artisan('files:encrypt-old')->expectsOutputToContain('does not fit')->assertFailed();
+        $this->assertSame('cv', StorageHelper::get($long));
+        $this->assertSame($value, DB::table('applicant_form_data')->where('id', $applicant)->value('passport_img'));
     }
 
     public function test_policy_files_show_hr_what_wisdom_ai_did_and_a_new_version_is_read_again()
