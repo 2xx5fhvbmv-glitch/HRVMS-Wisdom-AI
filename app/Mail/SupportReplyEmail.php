@@ -1,11 +1,11 @@
 <?php
 namespace App\Mail;
 
-use App\Helpers\StorageHelper;
+use App\Helpers\Common;
+use App\Services\Support\TicketFiles;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Storage;
 
 use App\Models\Support;
 use App\Models\SupportMessages;
@@ -55,14 +55,17 @@ class SupportReplyEmail extends Mailable
                 ->where('message', $this->replyMessage)
                 ->first();
         // dd($support_message);
-        if(optional($support_message)->sender == "admin"){
-            $employeeName = $support->createdBy->first_name . " " . $support->createdBy->last_name;
-            $replyByName = $this->replyBy;
+        $fromAdmin = optional($support_message)->sender == "admin";
+        if($fromAdmin){
+            $employeeName = trim(optional($support->createdBy)->first_name . " " . optional($support->createdBy)->last_name) ?: 'there';
         }
         else{
-            $employeeName = $support->assignedAdmin->first_name . " ".$support->assignedAdmin->last_name;
-            $replyByName = $this->replyBy;
+            // H3: an unassigned ticket's reply goes to the support address — greet the team, don't null-deref.
+            $employeeName = $support->assignedAdmin
+                ? trim($support->assignedAdmin->first_name . " " . $support->assignedAdmin->last_name)
+                : 'Support Team';
         }
+        $replyByName = e($this->replyBy);
        
         // Fetch Email Template
         $emailTemplate = EmailTemplate::find(config('settings.email_template.support_reply_email'));
@@ -79,42 +82,35 @@ class SupportReplyEmail extends Mailable
         $data['body'] = isset($emailTemplate) && $emailTemplate->body != '' ? 
                         $emailTemplate->body : $defaultBody;
 
-        // Replace placeholders with actual values. Reply message is escaped
-        // here — it's printed raw ({!! !!}) by emails.commonEmail below, and
-        // is either an admin's e()-escaped text or an employee's stripped
-        // (but entity-encoded) text; without re-escaping, an entity-encoded
-        // payload decodes right back into live HTML in the recipient's inbox.
+        // Replace placeholders with actual values — everything is printed raw ({!! !!}) by emails.commonEmail.
         $placeholders = ["[Subject]","[Employee Name]", "[Reply Message]", "[Reply By]"];
-        $values = [ $this->ticket->subject,$employeeName, nl2br(e($this->replyMessage)), $replyByName];
+        // M1 / rule 7: the support team's reply is already sanitized to safe formatting
+        // (Support::sanitizeReplyHtml) and is printed as is; an employee's plain text is escaped once.
+        $replyHtml = $fromAdmin ? Support::sanitizeReplyHtml($this->replyMessage) : nl2br(e($this->replyMessage));
+        $values = [ e($this->ticket->subject), e($employeeName), $replyHtml, $replyByName];
 
-        $subject = str_replace($placeholders, $values, $subjectLine);
+        $subject = str_replace($placeholders, [$this->ticket->subject, $employeeName, '', $this->replyBy], $subjectLine); // plain text
         $data['mainbody'] = str_replace($placeholders, $values, $data['body']);
 
         $mail = $this->subject($subject)
                     ->view($emailPage)
                     ->with($data);
 
-        // 🔹 Attach files if available
-        if(!empty($this->ticket->attachments)){
-            foreach(json_decode($this->ticket->attachments, true) as $attachment){
-                if(isset($attachment['Filename']) && isset($attachment['Child_id'])){
-                   // Assuming 'Filename' contains the S3 key
-                    $s3Key = $attachment['Filename'];
-
-                    // Get file content from configured cloud disk
-                    if (StorageHelper::exists($s3Key)) {
-                        $tempFile = tempnam(sys_get_temp_dir(), 'mail_attachment_');
-                        file_put_contents($tempFile, StorageHelper::get($s3Key));
-
-                        $mail->attach($tempFile, [
-                            'as' => basename($s3Key),
-                            'mime' => StorageHelper::mimeType($s3Key),
-                        ]);
-                    } else {
-                        \Log::warning("Attachment not found in storage: $s3Key");
-                    }
-                }
+        // H6: the files of the message being sent. Mail servers refuse large mails, so past 20 MB in all the rest stay on the ticket.
+        $total = 0;
+        $leftOut = false;
+        foreach (TicketFiles::entries(optional($support_message)->attachments) as $file) {
+            $bytes = TicketFiles::read($file, (int) $this->ticket->resort_id);
+            if ($bytes === null || $total + strlen($bytes) > Common::UPLOAD_MAX_KB * 1024) {
+                $leftOut = true;
+                continue;
             }
+            $total += strlen($bytes);
+            $mail->attachData($bytes, $file['name']);
+        }
+        if ($leftOut) {
+            $data['mainbody'] .= '<p>Some files are not attached to this email. Please open the ticket to see them.</p>';
+            $mail->with($data);
         }
 
         return $mail;

@@ -39,54 +39,76 @@ class FundTransferController extends Controller
         // No file validation existed on this endpoint at all — any file
         // type (including .php) was accepted and, per the write-side fix
         // below, previously landed directly in the public webroot.
+        // Amount must be a positive number and the two wallets different; a
+        // negative or same-wallet transfer used to invent or destroy money.
         $fileValidator = \Illuminate\Support\Facades\Validator::make($request->all(), [
             'transectionFile' => 'nullable|file|mimes:jpeg,png,jpg,heic,heif,pdf|max:10240',
+            'Amt'             => 'required|numeric|gt:0',
+            'from_wallet'     => 'required|string',
+            'to_wallet'       => 'required|string|different:from_wallet',
+        ], [
+            'to_wallet.different' => 'Choose two different wallets.',
         ]);
         if ($fileValidator->fails()) {
             return response()->json(['success' => false, 'errors' => $fileValidator->errors()], 422);
         }
 
-        $from_wallet = base64_decode($request->from_wallet);
-        $to_wallet = base64_decode($request->to_wallet);
+        $from_wallet = (int) base64_decode($request->from_wallet);
+        $to_wallet = (int) base64_decode($request->to_wallet);
         // The visa module is MVR end-to-end: the AMOUNT field is entered in MVR
         // and wallet balances are stored in MVR, so use the raw value for all
         // math (balance check, debit, credit, transaction record).
-        $Amt      =  (float) $request->Amt;
+        $Amt      =  round((float) $request->Amt, 2);
         $comments = $request->comments;
-
-
-        $collection='';
-        $path_path = config('settings.FundTransfer') . '/' . Auth::guard('resort-admin')->user()->resort->resort_id;
-        if ($request->hasFile('transectionFile'))
-        {
-            $imageFile = $request->file('transectionFile');
-            $imageName =  $imageFile->getClientOriginalName();
-            // Was $imageFile->move($path_path, $imageName) — a raw
-            // filesystem write into the public webroot. Route through
-            // StorageHelper so it's disk-agnostic (Wasabi in prod) and no
-            // longer a public, unauthenticated path.
-            \App\Helpers\StorageHelper::put($path_path . '/' . $imageName, file_get_contents($imageFile->getRealPath()));
-            $collection = $imageName;
+        if ($from_wallet === $to_wallet) {
+            return response()->json(['success' => false, 'errors' => ['to_wallet' => ['Choose two different wallets.']]], 422);
         }
 
-        $from_wallet_Amt = VisaWallets::where('resort_id', $this->resort->resort_id) ->where('id', $from_wallet)->first();
-        if ($from_wallet_Amt->Amt < $Amt) 
-        {
-            return response()->json([
-                'success' => false,
-                'msg' => 'Validation failed',
-                'errors' => [
-                    'from_wallet' => ['Insufficient balance in the ' . $from_wallet_Amt->WalletName]
-                ]
-            ], 422);
-        }
+        // Same folder TransectionHistory reads from (the organization's code).
+        $path_path = config('settings.FundTransfer') . '/' . optional($this->resort->resort)->resort_id;
+
         DB::beginTransaction();
-        try { 
-                $to_wallet_Amt = VisaWallets::where('resort_id', $this->resort->resort_id) ->where('id', $to_wallet)->first();
+        try {
+                // Both wallets locked and read inside the transaction (they were
+                // read before it and saved from stale copies).
+                $wallets = VisaWallets::where('resort_id', $this->resort->resort_id)
+                    ->whereIn('id', [$from_wallet, $to_wallet])
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+                $from_wallet_Amt = $wallets->get($from_wallet);
+                $to_wallet_Amt   = $wallets->get($to_wallet);
+                if (!$from_wallet_Amt || !$to_wallet_Amt) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'msg' => 'Validation failed', 'errors' => ['to_wallet' => ['Wallet not found.']]], 422);
+                }
+                if ((float) $from_wallet_Amt->Amt < $Amt) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'msg' => 'Validation failed',
+                        'errors' => [
+                            'from_wallet' => ['Insufficient balance in the ' . $from_wallet_Amt->WalletName]
+                        ]
+                    ], 422);
+                }
+
                 $to_wallet_Amt->Amt += $Amt;
                 $to_wallet_Amt->save();
                 $from_wallet_Amt->Amt = $from_wallet_Amt->Amt - $Amt;
                 $from_wallet_Amt->save();
+
+                // Proof file stored only once the transfer is known to go through,
+                // under a generated name (the original name overwrote earlier proofs).
+                $collection = '';
+                if ($request->hasFile('transectionFile'))
+                {
+                    $imageFile = $request->file('transectionFile');
+                    $imageName = \Illuminate\Support\Str::uuid() . '.' . strtolower($imageFile->getClientOriginalExtension());
+                    \App\Helpers\StorageHelper::put($path_path . '/' . $imageName, file_get_contents($imageFile->getRealPath()));
+                    $collection = $imageName;
+                }
+
                 $VisaTransectionHistory = VisaTransectionHistory::create([
                                                                             'resort_id' => $this->resort->resort_id,
                                                                             'Amt' => $Amt,
@@ -155,7 +177,11 @@ class FundTransferController extends Controller
             ->each(function ($t) use (&$unified, $resortFolder, $fundTransferBase) {
                 $fromLabel = !empty($t->fromWallet) ? $t->fromWallet->WalletName : 'Wallet Not Found';
 
-                if (!$t->to_wallet) {
+                if ($t->entry_type === 'adjustment') {
+                    // Balance typed by hand (rule 2): shown with its old/new figure and reason in the comment.
+                    $fromLabel = $t->from_wallet ? $fromLabel : 'Balance set by hand';
+                    $toLabel   = $t->to_wallet ? (optional($t->toWallet)->WalletName ?? 'Wallet Not Found') : 'Balance set by hand';
+                } elseif (!$t->to_wallet) {
                     // Deposit refund — money left the wallet and went to an employee.
                     $emp = Employee::with(['resortAdmin'])->where('id', $t->Employee_id)->where('resort_id', $resort_id)->first();
                     $toLabel = ($emp && $emp->resortAdmin)

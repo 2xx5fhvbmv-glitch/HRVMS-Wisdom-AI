@@ -58,6 +58,12 @@ class OccupnacyImport implements ToModel, WithHeadingRow
             return null;
         }
 
+        // WFP audit M3 (rule 6): counts 0 or more, occupied never above total.
+        if ((float) $occupiedRaw < 0 || (int) $totalRoomsRaw < 0 || (float) $occupiedRaw > (float) $totalRoomsRaw) {
+            $this->addImportError("Row {$this->rowCount}: Occupied rooms must be between 0 and the total rooms.");
+            return null;
+        }
+
         // Convert date
         $convertedDate = $this->convertDate($dateRaw);
         if (!$convertedDate) {

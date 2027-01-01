@@ -193,13 +193,14 @@ class LearningController extends Controller
             // program). Match either — resolving by the schedule's own id
             // also fixes a program with 2+ sessions always returning
             // whichever one sorted first under a training_id-only match.
-            $sessions                               =   TrainingSchedule::with(['learningProgram', 'participants.employee.resortAdmin','learningProgram.category'])
-                                                            ->where('training_schedules.resort_id', $resort_id)
-                                                            ->where(function ($q) use ($scheduleId) {
-                                                                $q->where('training_schedules.id', $scheduleId)
-                                                                  ->orWhere('training_schedules.training_id', $scheduleId);
-                                                            })
-                                                            ->first();
+            // M6: a schedule id always means that schedule. Only when no schedule of this
+            // organization has that id is it read as a program id (older app builds), and
+            // then deterministically the program's latest session — never a mix of both domains.
+            $sessionQuery                           =   fn () => TrainingSchedule::with(['learningProgram', 'participants.employee.resortAdmin','learningProgram.category'])
+                                                            ->where('training_schedules.resort_id', $resort_id);
+            $sessions                               =   $sessionQuery()->where('training_schedules.id', $scheduleId)->first()
+                                                        ?? $sessionQuery()->where('training_schedules.training_id', $scheduleId)
+                                                            ->orderByDesc('training_schedules.start_date')->orderByDesc('training_schedules.id')->first();
 
             // Was dereferencing $sessions->learningProgram->trainer (and
             // several other $sessions->learningProgram-> fields below)
@@ -475,12 +476,12 @@ class LearningController extends Controller
                 ],200);
             }
 
+            // L&D rule 5: today must be a training day (shared with the web and L&D-manager screens).
             $currentDate = now()->toDateString();
-            // Ensure training is within the valid date range
-            if ($currentDate < $trainingSchedule->start_date || $currentDate > $trainingSchedule->end_date) {
+            if ($dateError = Common::learningAttendanceDateError($trainingSchedule, $currentDate, $this->user->GetEmployee ?? null, null)) {
                  return response()->json([
                     'success' => false,
-                    'message' => 'Attendance can only be marked during the training period'
+                    'message' => $dateError
                 ], 200);
 
             }
@@ -866,6 +867,9 @@ class LearningController extends Controller
         if (!$this->isAssignedTrainingForm($request->training_schedule_id, $request->feedback_form_id, 'train_feedback_form_id')) {
             return response()->json(['success' => false, 'message' => 'This feedback form is not assigned to you for this training.'], 403);
         }
+        if ($closed = $this->trainingFormClosedReason($request->training_schedule_id, (int) $this->user->GetEmployee->id)) {
+            return response()->json(['success' => false, 'message' => $closed], 422);
+        }
 
         DB::beginTransaction();
         try {
@@ -907,6 +911,27 @@ class LearningController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * L&D rule 8: answers only until the feedback deadline (training end + the organization's
+     * feedback-expiry days) and only from people marked Present or Late. Returns the refusal or null.
+     */
+    private function trainingFormClosedReason($trainingScheduleId, int $participantId): ?string
+    {
+        $schedule = TrainingSchedule::where('resort_id', $this->resort_id)->find($trainingScheduleId);
+        if (!$schedule) {
+            return 'Training not found.';
+        }
+        $due = Common::trainingFeedbackDueDate((int) $this->resort_id, $schedule->end_date);
+        if ($due && Carbon::today()->format('Y-m-d') > $due) {
+            return 'The deadline for this form was ' . Common::formatDate($due) . '. Please ask HR to reopen it.';
+        }
+        $attended = TrainingAttendance::where('training_schedule_id', $schedule->id)
+            ->where('employee_id', $participantId)
+            ->whereIn('status', ['Present', 'Late'])
+            ->exists();
+        return $attended ? null : 'Only participants marked present at this training can submit this form.';
     }
 
     public function participantFeedbackFromList(Request $request)
@@ -1053,6 +1078,9 @@ class LearningController extends Controller
         // run-5 W13: a schedule of this resort, and the caller is a participant assigned this exact form.
         if (!$this->isAssignedTrainingForm($request->training_schedule_id, $request->evaluation_form_id, 'train_evaluation_form_id')) {
             return response()->json(['success' => false, 'message' => 'This evaluation form is not assigned to you for this training.'], 403);
+        }
+        if ($closed = $this->trainingFormClosedReason($request->training_schedule_id, (int) $this->user->GetEmployee->id)) {
+            return response()->json(['success' => false, 'message' => $closed], 422);
         }
 
         DB::beginTransaction();
@@ -1728,11 +1756,17 @@ class LearningController extends Controller
             'training_schedule_id'     => ['required', Rule::exists('training_schedules', 'id')->where('resort_id', $resort_id)],
             'employees'                => 'required|array|min:1',
             'employees.*.employee_id'  => ['required', Rule::exists('employees', 'id')->where('resort_id', $resort_id)],
-            'employees.*.status'       => 'required|in:Present,Absent',
+            'employees.*.status'       => 'required|in:Present,Absent,Late',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+
+        // L&D rule 5: same date rule as every other attendance screen — today must be a training day.
+        $trainingSchedule = TrainingSchedule::where('resort_id', $resort_id)->find($request->training_schedule_id);
+        if ($dateError = Common::learningAttendanceDateError($trainingSchedule, Carbon::today()->format('Y-m-d'), $employee, null)) {
+            return response()->json(['success' => false, 'message' => $dateError], 422);
         }
 
         // Only this training's participants can be marked (same rule as markAttendance / the web screen).

@@ -10,6 +10,10 @@
 @section('content')
 <style>
     #leave-calendar-hero { padding-bottom: 40px; }
+    /* Conflict marker: overlapping leave of the same employee or too many colleagues off (LeaveCalenadarController::leaveConflicts). */
+    .fc-event.leave-conflict { box-shadow: inset 3px 0 0 #dc3545; }
+    .fc-event.leave-conflict .fc-title::before, .leave-conflict-note::before { content: "\26A0  "; color: #dc3545; }
+    .leave-conflict-note { display: block; color: #dc3545; font-size: 12px; margin-top: 4px; }
     @media (max-width: 575.98px) {
         #leave-calendar-hero { padding-bottom: 0; }
     }
@@ -109,7 +113,8 @@
                     '<div class="leaveUser-block">' +
                     '<div class="img-circle"><img src="' + (event.profile_picture || '') + '" alt=""></div>' +
                     '<div><h6>' + (event.employee_name || '') + '</h6><p>' + (event.position || '') + '</p>' +
-                    '<span class="badge badge-themeNew1"><i class="fa-regular fa-calendar"></i> ' + dateRange + '</span></div>' +
+                    '<span class="badge badge-themeNew1"><i class="fa-regular fa-calendar"></i> ' + dateRange + '</span>' +
+                    (event.conflict ? '<span class="leave-conflict-note">' + $('<div>').text(event.conflict).html() + '</span>' : '') + '</div>' +
                     '<div><span class="badge ' + badgeClass(event.status) + '">' + (event.status || '') + '</span><span class="fw-500">' + (event.total_days || 0) + ' Days</span></div></div>';
                 $sidebar.append(blockHtml);
             });
@@ -146,7 +151,8 @@
             // Use URL string so FullCalendar automatically sends start & end query params
             events: calendarLeavesUrl,
             eventRender: function(event, element) {
-                element.attr('title', event.title || '');
+                element.attr('title', event.conflict ? (event.title || '') + ' — ' + event.conflict : (event.title || ''));
+                if (event.conflict) element.addClass('leave-conflict');
             },
             viewRender: function(view) {
                 var start = view.start;

@@ -1179,7 +1179,7 @@
                     position: center,
                     map: geoMap,
                     draggable: true,
-                    title: 'Resort Center',
+                    title: 'Organization Center',
                     icon: {
                         url: 'https://maps.google.com/mapfiles/ms/icons/blue-dot.png'
                     }
@@ -1460,10 +1460,10 @@
                 },
                 messages: {
                     latitude: {
-                        required: "Please calculate and enter Resort Latitude.",
+                        required: "Please calculate and enter Organization Latitude.",
                     },
                     longitude: {
-                        required: "Please calculate and enter Resort Longitude.",
+                        required: "Please calculate and enter Organization Longitude.",
                     }
                 },
                 submitHandler: function(form) {
@@ -2284,6 +2284,7 @@
             const container = document.getElementById('color-theme-container');
             const addMoreButton = document.getElementById('add-more-theme');
             const submitButton = document.getElementById('submit-themes');
+            if (!addMoreButton) return; // colour themes aren't on this screen for everyone
 
             // Dynamically add new color theme inputs
             addMoreButton.addEventListener('click', function(e) {

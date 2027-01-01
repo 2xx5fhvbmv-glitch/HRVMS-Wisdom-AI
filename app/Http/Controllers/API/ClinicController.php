@@ -18,7 +18,10 @@ use App\Models\ClinicMedicalCertificate;
 use App\Models\EmployeeLeave;
 use App\Models\LeaveCategory;
 use App\Models\EmployeeLeaveStatus;
+use App\Models\TemporaryClinicDoctor;
+use App\Models\ChildFileManagement;
 use App\Helpers\Common;
+use App\Helpers\StorageHelper;
 use Carbon\Carbon;
 use Illuminate\Validation\Rule;
 use Validator;
@@ -56,6 +59,137 @@ class ClinicController extends Controller
     private function actorEmployeeId()
     {
         return optional($this->user->GetEmployee)->id;
+    }
+
+    // Audit L5: clinic-tier methods check the role themselves too, not only through the route —
+    // a rank-12 clinic employee, or an agency doctor holding $capability.
+    private function isClinicActor(?string $capability = null): bool
+    {
+        if ($this->user instanceof TemporaryClinicDoctor) {
+            return $capability === null || (bool) $this->user->{$capability};
+        }
+        return (int) ($this->user->GetEmployee->rank ?? 0) === 12;
+    }
+
+    // Clinic M9 (owner decision 2027-01-01): "View Medical History" = the full treatment notes, read-only. Editing
+    // stays behind can_manage_treatment.
+    private function canReadTreatments(): bool
+    {
+        return $this->isClinicActor('can_manage_treatment') || $this->isClinicActor('can_view_medical_history');
+    }
+
+    private function forbidden()
+    {
+        return response()->json(['success' => false, 'message' => 'You are not allowed to do this.'], 403);
+    }
+
+    // Audit H9 / rule 6: who wrote a record — an agency doctor has no employee row, so type + id.
+    private function author(): array
+    {
+        if ($this->user instanceof TemporaryClinicDoctor) {
+            return ['doctor', $this->user->id];
+        }
+        $empId = $this->actorEmployeeId();
+        return $empId ? ['employee', $empId] : ['admin', $this->user->id];
+    }
+
+    private function authorName(?string $type, $id): ?string
+    {
+        if ($type === 'doctor') {
+            return TemporaryClinicDoctor::where('resort_id', $this->resort_id)->whereKey($id)->value('name');
+        }
+        if ($type === 'employee') {
+            $ra = Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
+                ->where('employees.resort_id', $this->resort_id)->where('employees.id', $id)->first(['ra.first_name', 'ra.last_name']);
+            return $ra ? trim($ra->first_name . ' ' . $ra->last_name) : null;
+        }
+        return null;
+    }
+
+    // Audit L4 / H9: the doctor is the record's author (an agency doctor too), not the first clinic employee.
+    // Rows written before the author was stored fall back to their creator's employee row.
+    private function treatmentDoctorName($treatment): ?string
+    {
+        return $treatment->author_type
+            ? $this->authorName($treatment->author_type, $treatment->author_id)
+            : $this->authorName('employee', Employee::where('resort_id', $this->resort_id)->where('Admin_Parent_id', $treatment->created_by)->value('id'));
+    }
+
+    // Audit H10 / rule 8: who opened whose medical record, and when — never the medical content.
+    // $patient: an employee id, or [employee id => record id] when one screen shows several patients.
+    private function logAccess($patient, string $recordType, $recordId = null): void
+    {
+        // The patient reading their own record is not a clinic access.
+        if (!is_array($patient) && (int) $patient === (int) $this->actorEmployeeId() && !$this->isClinicActor()) {
+            return;
+        }
+        try {
+            [$type, $id] = $this->author();
+            $rows = collect(is_array($patient) ? $patient : [$patient => $recordId])->map(fn ($record, $employeeId) => [
+                'resort_id' => $this->resort_id, 'viewer_type' => $type, 'viewer_id' => $id,
+                'patient_employee_id' => (int) $employeeId, 'record_type' => $recordType, 'record_id' => $record,
+                'ip' => request()->ip(), 'created_at' => now(),
+            ])->values();
+            foreach ($rows->chunk(500) as $chunk) {
+                DB::table('clinic_record_access_logs')->insert($chunk->all());
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Clinic access log failed: ' . $e->getMessage());
+        }
+    }
+
+    // Rule 7: an employee who has left is read-only for the clinic.
+    private function patientHasLeft($employeeId): bool
+    {
+        return in_array(Employee::where('resort_id', $this->resort_id)->whereKey($employeeId)->value('status'), Employee::LEAVER_STATUSES, true);
+    }
+
+    // CLAUDE.md notification checklist #4: a failed push never undoes the clinic record (always called after commit).
+    private function notify(array $employeeIds, string $title, string $message, $requestId, string $pageId): void
+    {
+        $employeeIds = array_values(array_unique(array_filter($employeeIds)));
+        if (!$employeeIds) {
+            return;
+        }
+        try {
+            Common::sendMobileNotification($this->resort_id, 2, null, null, $title, $message, 'Clinic', $employeeIds, $requestId, false, $pageId);
+        } catch (\Throwable $e) {
+            \Log::warning('Clinic notification failed: ' . $e->getMessage());
+        }
+    }
+
+    // Active rank-12 clinic employees of this organization (owner rule 1: everyone who takes bookings is told).
+    private function clinicStaffIds(): array
+    {
+        return Employee::where('resort_id', $this->resort_id)->where('rank', 12)->where('status', 'Active')->pluck('id')->all();
+    }
+
+    // Audit M3: uploaded files of a request that then failed are removed again (their rows roll back with the request).
+    private function discardUploads(array $childIds): void
+    {
+        foreach (ChildFileManagement::whereIn('id', array_filter($childIds) ?: [0])->pluck('File_Path') as $path) {
+            try {
+                StorageHelper::disk()->delete($path);
+            } catch (\Throwable $e) {
+                \Log::warning('Clinic upload cleanup failed: ' . $e->getMessage());
+            }
+        }
+    }
+
+    // Uploads every file under the patient's folder; returns [[{Filename, Child_id}, ...], error|null].
+    private function uploadClinicFiles($files, string $empCode, string $subFolder): array
+    {
+        $files = is_array($files) ? $files : [$files];
+        $stored = [];
+        foreach ($files as $file) {
+            $status = Common::AWSEmployeeFileUpload($this->resort_id, $file, $empCode, $subFolder, true);
+            if (empty($status['status']) || empty($status['Chil_file_id'])) {
+                $this->discardUploads(array_column($stored, 'Child_id'));
+                return [[], 'File upload failed (' . $file->getClientOriginalName() . '): ' . ($status['msg'] ?? 'Unknown error')];
+            }
+            $stored[] = ['Filename' => $file->getClientOriginalName(), 'Child_id' => $status['Chil_file_id']];
+        }
+        return [$stored, null];
     }
 
     // clinic_appointment_attechements.attachment and
@@ -128,7 +262,7 @@ class ClinicController extends Controller
                 'appointment_category_data'         => $categories
                 ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
@@ -155,7 +289,7 @@ class ClinicController extends Controller
                 'appointment_category_data'         => $categories
                 ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -169,131 +303,167 @@ class ClinicController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
+        // Audit M2: a bad date/time was a 500, a past date or another organization's category was stored.
         $validator = Validator::make($request->all(), [
-            'date'                                  => 'required',
-            'time'                                  => 'required',
-            'appointment_category_id'               => 'required',
+            'date'                                  => 'required|date|after_or_equal:today',
+            'time'                                  => 'required|date_format:H:i,H:i:s,h:i A',
+            'appointment_category_id'               => ['required', Rule::exists('clinic_appointment_categories', 'id')->where('resort_id', $this->resort_id)],
+            'description'                           => 'nullable|string|max:5000',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
-        $employee_id                                =   $this->user->GetEmployee->id;
+        $employee                                   =   $this->user->GetEmployee;
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $employee_id                                =   $employee->id;
+        $time                                       =   Carbon::parse($request->time)->format('H:i:s');
+        $staffIds                                   =   $this->clinicStaffIds();
+
+        // One open booking per person per slot (Pending, Approved or Reschedule — not only Pending).
+        $duplicate                                  =   ClinicAppointment::where('resort_id', $this->resort_id)
+                                                            ->where('employee_id', $employee_id)
+                                                            ->whereDate('date', $request->date)
+                                                            ->where('time', $time)
+                                                            ->whereIn('status', ['Pending', 'Approved', 'Reschedule'])
+                                                            ->when($request->filled('appointment_id'), fn ($q) => $q->where('id', '!=', $request->appointment_id))
+                                                            ->exists();
+        if ($duplicate) {
+            return response()->json(['success' => false, 'message' => 'Appointment already exists for this date and time'], 200);
+        }
 
         DB::beginTransaction();
+        $stored                                     =   [];
         try {
-            if ($request->has('appointment_id')) {
-                // Update existing appointment
+            if ($request->filled('appointment_id')) {
+                // Audit H1 / rule 4: the patient reschedules their own Pending or Approved appointment; it goes back
+                // to Pending for the clinic to approve again.
                 $appointment                        =   ClinicAppointment::where('id', $request->appointment_id)
                                                                 ->where('employee_id', $employee_id)
                                                                 ->where('resort_id', $this->resort_id)
                                                                 ->first();
                 if (!$appointment) {
-                    return response()->json([
-                        'success'                   =>  false, 
-                        'message'                   =>  'Appointment not found'
-                    ], 200);
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Appointment not found'], 200);
+                }
+                if (!in_array($appointment->status, ['Pending', 'Approved', 'Reschedule'], true)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Only a pending or approved appointment can be rescheduled.'], 200);
                 }
 
                 $appointment->update([
                     'appointment_category_id'       =>  $request->appointment_category_id,
                     'date'                          =>  $request->date,
-                    'time'                          =>  $request->time,
+                    'time'                          =>  $time,
                     'description'                   =>  $request->description,
-                    'status'                        =>  'Reschedule', // Uncomment if you want to reset status
+                    'status'                        =>  'Pending',
+                    'status_reason'                 =>  null,
                 ]);
-                
                 $message                            =   'Appointment updated successfully';
-
+                $title                              =   'Appointment Rescheduled';
+                $body                               =   $this->user->first_name . ' ' . $this->user->last_name . ' has rescheduled an appointment to ' . $request->date . ' ' . substr($time, 0, 5) . '.';
+                $recipients                         =   array_merge($staffIds, $appointment->doctor_id ? [$appointment->doctor_id] : []);
             } else {
-                // Was picking whichever rank-12 employee happened to be
-                // first in the ENTIRE employees table (any resort), not
-                // this resort's own clinic doctor.
-                $fetchDoctorId                      =   Employee::where('rank', 12)->where('resort_id', $this->resort_id)->first();
-
-                $AppointmentExist                   =   ClinicAppointment::where('employee_id', $employee_id)
-                                                            ->where('doctor_id', $fetchDoctorId->id)
-                                                            ->where('date', $request->date)
-                                                            ->where('time', $request->time)
-                                                            ->where('appointment_category_id', $request->appointment_category_id)
-                                                            ->where('status', 'Pending')
-                                                            ->first();
-                if ($AppointmentExist) {
-                    return response()->json([
-                        'success'                   =>  false, 
-                        'message'                   =>  'Appointment already exists for this date and time'
-                    ], 200);
+                // Audit H2 / rule 1: every active clinic employee and every allowed agency doctor takes bookings; with
+                // nobody available the employee is told and nothing is saved (was a 500 with no rank-12 employee).
+                $doctorAvailable            =   TemporaryClinicDoctor::where('resort_id', $this->resort_id)->where('can_view_appointments', true)
+                                                    ->get()->contains(fn ($d) => $d->isActive());
+                if (!$staffIds && !$doctorAvailable) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'No clinic staff is available to receive bookings right now. Please contact HR.'], 200);
                 }
-                
-                // Create new appointment
-                $updateCompleteTime                 =   ClinicAppointment::create([
+
+                $appointment                        =   ClinicAppointment::create([
                     'resort_id'                     =>  $this->resort_id,
                     'employee_id'                   =>  $employee_id,
-                    'doctor_id'                     =>  $fetchDoctorId->id,
+                    'doctor_id'                     =>  $staffIds[0] ?? null,
                     'appointment_category_id'       =>  $request->appointment_category_id,
                     'date'                          =>  $request->date,
-                    'time'                          =>  $request->time,
+                    'time'                          =>  $time,
                     'description'                   =>  $request->description,
                     'status'                        =>  'Pending',
                 ]);
 
-                $message                            =   'Appointment created successfully';
-
-                if($request->hasFile('attachments')) {
-                    // Define leave attachment path
-                    
-                    foreach($request->attachments as $file)
-                    {
-                        $SubFolder      =   "IncidentAttatchements";
-                        $status         =   Common::AWSEmployeeFileUpload($this->resort_id,$file, $this->user->GetEmployee->Emp_id,$SubFolder,true);
-
-                        if ($status['status'] == false) {
-                            break;
-                        } else {
-                            if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id'])) {
-                                $filename       =   $file->getClientOriginalName();
-                                $imagePaths[]   =   ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                            }
-                        }
-
-                        
+                // Audit M3: one row per file (the list was not reset, so row 2 repeated file 1), a refused file is
+                // reported instead of dropped, files go to the clinic folder, a failure removes what was stored.
+                if ($request->hasFile('attachments')) {
+                    [$stored, $error]               =   $this->uploadClinicFiles($request->file('attachments'), $employee->Emp_id, 'ClinicAppointmentAttachments');
+                    if ($error) {
+                        DB::rollBack();
+                        return response()->json(['success' => false, 'message' => $error], 400);
+                    }
+                    foreach ($stored as $item) {
                         ClinicAppointmentAttachment::create([
                             'resort_id'             =>  $this->resort_id,
-                            'appointment_id'        =>  $updateCompleteTime->id,
-                            'attachment'            =>  $imagePaths? json_encode($imagePaths) : null,
+                            'appointment_id'        =>  $appointment->id,
+                            'attachment'            =>  json_encode([$item]),
                         ]);
                     }
                 }
+
+                $message                            =   'Appointment created successfully';
+                $title                              =   'Appointment Request';
+                $body                               =   'An appointment request has been sent by ' . $this->user->first_name . ' ' . $this->user->last_name . '.';
+                $recipients                         =   $staffIds;
             }
 
-            // Send In App Notification to each approver
-            Common::sendMobileNotification(
-                $this->user->resort_id,
-                2,
-                null,
-                null,
-                'Appointment Request',
-                'An appointment request has been sent by ' . $this->user->first_name . ' ' . $this->user->last_name . '.',
-                'Clinic',
-                [$fetchDoctorId->id],
-                $updateCompleteTime->id,
-                false,
-                'clinic-appointment-request'
-            );
-
             DB::commit();
-            return response()->json([
-                'success'                           =>  true,
-                'message'                           =>  $message
-            ]);
-
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            $this->discardUploads(array_column($stored, 'Child_id'));
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+
+        // Agency doctors see new bookings in their appointment list (no push yet: their device token is not stored).
+        $this->notify($recipients, $title, $body, $appointment->id, 'clinic-appointment-request');
+
+        return response()->json([
+            'success'                               =>  true,
+            'message'                               =>  $message
+        ]);
+    }
+
+    // Owner rule 4 / audit M1: the patient cancels their own Pending or Approved appointment.
+    public function appointmentCancel(Request $request)
+    {
+        if (!$this->user || !$this->user->GetEmployee) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $validator = Validator::make($request->all(), [
+            'appointment_id'                        => 'required|integer',
+            'reason'                                => 'nullable|string|max:1000',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
+        }
+
+        try {
+            $appointment                            =   ClinicAppointment::where('resort_id', $this->resort_id)
+                                                            ->where('employee_id', $this->user->GetEmployee->id)
+                                                            ->where('id', $request->appointment_id)
+                                                            ->first();
+            if (!$appointment) {
+                return response()->json(['success' => false, 'message' => 'Appointment not found'], 200);
+            }
+            if (!in_array($appointment->status, ['Pending', 'Approved', 'Reschedule'], true)) {
+                return response()->json(['success' => false, 'message' => 'Only a pending or approved appointment can be cancelled.'], 200);
+            }
+            $appointment->update(['status' => 'Cancel', 'status_reason' => $request->reason]);
+        } catch (\Throwable $e) {
+            \Log::error('Clinic appointment cancel failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Server error'], 500);
+        }
+
+        $this->notify(array_merge($this->clinicStaffIds(), $appointment->doctor_id ? [$appointment->doctor_id] : []), 'Appointment Cancelled',
+            $this->user->first_name . ' ' . $this->user->last_name . ' has cancelled their appointment on ' . Carbon::parse($appointment->date)->format('Y-m-d') . '.',
+            $appointment->id, 'clinic-appointment-status');
+
+        return response()->json(['success' => true, 'message' => 'Appointment cancelled successfully']);
     }
 
     public function employeeClinicDashboard()
@@ -305,13 +475,18 @@ class ClinicController extends Controller
         $employee_id                                =   $this->user->GetEmployee->id;
 
         try {
+            // Audit M6: live appointments only (Cancelled / Rejected ones are not "upcoming").
             $upcomingAppointmentsCount              =   ClinicAppointment::where('employee_id', $employee_id)
+                                                            ->where('resort_id', $this->resort_id)
                                                             ->whereDate('date', '>=', Carbon::today())
+                                                            ->whereIn('status', ['Pending', 'Approved', 'Reschedule'])
                                                             ->count();
 
+            // doctor_id may be empty (a booking taken by an agency doctor), so the doctor's name is optional.
             $nextAppointment                        =   ClinicAppointment::where('employee_id', $employee_id)
-                                                            ->join('employees as e', 'e.id', '=', 'clinic_appointment.doctor_id')
-                                                            ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+                                                            ->where('clinic_appointment.resort_id', $this->resort_id)
+                                                            ->leftJoin('employees as e', 'e.id', '=', 'clinic_appointment.doctor_id')
+                                                            ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
                                                             ->whereDate('clinic_appointment.date', '>=', Carbon::today())
                                                             ->orderBy('clinic_appointment.date', 'asc')
                                                             ->orderBy('clinic_appointment.time', 'asc')
@@ -360,7 +535,7 @@ class ClinicController extends Controller
                 'dashboard_data'                    =>  $appArray
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -415,16 +590,16 @@ class ClinicController extends Controller
             // and both the appointment's own and the treatment's attachments
             // — this used to be a stub that only returned the bare
             // appointment + patient info.
-            // run-5 W18: treatment records/attachments only for the patient, rank-12 clinic staff, or a
-            // temporary doctor allowed to manage treatment (same rule as treatmentDetails()) — not a view-only doctor.
+            // run-5 W18: treatment records/attachments only for the patient or whoever may read treatments
+            // (same rule as treatmentDetails()) — not a doctor who may only view appointments.
             $maySeeTreatment                        =   (int) $appointment->employee_id === (int) $this->actorEmployeeId()
-                                                            || (int) ($this->user->GetEmployee->rank ?? 0) === 12
-                                                            || ($this->user instanceof \App\Models\TemporaryClinicDoctor && $this->user->can_manage_treatment);
+                                                            || $this->canReadTreatments();
             $treatment                              =   $maySeeTreatment ? ClinicTreatment::where('resort_id', $this->resort_id)
                                                             ->where('appointment_id', $appointment->id)
                                                             ->first() : null;
 
             if ($treatment) {
+                $this->logAccess($appointment->employee_id, 'treatment', $treatment->id);
                 $treatment->attachments             =   $this->resolveClinicAttachments(
                                                             ClinicTreatmentAttachments::where('clinic_treatment_id', $treatment->id)->pluck('attachment')
                                                         );
@@ -443,7 +618,7 @@ class ClinicController extends Controller
                 'appointment_data'                  =>  $appointment
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -456,14 +631,20 @@ class ClinicController extends Controller
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
+        if (!$this->isClinicActor('can_view_appointments')) {
+            return $this->forbidden();
+        }
 
         try {
+            // Audit M6: live appointments only.
             $upcomingAppointmentsCount                  =   ClinicAppointment::where('resort_id', $this->resort_id)
                                                                 ->whereDate('date', '>=', Carbon::today())
+                                                                ->whereIn('status', ['Pending', 'Approved', 'Reschedule'])
                                                                 ->count();
 
             $todayAppointmentCount                      =   ClinicAppointment::where('resort_id', $this->resort_id)
                                                                 ->whereDate('date', Carbon::today())
+                                                                ->whereNotIn('status', ['Cancel', 'Rejected'])
                                                                 ->count();
 
             // "Approved" is the appointment status right after HR/doctor
@@ -500,12 +681,14 @@ class ClinicController extends Controller
                 return $cat;
             });
 
+            // "Recently approved" (audit M6): the latest approved appointments from today on, not the two oldest rows.
             $appointmentData                            =   ClinicAppointment::join('employees as e', 'e.id', '=', 'clinic_appointment.employee_id')
                                                                 ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
                                                                  ->join('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
                                                                 ->orderBy('clinic_appointment.date', 'asc')
                                                                 ->orderBy('clinic_appointment.time', 'asc')
-                                                                ->whereNotIn('clinic_appointment.status', ['Cancel', 'Rejected','Medical Certificate'])
+                                                                ->where('clinic_appointment.status', 'Approved')
+                                                                ->whereDate('clinic_appointment.date', '>=', Carbon::today())
                                                                 ->where('clinic_appointment.resort_id', $this->resort_id)
                                                                  ->limit(2)
                                                                 ->get(['clinic_appointment.*', 'ra.id as admin_parent_id', 'ra.first_name', 'ra.last_name', 'rp.position_title as position']);
@@ -573,7 +756,7 @@ class ClinicController extends Controller
                 'dashboard_data'                        =>  $appArray
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -585,6 +768,9 @@ class ClinicController extends Controller
     {
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        if (!$this->isClinicActor('can_view_appointments')) {
+            return $this->forbidden();
         }
 
         try {
@@ -622,7 +808,7 @@ class ClinicController extends Controller
             'message'                               =>  'Appointment List Fetched Successfully',
             'appointments'                          =>  $upcomingAppointments,
             ], 200);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -634,6 +820,9 @@ class ClinicController extends Controller
     {
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        if (!$this->isClinicActor('can_view_appointments')) {
+            return $this->forbidden();
         }
         $emp_id                                         =   $this->actorEmployeeId();
         try {
@@ -661,6 +850,7 @@ class ClinicController extends Controller
                                                             ->orderBy('clinic_appointment.created_at', 'desc')
                                                             ->whereNotIn('clinic_appointment.status', ['Cancel', 'Rejected', 'Medical Certificate'])
                                                             ->where('clinic_appointment.resort_id', $this->resort_id)
+                                                            ->limit(200)   // audit M6: bounded (newest first); open items stay on top
                                                             ->get()->map(function ($items) {
                                                                 $items->profile_picture = Common::getResortUserPicture($items->Admin_Parent_id);
                                                                 return $items;
@@ -711,7 +901,7 @@ class ClinicController extends Controller
                 'dashboard_data'                        =>  $appArray
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -724,10 +914,14 @@ class ClinicController extends Controller
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
+        if (!$this->isClinicActor('can_manage_treatment')) {
+            return $this->forbidden();
+        }
 
         $validator = Validator::make($request->all(), [
             'appointment_id'                            => 'required',
             'status'                                    => 'required',
+            'reason'                                    => 'nullable|string|max:1000',
         ]);
 
         if ($validator->fails()) {
@@ -745,59 +939,69 @@ class ClinicController extends Controller
                 ], 200);
             }
 
+            // Owner rule 4 / audit M1: the clinic may cancel an Approved appointment (with a reason); "Treatment" only
+            // once a treatment exists and "Medical Certificate" only once a certificate exists for it.
             $allowedTransitions                         =   [
-            'Pending'                                   =>  ['Approved', 'Cancel', 'Rejected'],
-            'Reschedule'                                =>  ['Approved', 'Cancel', 'Rejected'],
-            'Approved'                                  =>  ['Treatment'],
-            'Treatment'                                 =>  ['Medical Certificate'],
+                'Pending'                               =>  ['Approved', 'Cancel', 'Rejected'],
+                'Reschedule'                            =>  ['Approved', 'Cancel', 'Rejected'],
+                'Approved'                              =>  ['Treatment', 'Cancel'],
+                'Treatment'                             =>  ['Medical Certificate'],
             ];
 
-        $currentStatus                                  =   $appointment->status;
-        $newStatus                                      =   $request->status;
+            $currentStatus                              =   $appointment->status;
+            $newStatus                                  =   $request->status;
 
-        if (!isset($allowedTransitions[$currentStatus]) || !in_array($newStatus, $allowedTransitions[$currentStatus])) {
-            return response()->json([
-                'success'                               =>  false,
-                'message'                               =>  'Invalid status transition from "' . $currentStatus . '" to "' . $newStatus . '"',
-            ], 200);
-        }
+            if (!isset($allowedTransitions[$currentStatus]) || !in_array($newStatus, $allowedTransitions[$currentStatus])) {
+                return response()->json([
+                    'success'                           =>  false,
+                    'message'                           =>  'Invalid status transition from "' . $currentStatus . '" to "' . $newStatus . '"',
+                ], 200);
+            }
+            if ($newStatus === 'Treatment' && !ClinicTreatment::where('resort_id', $this->resort_id)->where('appointment_id', $appointment->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Add the treatment first; the appointment moves to Treatment when it is saved.'], 200);
+            }
+            if ($newStatus === 'Medical Certificate' && !ClinicMedicalCertificate::where('resort_id', $this->resort_id)->where('appointment_id', $appointment->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'Issue the medical certificate first.'], 200);
+            }
+            if ($currentStatus === 'Approved' && $newStatus === 'Cancel' && !$request->filled('reason')) {
+                return response()->json(['success' => false, 'message' => 'Please give a reason for cancelling an approved appointment.'], 200);
+            }
 
-        $appointment->status = $newStatus;
-        $appointment->save();
+            $appointment->status                        =   $newStatus;
+            if (in_array($newStatus, ['Cancel', 'Rejected'], true)) {
+                $appointment->status_reason             =   $request->reason;
+            }
+            $appointment->save();
 
-
-        // Send In App Notification to each approver
-        Common::sendMobileNotification(
-            $this->user->resort_id,
-            2,
-            null,
-            null,
-            'Appointment ' . $newStatus,
-            'Your appointment request is' . $newStatus,
-            'Clinic',
-            [$appointment->employee_id],
-            $appointment->id,
-            false,
-            'clinic-appointment-status'
-        );
-
-            return response()->json([
-                'success'                               =>  true,
-                'message'                               =>  'Appointment status updated successfully'
-            ]);
-
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+
+        $label                                          =   ['Cancel' => 'cancelled', 'Medical Certificate' => 'moved to medical certificate'][$newStatus] ?? strtolower($newStatus);
+        $this->notify(
+            [$appointment->employee_id],
+            'Appointment ' . ucfirst($label),
+            'Your appointment request is ' . $label . '.' . ($request->filled('reason') && in_array($newStatus, ['Cancel', 'Rejected'], true) ? ' Reason: ' . $request->reason : ''),
+            $appointment->id,
+            'clinic-appointment-status'
+        );
+
+        return response()->json([
+            'success'                               =>  true,
+            'message'                               =>  'Appointment status updated successfully'
+        ]);
     }
 
     public function treatmentAdd(Request $request)
     {
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        if (!$this->isClinicActor('can_manage_treatment')) {
+            return $this->forbidden();
         }
 
         $validator = Validator::make($request->all(), [
@@ -806,33 +1010,41 @@ class ClinicController extends Controller
             // employee id from another resort.
             'employee_id'                               => ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
             'appointment_category_id'                   => ['required', Rule::exists('clinic_appointment_categories', 'id')->where('resort_id', $this->resort_id)],
-            'date'                                      => 'required',
+            // Audit H5 / rule 4: a linked appointment must be this patient's (a walk-in has none).
+            'appointment_id'                            => ['nullable', Rule::exists('clinic_appointment', 'id')->where('resort_id', $this->resort_id)->where('employee_id', (int) $request->employee_id)],
+            'date'                                      => 'required|date',
             'time'                                      => 'required',
-            'treatment_provided'                        => 'required',
-            'additional_notes'                          => 'required',
-            'priority'                                  => 'required',
+            // Audit H7: notes are text now; an over-long note is refused, never cut.
+            'treatment_provided'                        => 'required|string|max:5000',
+            'additional_notes'                          => 'required|string|max:5000',
+            'priority'                                  => 'required|in:High,Medium,Low',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
-         $filePath                                   =   null;
+        if ($this->patientHasLeft($request->employee_id)) {
+            return response()->json(['success' => false, 'message' => 'This employee has left; their medical records are read-only.'], 200);
+        }
+        $appointment                                    =   null;
+        if ($request->filled('appointment_id')) {
+            $appointment                                =   ClinicAppointment::where('resort_id', $this->resort_id)->where('id', $request->appointment_id)->first();
+            // Only an Approved appointment, and one treatment per appointment (a follow-up is a note update, which keeps versions).
+            if ($appointment->status !== 'Approved') {
+                return response()->json(['success' => false, 'message' => 'A treatment can only be added to an approved appointment (this one is ' . $appointment->status . ').'], 200);
+            }
+            if (ClinicTreatment::where('resort_id', $this->resort_id)->where('appointment_id', $appointment->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'This appointment already has a treatment. Update its notes instead.'], 200);
+            }
+        }
 
         DB::beginTransaction();
+        $stored                                         =   [];
         try {
-            // Dead: never read again below (the treatment's own employee_id
-            // comes from $request->employee_id). Left in place, it fatals
-            // for a TemporaryClinicDoctor caller — treatment-add's real,
-            // reachable-by-doctor registration is the SECOND one in
-            // routes/api.php (Laravel keeps only the last-registered route
-            // per URI+method) — GetEmployee is null for that guard, so
-            // ->id on it is a null-dereference that's a fatal error under
-            // prod's stricter handling (confirmed elsewhere in this file,
-            // see actorEmployeeId()'s docblock above).
-
+            [$authorType, $authorId]                    =   $this->author();
             $treatmentData                              =   ClinicTreatment::create([
                 'resort_id'                             =>  $this->resort_id,
-                'appointment_id'                        =>  $request->appointment_id ?? null,
+                'appointment_id'                        =>  $appointment->id ?? null,
                 'employee_id'                           =>  $request->employee_id ,
                 'appointment_category_id'               =>  $request->appointment_category_id,
                 'date'                                  =>  $request->date,
@@ -841,92 +1053,49 @@ class ClinicController extends Controller
                 'additional_notes'                      =>  $request->additional_notes,
                 'external_consultation'                 =>  $request->external_consultation ?? null,
                 'priority'                              =>  $request->priority,
+                'author_type'                           =>  $authorType,
+                'author_id'                             =>  $authorId,
             ]);
 
-            if($request->hasFile('attachments')) {
-                    $emp_id                             =   Employee::where('id',$request->employee_id)->first();
-
-                    // $request->attachments is a single UploadedFile object
-                    // for a single-file submit (the common client shape),
-                    // which foreach silently iterates zero times over — the
-                    // attachment was dropped with no error. Normalize to an
-                    // array so both single-file and attachments[] uploads
-                    // are actually saved.
-                    $files = $request->file('attachments');
-                    if (!is_array($files)) {
-                        $files = [$files];
-                    }
-
-                    foreach($files as $file)
-                    {
-                        $SubFolder                      =   "clinicTreatmentAttachment";
-                        $status                         =   Common::AWSEmployeeFileUpload($this->resort_id,$file, $emp_id->Emp_id,$SubFolder,true);
-
-                        if ($status['status'] == false) {
-                                return response()->json([
-                                'success'   =>  false, 
-                                'message'   =>  'File upload failed: ' . ($status['msg'] ?? 'Unknown error')
-                            ], 400);
-                        } else {
-                            if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id'])) {
-                                $filename   =   $file->getClientOriginalName();
-                                $filePath   =   ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                            }
-                        }
-
-                        ClinicTreatmentAttachments::create([
-                            'resort_id'             =>  $this->resort_id,
-                            'clinic_treatment_id'   =>  $treatmentData->id,
-                            'attachment'            =>  $filePath ? json_encode($filePath) : null,
-                        ]);
-                    }
+            if ($request->hasFile('attachments')) {
+                $empCode                                =   Employee::where('resort_id', $this->resort_id)->whereKey($request->employee_id)->value('Emp_id');
+                [$stored, $error]                       =   $this->uploadClinicFiles($request->file('attachments'), $empCode, 'clinicTreatmentAttachment');
+                if ($error) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => $error], 400);
                 }
-                
-            if($request->appointment_id) {
-                $appointment                        =   ClinicAppointment::where('id', $request->appointment_id)
-                                                            ->where('resort_id', $this->resort_id)
-                                                            ->first();
-
-                if ($appointment) {
-                    $appointment->status             =   'Treatment';
-                    $appointment->save();
+                foreach ($stored as $item) {
+                    ClinicTreatmentAttachments::create([
+                        'resort_id'                     =>  $this->resort_id,
+                        'clinic_treatment_id'           =>  $treatmentData->id,
+                        'attachment'                    =>  json_encode($item),
+                    ]);
                 }
             }
 
-            // Was never sent — treatmentAdd() had no notification call at
-            // all, so the patient found out about a submitted treatment
-            // only by opening the app. appointmentStatusUpdate() (a
-            // separate endpoint) still fires its own "Appointment Approved"
-            // notification when the doctor approves the appointment; this
-            // one is specifically for the treatment being submitted.
-            Common::sendMobileNotification(
-                $this->user->resort_id,
-                2,
-                null,
-                null,
-                'Treatment Submitted',
-                'Your doctor has submitted a treatment for your appointment.',
-                'Clinic',
-                [$request->employee_id],
-                $treatmentData->id,
-                false,
-                'clinic-treatment-submitted'
-            );
+            if ($appointment) {
+                $appointment->status                    =   'Treatment';
+                $appointment->save();
+            }
 
             DB::commit();
-            return response()->json([
-                'success'                           => true,
-                'message'                           => 'Treatment Added Successfully',
-                'treatment_data'                    => $treatmentData
-            ], 200);
-
         } catch (\Throwable $e) {
+            $this->discardUploads(array_column($stored, 'Child_id'));
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+
+        $this->notify([$request->employee_id], 'Treatment Submitted', 'Your doctor has submitted a treatment for your appointment.',
+            $treatmentData->id, 'clinic-treatment-submitted');
+
+        return response()->json([
+            'success'                           => true,
+            'message'                           => 'Treatment Added Successfully',
+            'treatment_data'                    => $treatmentData
+        ], 200);
     }
 
     public function medicalHistoryList()
@@ -935,12 +1104,24 @@ class ClinicController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
+        if (!$this->isClinicActor('can_view_medical_history')) {
+            return $this->forbidden();
+        }
+
         try {
+            // Audit M7: one line per patient = their LATEST treatment (was an arbitrary row of a GROUP BY that fails
+            // under ONLY_FULL_GROUP_BY), plus how many treatments they have.
+            $latestIds                                  =   ClinicTreatment::where('resort_id', $this->resort_id)
+                                                                ->selectRaw('MAX(id) as id')->groupBy('employee_id');
             $treatmentData                              =   ClinicTreatment::join('employees as e', 'e.id', '=', 'clinic_treatment.employee_id')
                                                                 ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
                                                                 ->where('clinic_treatment.resort_id', $this->resort_id)
-                                                                ->groupBy('clinic_treatment.employee_id')
-                                                                ->get(['clinic_treatment.*', 'ra.first_name', 'ra.last_name']);
+                                                                ->whereIn('clinic_treatment.id', $latestIds)
+                                                                ->orderByDesc('clinic_treatment.date')
+                                                                ->get(['clinic_treatment.*', 'ra.first_name', 'ra.last_name',
+                                                                    DB::raw('(SELECT COUNT(*) FROM clinic_treatment ct WHERE ct.employee_id = clinic_treatment.employee_id AND ct.resort_id = clinic_treatment.resort_id) as treatment_count')]);
+            // The list carries each patient's latest notes, so it is a view of each of those records.
+            $this->logAccess($treatmentData->pluck('id', 'employee_id')->all(), 'treatment');
 
             return response()->json([
                 'success'                               =>  true,
@@ -948,7 +1129,7 @@ class ClinicController extends Controller
                 'treatment_data'                        =>  $treatmentData
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -960,6 +1141,9 @@ class ClinicController extends Controller
     {
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        if (!$this->isClinicActor('can_view_medical_history')) {
+            return $this->forbidden();
         }
 
         try {
@@ -973,11 +1157,12 @@ class ClinicController extends Controller
                 return response()->json(['success' => false, 'message' => 'Employee not found'], 200);
             }
 
+            $this->logAccess($employeeData->id, 'medical_history');
             $employeeData->profile_picture              =   Common::getResortUserPicture( $employeeData->Admin_Parent_id);
             $rankConfig                                 =   config('settings.Position_Rank');
             $availableRank                              =   $rankConfig[$employeeData->rank] ?? '';
             $employeeData->rank                         =   $availableRank;
-            $age                                        =   Carbon::parse($employeeData->dob)->age;
+            $age                                        =   $employeeData->dob ? Carbon::parse($employeeData->dob)->age : null;
             $employeeData->age                          =   $age;
             $appointmentsCount                          =   ClinicAppointment::where('resort_id', $this->resort_id)
                                                                 ->where('employee_id', $emp_id)
@@ -1025,6 +1210,7 @@ class ClinicController extends Controller
                                                                             'time'                      =>  $item->time,
                                                                             'treatment_provided'        =>  $item->treatment_provided,
                                                                             'additional_notes'          =>  $item->additional_notes,
+                                                                            'doctor_name'               =>  $this->treatmentDoctorName($item),
                                                                             'type'                      =>  'appointment'
                                                                         ];
                                                                 });
@@ -1041,13 +1227,17 @@ class ClinicController extends Controller
                                                                         'clinic_treatment_id'           =>  $item->clinic_treatment_id,
                                                                         'employee_id'                   =>  $item->employee_id,
                                                                         'appointment_category_id'       =>  $item->appointment_category_id,
-                                                                        'date'                          =>  $item->date,
-                                                                        'time'                          =>  $item->time,
+                                                                        // Audit M4: a certificate has start/end dates, not date/time; the start date sorts it.
+                                                                        'date'                          =>  $item->start_date,
+                                                                        'time'                          =>  null,
+                                                                        'start_date'                    =>  $item->start_date,
+                                                                        'end_date'                      =>  $item->end_date,
                                                                         'description'                   =>  $item->description,
                                                                         'type'                          =>  'medical_certificate'
                                                                     ];
                                                                 });
-            $mergedData                                 =   $appointmentTreatmentData
+            // Audit H3: toBase() — merging plain arrays into an (empty) Eloquent collection crashed with no treatment.
+            $mergedData                                 =   $appointmentTreatmentData->toBase()
             ->merge($medicalCertificateData)
             ->sortBy([
                 ['date', 'asc'],
@@ -1069,7 +1259,7 @@ class ClinicController extends Controller
                 'medical_history_details'               =>  $medicalArr
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -1100,21 +1290,17 @@ class ClinicController extends Controller
             // own treatment) as well as clinic staff/doctor (to view any
             // patient's) — was scoped only by resort_id, so any employee
             // could view any other employee's treatment by guessing the id.
-            $isClinicStaff = ($this->user instanceof \App\Models\TemporaryClinicDoctor && $this->user->can_manage_treatment) || (int) ($this->user->GetEmployee->rank ?? 0) === 12;
-            if (!$isClinicStaff && (int) $treatmentData->employee_id !== (int) $this->actorEmployeeId()) {
+            if (!$this->canReadTreatments() && (int) $treatmentData->employee_id !== (int) $this->actorEmployeeId()) {
                 return response()->json(['success' => false, 'message' => 'Treatment not found'], 200);
             }
 
+            $this->logAccess($treatmentData->employee_id, 'treatment', $treatmentData->id);
             $treatmentData->profile_picture             =   Common::getResortUserPicture($treatmentData->Admin_Parent_id);
             $rankConfig                                 =   config('settings.Position_Rank');
             $availableRank                              =   $rankConfig[$treatmentData->rank] ?? '';
             $treatmentData->rank                        =   $availableRank;
-            $age                                        =   Carbon::parse($treatmentData->dob)->age;
+            $age                                        =   $treatmentData->dob ? Carbon::parse($treatmentData->dob)->age : null;
             $treatmentData->age                         =   $age;
-            $fetchDoctorName                            =   Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
-                                                                ->where('employees.rank', 12)
-                                                                ->where('employees.resort_id', $this->resort_id)
-                                                                ->first(['ra.first_name', 'ra.last_name']);
 
             $MedicalCertificate                         =   ClinicMedicalCertificate::where('resort_id', $this->resort_id)
                                                                 ->where('clinic_treatment_id', $treatment_id)
@@ -1125,26 +1311,23 @@ class ClinicController extends Controller
                 $treatmentData->medical_certificate_issue   =   'No';
             }
 
-            $treatmentData->doctor_name                 =   $fetchDoctorName ? ($fetchDoctorName->first_name . ' ' . $fetchDoctorName->last_name) : null;
+            $treatmentData->doctor_name                 =   $this->treatmentDoctorName($treatmentData);
+            $treatmentData->note_versions               =   DB::table('clinic_treatment_versions')->where('resort_id', $this->resort_id)
+                                                                ->where('clinic_treatment_id', $treatmentData->id)->orderBy('id')
+                                                                ->get(['additional_notes', 'author_type', 'author_id', 'created_at'])
+                                                                ->map(fn ($v) => ['additional_notes' => $v->additional_notes, 'replaced_by' => $this->authorName($v->author_type, $v->author_id), 'replaced_at' => $v->created_at]);
 
-            $emp_id                                     =   Employee::where('id',$treatmentData->employee_id)->first();
-
-            $clinic_treatement_attachment               =   url(config('settings.clinicTreatmentAttachments'));
-            $dynamic_path                               =   $clinic_treatement_attachment . '/' . $this->user->resort->resort_id.'/'.$emp_id->Emp_id;
-
-            $attachments                                =    ClinicTreatmentAttachments::where('clinic_treatment_id', $treatment_id)->select('attachment')
-                                                                ->get()->map(function($attachments) use ($dynamic_path) {
-                                                                    $attachments->attachment = $dynamic_path.'/'.$attachments->attachment;
-                                                                    return $attachments->attachment;
-                                                                });
-            $treatmentData->attachments                 =   $attachments;
+            // Audit H8: same resolver as appointmentDetails (the old public-folder URL could never open the file).
+            $treatmentData->attachments                 =   $this->resolveClinicAttachments(
+                                                                ClinicTreatmentAttachments::where('clinic_treatment_id', $treatmentData->id)->pluck('attachment')
+                                                            );
             return response()->json([
                 'success'                               =>  true,
                 'message'                               =>  'Treatment details fetched successfully',
                 'medical_history_details'               =>  $treatmentData
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -1157,9 +1340,12 @@ class ClinicController extends Controller
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
+        if (!$this->isClinicActor('can_manage_treatment')) {
+            return $this->forbidden();
+        }
         $validator = Validator::make($request->all(), [
             'clinic_treatment_id'                       => 'required',
-            'additional_notes'                          => 'required',
+            'additional_notes'                          => 'required|string|max:5000',
         ]);
 
         if ($validator->fails()) {
@@ -1178,15 +1364,35 @@ class ClinicController extends Controller
                 ], 200);
             }
 
-            $treatmentData->additional_notes             =   $request->additional_notes;
-            $treatmentData->save();
+            if ($this->patientHasLeft($treatmentData->employee_id)) {
+                return response()->json(['success' => false, 'message' => 'This employee has left; their medical records are read-only.'], 200);
+            }
+
+            // Audit H9 / rule 6: the old text is kept as a version (with who replaced it and when), never overwritten.
+            [$authorType, $authorId]                    =   $this->author();
+            DB::transaction(function () use ($treatmentData, $request, $authorType, $authorId) {
+                DB::table('clinic_treatment_versions')->insert([
+                    'resort_id'                         =>  $this->resort_id,
+                    'clinic_treatment_id'               =>  $treatmentData->id,
+                    'treatment_provided'                =>  $treatmentData->treatment_provided,
+                    'additional_notes'                  =>  $treatmentData->additional_notes,
+                    'author_type'                       =>  $authorType,
+                    'author_id'                         =>  $authorId,
+                    'created_at'                        =>  now(),
+                ]);
+                $treatmentData->additional_notes        =   $request->additional_notes;
+                if ($authorType !== 'doctor') {
+                    $treatmentData->modified_by         =   $this->user->id;
+                }
+                $treatmentData->save();
+            });
             
             return response()->json([
                 'success'                               =>  true,
                 'message'                               => 'Additional notes updated successfully.',
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -1199,146 +1405,125 @@ class ClinicController extends Controller
         if (!$this->user) {
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
+        if (!$this->isClinicActor('can_issue_medical_certificate')) {
+            return $this->forbidden();
+        }
 
+        // Audit H6 / owner rule 5: dates, ownership, category and the leave are all checked BEFORE any file is stored.
+        $empId                                          =   (int) $request->employee_id;
         $validator = Validator::make($request->all(), [
             // employee_id was written with no resort check — leaked that
             // foreign employee's name/photo/dob/gender/position when the
             // certificate was later viewed.
             'employee_id'                               =>  ['required', Rule::exists('employees', 'id')->where('resort_id', $this->resort_id)],
-            'leave_request_id'                          =>  ['required', Rule::exists('employees_leaves', 'id')->where('resort_id', $this->resort_id)->where('emp_id', (int) $request->employee_id)],
-            'start_date'                                =>  'required',
-            'end_date'                                  =>  'required',
-            'appointment_category_id'                   =>  'required',
-            'description'                               =>  'required',
+            'leave_request_id'                          =>  ['required', Rule::exists('employees_leaves', 'id')->where('resort_id', $this->resort_id)->where('emp_id', $empId)],
+            'start_date'                                =>  'required|date',
+            'end_date'                                  =>  'required|date|after_or_equal:start_date',
+            'appointment_category_id'                   =>  ['required', Rule::exists('clinic_appointment_categories', 'id')->where('resort_id', $this->resort_id)],
+            'appointment_id'                            =>  ['nullable', Rule::exists('clinic_appointment', 'id')->where('resort_id', $this->resort_id)->where('employee_id', $empId)],
+            'clinic_treatment_id'                       =>  ['nullable', Rule::exists('clinic_treatment', 'id')->where('resort_id', $this->resort_id)->where('employee_id', $empId)],
+            'description'                               =>  'required|string|max:5000',
         ]);
 
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 400);
         }
+        $refuse = fn (string $message) => response()->json(['success' => false, 'message' => $message], 200);
 
-        if($request->clinic_treatment_id){
-        // Check if clinic_treatment_id exists
-        $treatmentExists                                =   ClinicTreatment::where('id', $request->clinic_treatment_id)
-                                                                ->where('resort_id', $this->resort_id)
-                                                                ->exists();
-
-            if (!$treatmentExists) {
-                return response()->json([
-                    'success'                               =>  false,
-                    'message'                               =>  'Invalid clinic_treatment_id. Treatment not found.',
-                ], 200);
-            }
+        $patient                                        =   Employee::where('resort_id', $this->resort_id)->whereKey($empId)->first();
+        if (in_array($patient->status, Employee::LEAVER_STATUSES, true)) {
+            return $refuse('This employee has left; their medical records are read-only.');
         }
 
-          // R11-L1: the leave must be this resort's AND the certificate's employee's — find() took any row.
-          $leave                                      =   EmployeeLeave::where('id', $request->leave_request_id)
+        // R11-L1: the leave must be this resort's AND the certificate's employee's — find() took any row.
+        $leave                                          =   EmployeeLeave::where('id', $request->leave_request_id)
                                                                 ->where('resort_id', $this->resort_id)
-                                                                ->where('emp_id', $request->employee_id)
+                                                                ->where('emp_id', $empId)
                                                                 ->first();
+        if (in_array($leave->status, ['Rejected', 'Cancelled', 'Cancel'], true)) {
+            return $refuse('This leave request is ' . $leave->status . '; a certificate cannot be issued for it.');
+        }
+        $leaveType                                      =   (string) LeaveCategory::where('resort_id', $this->resort_id)->whereKey($leave->leave_category_id)->value('leave_type');
+        if (stripos($leaveType, 'sick') === false) {
+            return $refuse('A medical certificate can only be issued for a sick leave request.');
+        }
+        $from                                           =   Carbon::parse($leave->from_date)->startOfDay();
+        $to                                             =   Carbon::parse($leave->to_date)->startOfDay();
+        if (Carbon::parse($request->start_date)->lt($from) || Carbon::parse($request->end_date)->gt($to)) {
+            return $refuse('The certificate dates must fall inside the leave (' . $from->format('Y-m-d') . ' to ' . $to->format('Y-m-d') . ').');
+        }
+        $appointment                                    =   $request->filled('appointment_id')
+                                                                ? ClinicAppointment::where('resort_id', $this->resort_id)->whereKey($request->appointment_id)->first() : null;
+        // 'Medical Certificate' too: a replacement certificate (it supersedes the earlier one) may link the same appointment.
+        if ($appointment && !in_array($appointment->status, ['Treatment', 'Medical Certificate'], true)) {
+            return $refuse('A certificate can only be linked to an appointment that is in Treatment (this one is ' . $appointment->status . ').');
+        }
 
-            if (!$leave) {
-                return response()->json([
-                    'status'                            =>  'error',
-                    'message'                           =>  'Leave request not found.',
-                ], 200);
-            }
-            DB::beginTransaction();
-            try {
-                $emp_id                                     =   Employee::where('id',$request->employee_id)->first();
-                $filePath                                   =   null;
-
-            if($request->hasFile('attachments')) {
-                    // Define leave attachment path
-                    // Was checking hasFile('attachment') (singular) but
-                    // reading file('attachments') (plural) — a client
-                    // sending the singular key (as the check implied it
-                    // should) got hasFile()=false, so never even reached
-                    // here; a client sending the plural key got past the
-                    // check but file('attachments') still worked, so this
-                    // only ever succeeded by accident when the WRONG key
-                    // per the check was sent.
-                    $file       =   $request->file('attachments');
-                    $SubFolder  =   "clinicMedicalCertificateAttachments";
-                    $status     =   Common::AWSEmployeeFileUpload($this->resort_id, $file, $emp_id->Emp_id, $SubFolder, true);
-
-                    if ($status['status'] == false) {
-                            return response()->json([
-                            'success' => false, 
-                            'message' => 'File upload failed: ' . ($status['msg'] ?? 'Unknown error')
-                        ], 400);
-                    } else {
-                        if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id'])) {
-                            $filename = $file->getClientOriginalName();
-                            $filePath = ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                        }
-                    }
+        DB::beginTransaction();
+        $stored                                         =   [];
+        try {
+            if ($request->hasFile('attachments')) {
+                // Was checking hasFile('attachment') (singular) but reading file('attachments') (plural); one file.
+                $file                                   =   $request->file('attachments');
+                [$stored, $error]                       =   $this->uploadClinicFiles(is_array($file) ? reset($file) : $file, $patient->Emp_id, 'clinicMedicalCertificateAttachments');
+                if ($error) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => $error], 400);
                 }
+            }
 
-            $treatmentData                              =   ClinicMedicalCertificate::create([
+            [$authorType, $authorId]                    =   $this->author();
+            $certificate                                =   ClinicMedicalCertificate::create([
                 'resort_id'                             =>  $this->resort_id,
-                'appointment_id'                        =>  $request->appointment_id ?? null,
-                'clinic_treatment_id'                   =>  $request->clinic_treatment_id?? null,
-                'leave_request_id'                      =>  $request->leave_request_id?? null,
-                'employee_id'                           =>  $request->employee_id,
+                'appointment_id'                        =>  $appointment->id ?? null,
+                'clinic_treatment_id'                   =>  $request->clinic_treatment_id ?: null,
+                'leave_request_id'                      =>  $leave->id,
+                'employee_id'                           =>  $empId,
                 'appointment_category_id'               =>  $request->appointment_category_id,
                 'start_date'                            =>  $request->start_date,
                 'end_date'                              =>  $request->end_date,
-                'description'                           =>  $request->description ?? null,
-                'attachment'                            =>  $filePath ? json_encode($filePath) : null,
+                'description'                           =>  $request->description,
+                'attachment'                            =>  $stored ? json_encode($stored[0]) : null,
+                'author_type'                           =>  $authorType,
+                'author_id'                             =>  $authorId,
             ]);
-                
-            if (!$treatmentData) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Appointment and Treatment not found.'
-                ], 200);
-            }
 
-            if($request->appointment_id) {
-                $appointment                                =   ClinicAppointment::where('id', $request->appointment_id)
-                                                                    ->where('resort_id', $this->resort_id)
-                                                                    ->first();
-                                                                    
-                $appointment->status                        =   'Medical Certificate';
+            // One active certificate per leave: a new one supersedes the earlier ones, which stay on record.
+            ClinicMedicalCertificate::where('resort_id', $this->resort_id)->where('leave_request_id', $leave->id)
+                ->where('id', '!=', $certificate->id)->whereNull('superseded_by')
+                ->update(['superseded_by' => $certificate->id]);
+
+            if ($appointment) {
+                $appointment->status                    =   'Medical Certificate';
                 $appointment->save();
             }
 
-            if($request->leave_request_id) {
-                $leaveApprvEmpIds                   =   EmployeeLeaveStatus::where('leave_request_id', $request->leave_request_id)
-                                                                ->where('approver_id','!=', $this->actorEmployeeId())
-                                                                ->where('status','Pending')
-                                                                ->pluck('approver_id')
-                                                                ->toArray();
-                $empIdFetch                         =   Employee::where('id', $leave->emp_id)->where('status', 'Active')->first();
-                    Common::sendMobileNotification(
-                        $this->user->resort_id,
-                        2,
-                        null,
-                        null,
-                        'Medical Certificate Issued',
-                        $empIdFetch->Emp_id . ' Medical Certificate has been issued by ' . $this->user->first_name . ' ' . $this->user->last_name,
-                        'Clinic',
-                        $leaveApprvEmpIds,
-                        $treatmentData->id,
-                        false,
-                        'clinic-medical-certificate'
-                    );
-            }
-
-
             DB::commit();
-            return response()->json([
-                'success'                               =>  true,
-                'message'                               =>  'Medical certificate uploaded successfully.',
-            ], 200);
-
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            $this->discardUploads(array_column($stored, 'Child_id'));
             DB::rollBack();
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+
+        // Pending approvers of the leave, and (audit M5 / rule 5) the employee themselves. No diagnosis in either text.
+        $approverIds                                    =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                                                                ->where('approver_id', '!=', $this->actorEmployeeId())
+                                                                ->where('status', 'Pending')
+                                                                ->pluck('approver_id')->all();
+        $this->notify($approverIds, 'Medical Certificate Issued',
+            $patient->Emp_id . ' Medical Certificate has been issued by ' . ($this->user instanceof TemporaryClinicDoctor ? $this->user->name : $this->user->first_name . ' ' . $this->user->last_name),
+            $certificate->id, 'clinic-medical-certificate');
+        $this->notify([$empId], 'Medical Certificate Issued',
+            'Your medical certificate from ' . Carbon::parse($request->start_date)->format('Y-m-d') . ' to ' . Carbon::parse($request->end_date)->format('Y-m-d') . ' has been issued.',
+            $certificate->id, 'clinic-medical-certificate');
+
+        return response()->json([
+            'success'                               =>  true,
+            'message'                               =>  'Medical certificate uploaded successfully.',
+        ], 200);
     }
 
     public function medicalCertificateDetail($medicalCertiId)
@@ -1356,26 +1541,27 @@ class ClinicController extends Controller
                                                                 ->where('clinic_medical_certificate.id', $medicalCertiId)
                                                                 ->first(['clinic_medical_certificate.*','e.Admin_Parent_id','e.rank','e.dob','ra.gender','ra.first_name', 'ra.last_name', 'cac.appointment_type','rp.position_title as position']);
 
-            if (!$medicalCertificateData) {
+            // Audit H4 / owner rule 3: the patient opens their own certificate; clinic staff or an agency doctor allowed
+            // to issue certificates opens any — nobody else (the route is open to every employee now).
+            if (!$medicalCertificateData
+                || (!$this->isClinicActor('can_issue_medical_certificate') && (int) $medicalCertificateData->employee_id !== (int) $this->actorEmployeeId())) {
                 return response()->json(['success' => false, 'message' => 'Medical certificate not found'], 200);
             }
-            
+            $this->logAccess($medicalCertificateData->employee_id, 'medical_certificate', $medicalCertificateData->id);
+
             $medicalCertificateData->profile_picture    =   Common::getResortUserPicture($medicalCertificateData->Admin_Parent_id);
             $rankConfig                                 =   config('settings.Position_Rank');
             $availableRank                              =   $rankConfig[$medicalCertificateData->rank] ?? '';
             $medicalCertificateData->rank               =   $availableRank;
-            $age                                        =   Carbon::parse($medicalCertificateData->dob)->age;
-            $medicalCertificateData->age                =   $age;
-            $emp_id                                     =   Employee::where('id',$medicalCertificateData->employee_id)->first();
-            $clinic_medical_certi_attachment            =   url(config('settings.clinicMedicalCertificateAttachments'));
-            $dynamic_path                               =   $clinic_medical_certi_attachment . '/' . $this->user->resort->resort_id.'/'.$emp_id->Emp_id;
+            $medicalCertificateData->age                =   $medicalCertificateData->dob ? Carbon::parse($medicalCertificateData->dob)->age : null;
+            $medicalCertificateData->issued_by          =   $this->authorName($medicalCertificateData->author_type, $medicalCertificateData->author_id);
+            // Audit H8: a working (decrypted, signed) link instead of a public-folder path with the JSON pasted on.
+            $file                                       =   $this->resolveClinicAttachments([$medicalCertificateData->attachment])[0] ?? null;
+            $medicalCertificateData->attachment         =   $file['url'] ?? null;
+            $medicalCertificateData->attachment_name    =   $file['filename'] ?? null;
 
-            if($medicalCertificateData->attachment) {
-                $medicalCertificateData->attachment    =   $dynamic_path.'/'.$medicalCertificateData->attachment;
-            }
-            
             return response()->json(['success' => true, 'data' => $medicalCertificateData], 200);
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -1423,14 +1609,18 @@ class ClinicController extends Controller
                                                                         'clinic_treatment_id'           =>  $item->clinic_treatment_id,
                                                                         'employee_id'                   =>  $item->employee_id,
                                                                         'appointment_category_id'       =>  $item->appointment_category_id,
-                                                                        'date'                          =>  $item->date,
-                                                                        'time'                          =>  $item->time,
+                                                                        // Audit M4: a certificate has start/end dates, not date/time; the start date sorts it.
+                                                                        'date'                          =>  $item->start_date,
+                                                                        'time'                          =>  null,
+                                                                        'start_date'                    =>  $item->start_date,
+                                                                        'end_date'                      =>  $item->end_date,
                                                                         'description'                   =>  $item->description,
                                                                         'type'                          =>  'medical_certificate'
                                                                     ];
                                                                 });
 
-            $mergedData                                 =   $appointmentTreatmentData
+            // Audit H3: toBase() — merging plain arrays into an (empty) Eloquent collection crashed with no treatment.
+            $mergedData                                 =   $appointmentTreatmentData->toBase()
                                                                 ->merge($medicalCertificateData)
                                                                 ->sortBy([
                                                                     ['date', 'asc'],
@@ -1443,7 +1633,7 @@ class ClinicController extends Controller
                 'past_medical_history'                  =>  $mergedData
             ], 200);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());
@@ -1470,21 +1660,35 @@ class ClinicController extends Controller
 
             $leaveId                                    =   $request->input('leave_id');
             $status                                     =   $request->input('status'); // Approve or Reject
-            $leave                                      =   EmployeeLeave::find($leaveId);
+            $leave                                      =   EmployeeLeave::where('resort_id', $this->user->resort_id)->find($leaveId);
 
-            if (!$leave) {
+            if (!$leave || $leave->status !== 'Pending') {
                 return response()->json([
                     'status'                            =>  'error',
-                    'message'                           =>  'Leave request not found.',
+                    'message'                           =>  $leave ? 'This leave request is already ' . $leave->status . '.' : 'Leave request not found.',
                 ], 200);
             }
 
-            // Update the leave request status
-             $updated                                   =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('approver_id', $this->user->GetEmployee->id)->where('status','Pending')->update([
-                'approver_id'                           =>  $this->user->GetEmployee->id,
+            // W1: same order gate as LeaveController::handleLeaveAction — only
+            // the first Pending stage (lowest id) may act, and it must be ours.
+            $currentStep                                =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->orderBy('id')->first();
+            if (!$currentStep || (int) $currentStep->approver_id !== (int) $this->user->GetEmployee->id) {
+                return response()->json([
+                    'success'                           =>  false,
+                    'message'                           =>  'You cannot act on this request yet. It must first be actioned by the previous approver.',
+                ], 200);
+            }
+
+            // Update the leave request status (the clinic stage never rejects the leave itself)
+             $updated                                   =   EmployeeLeaveStatus::where('id', $currentStep->id)->update([
                 'status'                                =>  $status,
                 'approved_at'                           =>  now(),
             ]);
+            if ($updated && $status === 'Approved'
+                && !EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->exists()) {
+                $leave->update(['status' => 'Approved']);
+                \App\Services\Leave\LeaveTravelGate::onApproved($leave->fresh()); // W2
+            }
 
             if ($updated) {
 
@@ -1508,8 +1712,13 @@ class ClinicController extends Controller
                     $leaveApprvEmpIds                   =   EmployeeLeaveStatus::where('leave_request_id', $leave->id)
                                                                 ->where('approver_id','!=', $this->user->GetEmployee->id)
                                                                 ->where('status','Pending')
+                                                                ->orderBy('id')
                                                                 ->pluck('approver_id')
                                                                 ->toArray();
+                    // A configured chain tells each approver only when it is their turn.
+                    if (\App\Services\Approval\ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave')) {
+                        $leaveApprvEmpIds               =   array_slice($leaveApprvEmpIds, 0, 1);
+                    }
 
                     $empIdFetch                         =   Employee::where('id', $leave->emp_id)->where('status', 'Active')->first();
                     
@@ -1520,7 +1729,7 @@ class ClinicController extends Controller
                         null,
                         null,
                         'Leave Request',
-                        $empIdFetch->Emp_id . ' Leave request has been ' . $status . ' by ' . $this->user->first_name . ' ' . $this->user->last_name,
+                        ($empIdFetch->Emp_id ?? 'A') . ' Leave request has been ' . $status . ' by ' . $this->user->first_name . ' ' . $this->user->last_name,
                         'Leave',
                         $leaveApprvEmpIds,
                         $leave->id,
@@ -1541,7 +1750,7 @@ class ClinicController extends Controller
                 ], 200);
             }
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::error($e->getMessage());

@@ -265,6 +265,12 @@
                                     </p>
                                 </div>
                                 <div class="ta-todo-action">
+                                    @if($todo->action_type == 'overtime_pending')
+                                    {{-- QA M5-M9: overtime is decided in the overtime form on the To Do List page, not by check-in/out --}}
+                                    <a href="{{ route('resort.timeandattendance.todolist') }}" class="btn btn-sm taa-btn-attention">
+                                        <i class="fa-solid fa-clock me-1"></i>Review
+                                    </a>
+                                    @else
                                     <button type="button"
                                         class="btn btn-sm {{ $todo->action_type == 'check_in' ? 'taa-btn-positive' : 'taa-btn-attention' }} manual-check-action"
                                         data-roster-id="{{ $todo->roster_id }}"
@@ -281,6 +287,7 @@
                                         <i class="fa-solid {{ $todo->action_type == 'check_in' ? 'fa-sign-in-alt' : 'fa-sign-out-alt' }} me-1"></i>
                                         {{ $todo->action_type == 'check_in' ? 'Check-In' : 'Check-Out' }}
                                     </button>
+                                    @endif
                                 </div>
                             </div>
                         @empty

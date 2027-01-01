@@ -100,6 +100,7 @@
                                 <th>Learning Name</th>
                                 <th>Department</th>
                                 <th>Position</th>
+                                <th>Complete Within Days</th>
                                 <th>Notify Before Days</th>
                             </tr>
                         </thead>
@@ -158,6 +159,7 @@
                 { data: 'program', name: 'Mandatory Learning', className: 'text-nowrap' },
                 { data: 'department', name: 'Department', className: 'text-nowrap' },
                 { data: 'position', name: 'Position', className: 'text-nowrap' },
+                { data: 'complete_within_days', name: 'Complete Within Days', className: 'text-nowrap', defaultContent: '30' },
                 { data: 'notify_before_days', name: 'Notify Before Days', className: 'text-nowrap' }, // Fixed Notify Before Days
                 {data:'created_at',visible:false,searchable:false},
             ]

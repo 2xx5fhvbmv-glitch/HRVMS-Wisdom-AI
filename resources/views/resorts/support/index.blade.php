@@ -43,6 +43,10 @@
                 </div>
             </div>
 
+            @if(!empty($outsideSupportHours))
+                <div class="alert alert-info">We are outside business hours right now. You can still raise and follow tickets; we will reply during business hours.</div>
+            @endif
+
             <div class="card">
                 <div class="card-header">
                     <div class="row g-md-3 g-2 align-items-center">
@@ -73,7 +77,7 @@
                     </div>
                 </div>
                 <!-- data-Table  -->
-                <table id="table-billingInvoiceSupportList" class="table data-Table  table-billingInvoiceSupportList w-100">
+                <table id="table-billingInvoiceSupportList" class="table data-Table own-data  table-billingInvoiceSupportList w-100">
                     <thead>
                         <tr>
                             <th>Ticket Id</th>
@@ -138,12 +142,21 @@
                                 <label for="description" class="form-label">Description <span class="req_span">*</span></label>
                                 <textarea class="form-control" id="description" name="description" placeholder="Type Here..." rows="3" required></textarea>
                             </div>
+                            @if(!empty(session(\App\Http\Controllers\Resorts\WisdomChatController::SESSION_KEY)))
+                            <div class="col-12">
+                                <div class="form-check">
+                                    <input class="form-check-input" type="checkbox" name="share_ai_chat" value="1" id="share_ai_chat">
+                                    <label class="form-check-label" for="share_ai_chat">Attach my Wisdom AI chat from this session (the support team will be able to read it)</label>
+                                </div>
+                            </div>
+                            @endif
                             <div class="col-12">
                                 <div class="bg-themeGrayLight">
                                     <div class="uploadFileNew-block" id="dropzone-area">
                                         <img src="{{ URL::asset('resorts_assets/images/upload.svg')}}" alt="icon">
                                         <h5>Upload Scanned Documents</h5>
                                         <p>Browse or Drag the file here</p>
+                                        <p>Images or PDF, up to 20 MB each</p>
                                         <input type="file" name="attachments[]" id="attachments" multiple hidden>
                                     </div>
                                     <div class="file-list mt-2 ps-3" id="fileList"></div>

@@ -1,4 +1,6 @@
 
+{{-- Marks a fully loaded page list, so an empty save really means "no access" (not "nothing loaded yet"). --}}
+<input type="hidden" name="permissions_loaded" value="1">
 @if(!empty($ModuleWisePermission))
 
 @foreach ($ModuleWisePermission as $moduleId => $data)

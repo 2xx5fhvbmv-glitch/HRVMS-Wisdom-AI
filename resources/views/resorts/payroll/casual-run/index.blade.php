@@ -447,7 +447,7 @@
         $.ajax({
             url: '{{ route('payroll.saveAttendance') }}',
             type: 'POST',
-            data: { payroll_id: cpPayrollId, attendance: attendance, _token: '{{ csrf_token() }}' },
+            data: { payroll_id: cpPayrollId, _token: '{{ csrf_token() }}' },
             success: function (res) {
                 if (!res.success) { toastr.error(res.message, 'Error', { positionClass: 'toast-bottom-right' }); return; }
                 toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' });
@@ -520,7 +520,7 @@
         $.ajax({
             url: '{{ route('payroll.saveDeductions') }}',
             type: 'POST',
-            data: { payroll_id: cpPayrollId, DeductionData: deductionData, reason: $('#cp-ded-reason').val(), _token: '{{ csrf_token() }}' },
+            data: { payroll_id: cpPayrollId, DeductionData: JSON.stringify(deductionData), reason: $('#cp-ded-reason').val(), _token: '{{ csrf_token() }}' },
             success: function (res) {
                 if (!res.success) { toastr.error(res.message, 'Error', { positionClass: 'toast-bottom-right' }); return; }
                 // The server's figures (pension, EWT, advance, totals) replace what was on screen.
@@ -584,7 +584,7 @@
         $.ajax({
             url: '{{ route('payroll.saveReviews') }}',
             type: 'POST',
-            data: { payroll_id: cpPayrollId, reviewData: reviewData, _token: '{{ csrf_token() }}' },
+            data: { payroll_id: cpPayrollId, _token: '{{ csrf_token() }}' },
             success: function (res) {
                 if (!res.success) { toastr.error(res.message, 'Error', { positionClass: 'toast-bottom-right' }); return; }
                 toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' });

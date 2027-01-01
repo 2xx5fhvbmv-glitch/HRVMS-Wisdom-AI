@@ -172,7 +172,7 @@
                     </div>
                 </div>
                 <!-- data-Table  -->
-                <table id="probationList" class="table data-Table  table-peopleProbationList w-100">
+                <table id="probationList" class="table data-Table own-data  table-peopleProbationList w-100">
                     <thead>
                         <tr>
                             <th>Employee ID</th>

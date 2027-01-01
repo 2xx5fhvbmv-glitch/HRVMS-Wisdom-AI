@@ -29,6 +29,7 @@
 
             <div class="card">
                 <div class="card-header">
+                    <p class="mb-0">When a file with the same name is uploaded to an admin folder, the older content is kept here. Open a version to check it, or restore it as the current file.</p>
                     <div class="row g-md-3 g-2 align-items-center">
                      
                       
@@ -42,9 +43,11 @@
                         <thead>
                         <tr>
                             <th>File Name</th>
-                            <th>Modified By</th>
-                            <th>Timestamp</th>
+                            <th>Older Version</th>
+                            <th>Replaced By</th>
+                            <th>Replaced On</th>
                             <th>Size</th>
+                            <th>Action</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -65,6 +68,12 @@
 <script>
     $(document).ready(function(){
         FileVersionDashboardList();
+        $(document).on('click', '.RestoreVersion', function () {
+            if (!confirm('Restore ' + $(this).data('name') + '? It becomes the current file for everyone who can open it. The present content stays in this history.')) return;
+            $.post($(this).data('url'), { _token: '{{ csrf_token() }}' })
+                .done(function (res) { toastr.success(res.message, 'Success', { positionClass: 'toast-bottom-right' }); $('.table-FileVersionDashboardList').DataTable().ajax.reload(); })
+                .fail(function (xhr) { toastr.error((xhr.responseJSON || {}).message || 'Could not restore this version.', 'Error', { positionClass: 'toast-bottom-right' }); });
+        });
     });
     function FileVersionDashboardList()
 {
@@ -83,19 +92,21 @@
         "iDisplayLength": 6,
         processing: true,
         serverSide: true,
-        order: [[4, 'desc']],   
+        order: [[6, 'desc']],   
         ajax: {
             url: '{{ route("FileManage.FileVersionList") }}',
             type: 'GET',
             data: function (d) {
-                d.ResortDepartment ="Dashboard";
+                d.file = @json(request('file'));
             }
         },
         columns: [
             { data: 'FileName', name: 'FileName', className: 'text-nowrap' },
+            { data: 'version_number', name: 'version_number' },
             { data: 'ModifiedBy', name: 'ModifiedBy', className: 'text-nowrap' },
             { data: 'Timestamp', name: 'Timestamp', className: 'text-nowrap' },
             { data: 'Size', name: 'Size', className: 'text-nowrap' },
+            { data: 'Action', name: 'Action', orderable: false, className: 'text-nowrap' },
              {data:'created_at',visible:false,searchable:false},
         ]
     });

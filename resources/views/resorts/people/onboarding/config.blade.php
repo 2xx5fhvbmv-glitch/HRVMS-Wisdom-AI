@@ -79,6 +79,27 @@
                             </form>
 
                         </div>
+
+                        <div class="card mt-3">
+                            <div class="card-title"><h3>Do's &amp; Don'ts (expat new hires)</h3></div>
+                            <form id="dos_donts_form">
+                                @csrf
+                                <div class="row g-3 mb-3">
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="do_lines">Do's — one per line</label>
+                                        <textarea class="form-control" rows="6" id="do_lines" name="do_lines">{{ $dosDonts['dos']->pluck('text')->implode("\n") }}</textarea>
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="dont_lines">Don'ts — one per line</label>
+                                        <textarea class="form-control" rows="6" id="dont_lines" name="dont_lines">{{ $dosDonts['donts']->pluck('text')->implode("\n") }}</textarea>
+                                    </div>
+                                    <div class="col-12">
+                                        <small class="text-muted d-block">Shown in the expat onboarding track (local hires skip it); new hires accept them in the app.</small>
+                                        <button type="submit" class="btn btn-themeSkyblue mt-2">Save</button>
+                                    </div>
+                                </div>
+                            </form>
+                        </div>
                         
                    </div>
                     <div class="col-lg-6 ">
@@ -246,6 +267,13 @@
 <script type="text/javascript">
     $(document).ready(function () {
         CKEDITOR.replace('cultural_insights');
+
+        $('#dos_donts_form').on('submit', function (e) {
+            e.preventDefault();
+            $.post("{{ route('onboarding.dos_donts.store') }}", $(this).serialize())
+                .done(function (res) { toastr.success(res.message, "Success", { positionClass: 'toast-bottom-right' }); })
+                .fail(function (xhr) { toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not save.', "Error", { positionClass: 'toast-bottom-right' }); });
+        });
         
         $('#cultural_insights_form').on('submit', function (e) {
             e.preventDefault();

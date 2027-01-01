@@ -86,7 +86,9 @@
                                 </div>
                                 <div>
                                     <a href="{{ route('Performance.cycle.view', base64_encode($p->id)) }}" class="btn perf-btn-secondary btn-xsmall"><i class="fa-regular fa-eye me-1"></i> View</a>
-                                    <a href="#" class="btn-tableIcon btnIcon-danger cycle-delete" data-id="{{ base64_encode($p->id) }}"><i class="fa-regular fa-trash-can"></i></a>
+                                    @if($canCreateCycle && $p->status !== 'Cancelled')
+                                    <a href="#" class="btn-tableIcon btnIcon-danger cycle-delete" data-id="{{ base64_encode($p->id) }}" title="{{ $p->SelfReview + $p->ManagerReview > 0 ? 'Cancel cycle (reviews are kept)' : 'Delete cycle' }}"><i class="fa-regular fa-trash-can"></i></a>
+                                    @endif
                                 </div>
                             </div>
                             <div class="row gx-md-4 g-3">
@@ -163,8 +165,8 @@ $(document).ready(function(){
 
             wisdomConfirm({
                 role: 'destructive',
-                title: 'Are you sure you want to delete?',
-                text: 'This cannot be undone',
+                title: 'Delete or cancel this cycle?',
+                text: 'A cycle with submitted reviews is cancelled and kept (reviews stay available). A cycle with no submitted reviews is deleted, which cannot be undone.',
                 confirmText: 'Yes',
                 cancelText: 'No'
              }).then((result) => {

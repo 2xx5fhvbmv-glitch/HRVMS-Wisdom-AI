@@ -130,7 +130,7 @@
                     </div>
                 </div>
                 <!-- data-Table  -->
-                <table id="announcementTable" class="table data-Table  table-announcementsList w-100">
+                <table id="announcementTable" class="table data-Table own-data  table-announcementsList w-100">
                     <thead>
                         <tr>
                             <th>Title</th>

@@ -81,40 +81,9 @@ class FetchDataAiController extends Controller
             return response()->json(['success' => false, 'errors' => ['message' => 'Xpact File is Missing']], 422);
         }
 
-        $resortId  = $this->resort->resort_id;
-        $extractor = new \App\Services\Visa\OpenRouterDocExtractor();
-
-        // Records a failed job and returns the 202 the page polls (status -> failed).
-        $failJob = function (string $message) use ($resortId) {
-            $payload = ['success' => false, 'errors' => ['message' => $message]];
-            $job = VisaSyncJob::create(['resort_id' => $resortId, 'status' => 'failed', 'result' => $payload]);
-            return response()->json([
-                'success' => true, 'processing' => true, 'job_id' => $job->id,
-                'status_url' => route('resorts.visa.xpactsync.status', $job->id),
-            ], 202);
-        };
-
-        // Extract straight from the PDFs via OpenRouter vision (no external OCR
-        // service). Synchronous — a couple of vision calls fit under the web
-        // timeout, so no queue worker is needed on this host.
-        $xpat = $extractor->extract($Xpatfile, 'xpat_sync');
-        if (($xpat['status'] ?? '') !== 'done') {
-            return $failJob($xpat['message'] ?? 'Could not read the Xpat document.');
-        }
-
-        $quota = ['extracted_fields' => null];
-        if ($quotaFile) {
-            $quota = $extractor->extract($quotaFile, 'payment_schedule');
-            if (($quota['status'] ?? '') !== 'done') {
-                return $failJob($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
-            }
-        }
-
-        // Both extracted — run the (fast) DB saves and store the result on the
-        // job, which the page's status poll then reads.
-        $payload = $this->finalizeXpactSync($resortId, $xpat, $quota, $Xpatfile, $quotaFile);
+        $payload = $this->syncFiles($this->resort->resort_id, $Xpatfile, $quotaFile);
         $job = VisaSyncJob::create([
-            'resort_id' => $resortId,
+            'resort_id' => $this->resort->resort_id,
             'status'    => !empty($payload['success']) ? 'done' : 'failed',
             'result'    => $payload,
         ]);
@@ -125,6 +94,74 @@ class FetchDataAiController extends Controller
             'job_id'     => $job->id,
             'status_url' => route('resorts.visa.xpactsync.status', $job->id),
         ], 202);
+    }
+
+    /**
+     * One employee's Xpat sync: read both PDFs (OpenRouter vision, cached per resort + file hash) and save the
+     * renewal records. Shared by the single upload above and the queued bulk sync (App\Jobs\SyncXpatDocuments).
+     * Returns the {success,msg} / {success:false,errors} payload the page shows.
+     */
+    public function syncFiles(int $resortId, $Xpatfile, $quotaFile): array
+    {
+        $fail = fn (string $message) => ['success' => false, 'errors' => ['message' => $message]];
+        $extractor = new \App\Services\Visa\OpenRouterDocExtractor();
+
+        // Extract straight from the PDFs via OpenRouter vision (no external OCR
+        // service). Synchronous — a couple of vision calls fit under the web
+        // timeout, so no queue worker is needed on this host.
+        // F7: the same PDF is read once per resort and doc type (AiProcessingCache).
+        $visionModel = \App\Services\Ai\AiModels::for('visa.extract');
+        $usage = ['feature' => 'visa.extract', 'provider' => 'openrouter']; // a hit is logged by the cache, a call by the extractor
+        $xpat = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.xpat_sync', (string) file_get_contents($Xpatfile->getRealPath()),
+            fn () => $extractor->extract($Xpatfile, 'xpat_sync', $resortId), $visionModel, $usage);
+        if (($xpat['status'] ?? '') !== 'done') {
+            return $fail($xpat['message'] ?? 'Could not read the Xpat document.');
+        }
+
+        $quota = ['extracted_fields' => null];
+        if ($quotaFile) {
+            $quota = \App\Services\AiProcessingCache::remember($resortId, 'visa.openrouter.payment_schedule', (string) file_get_contents($quotaFile->getRealPath()),
+                fn () => $extractor->extract($quotaFile, 'payment_schedule', $resortId), $visionModel, $usage);
+            if (($quota['status'] ?? '') !== 'done') {
+                return $fail($quota['message'] ?? 'Could not read the Quota Slot Fees document.');
+            }
+        }
+
+        // Both extracted — run the (fast) DB saves.
+        return $this->finalizeXpactSync($resortId, $xpat, $quota, $Xpatfile, $quotaFile);
+    }
+
+    /**
+     * Bulk Xpat sync: many employees in one action. Each row is one employee's Xpat PDF + Quota Slot Fees PDF
+     * (xpat_files[i] pairs with quota_files[i]). The PDFs are parked via StorageHelper and one queued
+     * App\Jobs\SyncXpatDocuments per pair runs the same syncFiles() as the single upload. The page polls each
+     * returned job on the existing status route.
+     */
+    public function bulkStore(Request $request)
+    {
+        $request->validate([
+            'xpat_files'    => 'required|array|min:1|max:25',
+            'xpat_files.*'  => 'required|file|mimes:pdf|max:10240',
+            'quota_files'   => 'required|array|size:' . count((array) $request->file('xpat_files', [])),
+            'quota_files.*' => 'required|file|mimes:pdf|max:10240',
+        ], [
+            'quota_files.size' => 'Every Xpat document needs its Quota Slot Fees document (one pair per employee).',
+        ]);
+
+        $resortId = (int) $this->resort->resort_id;
+        $quotaFiles = array_values($request->file('quota_files'));
+        $jobs = [];
+        foreach (array_values($request->file('xpat_files')) as $i => $xpatFile) {
+            $quotaFile = $quotaFiles[$i];
+            $base = "visa-bulk-sync/{$resortId}/" . \Illuminate\Support\Str::uuid();
+            \App\Helpers\StorageHelper::put("{$base}-xpat.pdf", file_get_contents($xpatFile->getRealPath()));
+            \App\Helpers\StorageHelper::put("{$base}-quota.pdf", file_get_contents($quotaFile->getRealPath()));
+            $job = VisaSyncJob::create(['resort_id' => $resortId, 'status' => 'queued', 'result' => ['file' => $xpatFile->getClientOriginalName()]]);
+            \App\Jobs\SyncXpatDocuments::dispatch($job->id, "{$base}-xpat.pdf", $xpatFile->getClientOriginalName(), "{$base}-quota.pdf", $quotaFile->getClientOriginalName());
+            $jobs[] = ['job_id' => $job->id, 'file' => $xpatFile->getClientOriginalName(), 'status_url' => route('resorts.visa.xpactsync.status', $job->id)];
+        }
+
+        return response()->json(['success' => true, 'processing' => true, 'jobs' => $jobs], 202);
     }
 
     /**
@@ -140,6 +177,9 @@ class FetchDataAiController extends Controller
         }
         if (in_array($job->status, ['done', 'failed'], true)) {
             return response()->json(['success' => true, 'status' => $job->status, 'data' => $job->result]);
+        }
+        if (in_array($job->status, ['queued', 'running'], true)) { // a bulk-sync row waiting for / inside its queued job
+            return response()->json(['success' => true, 'status' => 'processing', 'data' => null]);
         }
 
         $base  = $this->aiBaseUrl();
@@ -303,14 +343,7 @@ class FetchDataAiController extends Controller
         // while the rate list usually has the country name ("India"). Compare
         // case-insensitively, allowing either side to be a prefix of the other
         // so Indian<->India, Russian<->Russia, Syrian<->Syria all match.
-        $natRaw = strtolower(trim((string) $employee->nationality));
-        $VisaNationality = VisaNationality::where('resort_id', $resortId)
-            ->where(function ($q) use ($natRaw) {
-                $q->whereRaw('LOWER(TRIM(nationality)) = ?', [$natRaw])
-                  ->orWhereRaw("? LIKE CONCAT(LOWER(TRIM(nationality)), '%')", [$natRaw])
-                  ->orWhereRaw("LOWER(TRIM(nationality)) LIKE CONCAT(?, '%')", [$natRaw]);
-            })
-            ->first();
+        $VisaNationality = VisaNationality::rateFor($resortId, $employee->nationality); // exact first, one prefix match only (L6)
         if (!$VisaNationality) return $fail('Please add a Deposit Rate for ' . $employee->nationality);
 
         if (QuotaSlotRenewal::where('employee_id', $employee->id)->first()) {
@@ -327,6 +360,12 @@ class FetchDataAiController extends Controller
         $endMonth = Carbon::create($joiningDate->year, 12, 1);
         $insuranceAmt = 0.00; $workPermitAmt = 0.00; $workPermitMedicalAmt = 0.00; $visaAmt = 0.00;
 
+        // M6: every record of one sync is saved together or not at all. Only the
+        // quota rows were in a transaction, so a failure left the visa, insurance,
+        // work-permit and totals rows behind and a retry created them twice.
+        DB::beginTransaction();
+        try {
+
         $visaIssued = $this->aiDate($fields['Visa Issued Date'] ?? null);
         if ($visaIssued) {
             // Many Expat System work-permit cards have no separate visa section —
@@ -336,6 +375,7 @@ class FetchDataAiController extends Controller
             $visaExpiry = $this->aiDate($fields['Visa Expiry Date'] ?? null)
                 ?? $this->aiDate($fields['Work Permit Expiry Date (Expiry On)'] ?? null);
             if (!$visaExpiry) {
+                DB::rollBack();
                 return $fail('Could not read the Visa Expiry Date from the document. Please upload a clearer scan.');
             }
             $visaAmtCost = $ResortBudgetCost['VISA FEE'] ?? null;
@@ -432,21 +472,28 @@ class FetchDataAiController extends Controller
         $qotaslotAMt     = $ResortBudgetCost['QUOTA SLOT DEPOSIT'] ?? [];
         $qotaslotDeposit = (float) ($qotaslotAMt['amount'] ?? 0.00);
         $quotaCount      = max(1, count($quotaRows));
-        $quotaBase       = floor($qotaslotDeposit / $quotaCount);
-        $quotaLast       = $qotaslotDeposit - ($quotaBase * ($quotaCount - 1));
+        $quotaSplit      = QuotaSlotRenewal::splitDeposit($qotaslotDeposit, $quotaCount); // same split as the renewal (H6)
 
-        TotalExpensessSinceJoing::create([
+        $sinceJoining = TotalExpensessSinceJoing::create([
             'resort_id'                         => $resortId,
             'employees_id'                      => $employee->id,
             'Deposit_Amt'                       => $VisaNationality->amt ?? 0.00,
-            'Total_work_permit'                 => $workPermitAmt ?? 0.00,
-            'Total_slot_Payment'                => $qotaslotDeposit ?? 0.00,
+            // H10: paid-so-far, set from the Paid rows below (was the scheduled total).
+            'Total_work_permit'                 => 0.00,
+            'Total_slot_Payment'                => 0.00,
             'Total_insurance_Payment'           => $insuranceAmt ?? 0.00,
             'Total_Work_Permit_Medical_Payment' => $workPermitMedicalAmt ?? 0.00,
             'Total_Visa_Payment'                => $visaAmt ?? 0.00,
             'Date'                              => Carbon::now()->format('Y-m-d'),
             'Year'                              => Carbon::now()->format('Y'),
         ]);
+
+        // W3: with the deposit ledger on, set the nationality deposit rate aside for this hire (no-op while it's off).
+        try {
+            \App\Services\Visa\DepositWallets::reserveForHire($resortId, (int) $employee->id, (float) ($VisaNationality->amt ?? 0), 'total_expensess_since_joings', (int) $sinceJoining->id);
+        } catch (\Throwable $e) {
+            \Log::warning('visa deposit reserve failed: ' . $e->getMessage());
+        }
 
         VisaEmployeeExpiryData::where('resort_id', $resortId)
             ->where('employee_id', $employee->id)->where('DocumentName', 'Other')->delete();
@@ -457,6 +504,28 @@ class FetchDataAiController extends Controller
             'Ai_extracted_data' => json_encode($xpat),
             'DocumentName'      => 'Other',
         ]);
+
+            foreach (array_values($quotaRows) as $key => $value) {
+                $amt = $quotaSplit[$key] ?? 0;
+                $status = (($value['State'] ?? '') === 'FULLY PAID') ? 'Paid' : 'Unpaid';
+                $dueDate = $this->aiDate($value['DatePaymentDueOn'] ?? null);
+                QuotaSlotRenewal::create([
+                    'resort_id'   => $resortId,
+                    'Due_Date'    => $dueDate ? $dueDate->format('Y-m-d') : null,
+                    'employee_id' => $employee->id,
+                    'Month'       => $dueDate ? $dueDate->format('m') : ($value['Month'] ?? null), // two-digit month (L4)
+                    'Currency'    => 'MVR',
+                    'Amt'         => $amt,
+                    'Status'      => $status,
+                ]);
+            }
+            TotalExpensessSinceJoing::syncFeeTotals((int) $resortId, (int) $employee->id);
+            DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            \Log::error('Visa xpact-sync finalize failed: ' . $e->getMessage());
+            return $fail('Could not save the renewal records. Please try again.');
+        }
 
         // Persist the uploaded source PDFs so they appear under "Documents" on
         // the employee details page (the AI 'Other' blob is excluded from that
@@ -485,29 +554,6 @@ class FetchDataAiController extends Controller
         };
         $storeDoc($xpatFile, 'Xpat_Document');
         $storeDoc($quotaFile, 'Quota_Slot_Fees');
-
-        DB::beginTransaction();
-        try {
-            foreach ($quotaRows as $key => $value) {
-                $amt = ($key === ($quotaCount - 1)) ? $quotaLast : $quotaBase;
-                $status = (($value['State'] ?? '') === 'FULLY PAID') ? 'Paid' : 'Unpaid';
-                $dueDate = $this->aiDate($value['DatePaymentDueOn'] ?? null);
-                QuotaSlotRenewal::create([
-                    'resort_id'   => $resortId,
-                    'Due_Date'    => $dueDate ? $dueDate->format('Y-m-d') : null,
-                    'employee_id' => $employee->id,
-                    'Month'       => $value['Month'] ?? null,
-                    'Currency'    => 'MVR',
-                    'Amt'         => $amt,
-                    'Status'      => $status,
-                ]);
-            }
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            \Log::error('Visa xpact-sync finalize failed: ' . $e->getMessage());
-            return $fail('Could not save the renewal records. Please try again.');
-        }
 
         // Return the employee name so the page can redirect to verify-details
         // pre-filtered to the staff member whose documents were just updated.

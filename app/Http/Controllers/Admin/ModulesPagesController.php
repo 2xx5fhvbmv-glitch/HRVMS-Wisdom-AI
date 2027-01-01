@@ -92,7 +92,8 @@ class ModulesPagesController extends Controller
         try {
             $input = $request->except(['_token']);
 
-            $checkDuplicate = ModulePages::where('Module_Id', $request->Module_id)->where('page_name',$request->page_name)->first();
+            // The form sends Module_Id (QA M3-L1: reading Module_id made this check never run).
+            $checkDuplicate = ModulePages::where('Module_Id', $request->Module_Id)->where('page_name',$request->page_name)->first();
 
             if($checkDuplicate) {
               $response['success'] = false;
@@ -156,7 +157,8 @@ class ModulesPagesController extends Controller
             $input = $request->except(['_token']);
 
 
-            $checkDuplicate = ModulePages::where('Module_Id', $request->Module_id)->where('page_name',$request->page_name)->first();
+            // Module_Id is what the form sends; skip the page's own row, or every edit is refused (QA M3-L1).
+            $checkDuplicate = ModulePages::where('Module_Id', $request->Module_Id)->where('page_name',$request->page_name)->where('id', '!=', $id)->first();
 
             if($checkDuplicate) {
               $response['success'] = false;

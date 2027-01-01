@@ -698,21 +698,8 @@ class SalaryIncrementController extends Controller
                 ->pluck('id')->all();
 
             if (!empty($requiredProgramIds) && !empty($probationerIds)) {
-                $completedByEmp = \DB::table('training_participants as tp')
-                    ->join('training_schedules as ts', 'ts.id', '=', 'tp.training_schedule_id')
-                    ->leftJoin('training_attendance as ta', function ($j) {
-                        $j->on('ta.training_schedule_id', '=', 'tp.training_schedule_id')
-                          ->on('ta.employee_id', '=', 'tp.employee_id');
-                    })
-                    ->where('ts.resort_id', $resortId)
-                    ->whereIn('ts.training_id', $requiredProgramIds)
-                    ->whereRaw("COALESCE(ta.status, tp.status) IN ('Present','Late')")
-                    ->whereIn('tp.employee_id', $probationerIds)
-                    ->select('tp.employee_id', 'ts.training_id')
-                    ->get()
-                    ->groupBy('employee_id')
-                    ->map(fn($rows) => $rows->pluck('training_id')->unique()->all())
-                    ->toArray();
+                // L&D rule 6: one completion rule (threshold % of the training days, Present or Late).
+                $completedByEmp = Common::learningProgramCompletions((int) $resortId, array_map('intval', (array) $probationerIds), array_map('intval', (array) $requiredProgramIds));
 
                 $notCompletedIds = [];
                 foreach ($probationerIds as $empId) {
@@ -1971,7 +1958,7 @@ class SalaryIncrementController extends Controller
             ->first();
 
         if (!$template) {
-            return response()->json(['success' => false, 'message' => 'Salary Increment letter template not found for this resort. Please create one in Letter Templates (type: salary_increment).'], 404);
+            return response()->json(['success' => false, 'message' => 'Salary Increment letter template not found for this organization. Please create one in Letter Templates (type: salary_increment).'], 404);
         }
 
         $resort = Resort::findOrFail($increment->resort_id);
@@ -2052,7 +2039,7 @@ class SalaryIncrementController extends Controller
             ->first();
 
         if (!$template) {
-            abort(404, 'Salary Increment letter template not found for this resort. Please create one in Letter Templates (type: salary_increment).');
+            abort(404, 'Salary Increment letter template not found for this organization. Please create one in Letter Templates (type: salary_increment).');
         }
 
         $resort = Resort::findOrFail($increment->resort_id);

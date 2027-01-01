@@ -55,23 +55,33 @@ class MasterSearchController extends Controller
 
              $searchLike = '%' . $search . '%';
                 $resort_id = $this->globalUser->resort_id;
-                
+                // Reports/search rule 1 / QA H3: everyone finds staff by name, position and department only;
+                // passport, phone, email, leave requests, applicants and the shop list are HR-only; documents
+                // follow the file's own permission; announcements only when published to staff.
+                $isHR = Common::isHR();
+
                 // Search employees
                 $getEmployee = Employee::with(['resortAdmin', 'position', 'department'])
                     ->where('resort_id', $resort_id)
-                    ->where(function($query) use ($searchValues) {
+                    ->where(function($query) use ($searchValues, $isHR) {
                         foreach($searchValues as $search_key) {
-                            $query->orWhereHas('resortAdmin', function($q) use ($search_key) {
+                            $query->orWhereHas('resortAdmin', function($q) use ($search_key, $isHR) {
                                 $q->where('first_name', 'LIKE', "%{$search_key}%")
                                 ->orWhere('middle_name', 'LIKE', "%{$search_key}%")
                                 ->orWhere('last_name', 'LIKE', "%{$search_key}%")
                                 ->orWhereRaw("CONCAT(first_name, ' ', last_name) LIKE ?", ["%{$search_key}%"])
-                                ->orWhereRaw("CONCAT(first_name, ' ', middle_name, ' ', last_name) LIKE ?", ["%{$search_key}%"])
-                                ->orWhere('email', 'LIKE', "%{$search_key}%")
-                                ->orWhere('personal_phone', 'LIKE', "%{$search_key}%");
+                                ->orWhereRaw("CONCAT(first_name, ' ', middle_name, ' ', last_name) LIKE ?", ["%{$search_key}%"]);
+                                if ($isHR) {
+                                    $q->orWhere('email', 'LIKE', "%{$search_key}%")
+                                      ->orWhere('personal_phone', 'LIKE', "%{$search_key}%");
+                                }
                             })
-                            ->orWhere('Emp_id', 'LIKE', "%{$search_key}%")
-                            ->orWhere('passport_number', 'LIKE', "%{$search_key}%");
+                            ->orWhereHas('position', fn ($q) => $q->where('position_title', 'LIKE', "%{$search_key}%"))
+                            ->orWhereHas('department', fn ($q) => $q->where('name', 'LIKE', "%{$search_key}%"));
+                            if ($isHR) {
+                                $query->orWhere('Emp_id', 'LIKE', "%{$search_key}%")
+                                      ->orWhere('passport_number', 'LIKE', "%{$search_key}%");
+                            }
                         }
                     })->get();
 
@@ -107,6 +117,9 @@ class MasterSearchController extends Controller
 
                 // // Search announcements
                 $getAnnouncements = Announcement::where('resort_id', $resort_id)
+                    // Announcements go to the whole organization once published (not archived); drafts are HR's.
+                    ->when(!$isHR, fn ($q) => $q->where('status', 'Published')
+                        ->where(fn ($a) => $a->whereNull('archived')->orWhere('archived', 0)))
                     ->where(function($query) use ($searchValues) {
                         foreach($searchValues as $search_key) {
                             $query->orWhere('title', 'LIKE', "%{$search_key}%")
@@ -159,11 +172,15 @@ class MasterSearchController extends Controller
                                 ->orWhere('File_Type', 'LIKE', "%{$search_key}%");
                         }
                     })
-                    ->get();
+                    ->limit(200)
+                    ->get()
+                    // Only files this person may open (same rule as File Management, Common::canAccessFile).
+                    ->filter(fn ($file) => Common::canAccessFile($file, $this->globalUser))
+                    ->values();
 
 
                 // // Search applicants
-                $getApplicants = Applicant_form_data::where('resort_id', $resort_id)
+                $getApplicants = !$isHR ? collect() : Applicant_form_data::where('resort_id', $resort_id)
                     ->where(function($query) use ($searchValues) {
                         foreach($searchValues as $search_key) {
                             $query->where('first_name', 'LIKE', "%{$search_key}%")
@@ -184,18 +201,19 @@ class MasterSearchController extends Controller
                     })
                     ->get();
 
-                $getEmployeeLeave = EmployeeLeave::with(['LeaveCategory', 'employee.resortAdmin'])->where('resort_id', $resort_id)
+                // QA M7: a match on the leave type OR the reason (was AND, so a word only in the reason never matched).
+                $getEmployeeLeave = !$isHR ? collect() : EmployeeLeave::with(['LeaveCategory', 'employee.resortAdmin'])->where('resort_id', $resort_id)
                     ->where(function($query) use ($searchValues) {
                         foreach($searchValues as $search_key) {
-                            $query->whereHas('LeaveCategory',function($q) use ($search_key) {
-                                $q->where('leave_type', 'LIKE', "%{$search_key}%");
-                            })
-                            ->where('reason', 'LIKE', "%{$search_key}%");
+                            $query->orWhere(fn ($w) => $w->whereHas('LeaveCategory', function($q) use ($search_key) {
+                                    $q->where('leave_type', 'LIKE', "%{$search_key}%");
+                                })
+                                ->orWhere('reason', 'LIKE', "%{$search_key}%"));
                         }
                     })
                     ->get();
                 
-                $getShopkeeper = Shopkeeper::where('resort_id', $resort_id)
+                $getShopkeeper = !$isHR ? collect() : Shopkeeper::where('resort_id', $resort_id)
                     ->where(function($query) use ($searchValues) {
                         foreach($searchValues as $search_key) {
                             $query->where('name','LIKE',"%{$search_key}%")

@@ -18,7 +18,8 @@ class EmployeeItineraries extends Model
         'domestic_flight_date','domestic_departure_time','domestic_arrival_time','resort_transportation_id','domestic_flight_ticket',
         'speedboat_name','speedboat_date','speedboat_departure_time','speedboat_arrival_time','captain_number','location',
         'seaplane_name','seaplane_date','seaplane_departure_time','seaplane_arrival_time','hotel_id','hotel_name','hotel_contact_no','booking_reference',
-        'hotel_address','medical_center_name','medical_center_contact_no','medical_type','medical_date','medical_time','approx_time'
+        'hotel_address','medical_center_name','medical_center_contact_no','medical_type','medical_date','medical_time','approx_time',
+        'pickup_chat_link'
     ];
 
     public static function boot(){

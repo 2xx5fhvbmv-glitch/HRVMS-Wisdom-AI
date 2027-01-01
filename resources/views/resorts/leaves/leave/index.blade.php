@@ -1437,6 +1437,22 @@
         }
         
         // Form Submission Handling
+        // Client CR 2: warn about expiring / missing travel documents while the dates are picked, before submitting.
+        $(document).on('change', '.LeaveCate_id, [name="from_date[]"], [name="to_date[]"]', function () {
+            var block = $(this).closest('.append-block');
+            var cat = block.find('.LeaveCate_id').val(), from = block.find('[name="from_date[]"]').val(), to = block.find('[name="to_date[]"]').val();
+            var box = block.find('.travel-check-warning');
+            if (!box.length) { box = $('<div class="alert alert-warning mt-3 mb-0 travel-check-warning d-none" role="status"></div>').appendTo(block); }
+            if (!cat || !from || !to) { box.addClass('d-none'); return; }
+            $.post('{{ route('leave.travel-check') }}', {
+                _token: $('meta[name="csrf-token"]').attr('content'), leave_category_id: cat, from_date: from, to_date: to,
+                apply_for_employee_id: $('#apply_for_employee_id').val() || ''
+            }).done(function (res) {
+                if (res.text) { box.text('Travel documents: ' + res.text + '. You can still apply; HR will be told so the documents can be renewed.').removeClass('d-none'); }
+                else { box.addClass('d-none'); }
+            }).fail(function () { box.addClass('d-none'); });
+        });
+
         function initFormSubmission() {
             $('#leave-apply').on('submit', function(e) {
                 // Prevent default submission
@@ -1470,9 +1486,18 @@
                                 toastr.success(response.message, "Success", {
                                     positionClass: 'toast-bottom-right'
                                 });
+                                // W2 travel gate: documents expiring during / soon after the leave (does not block).
+                                var travelWarnings = response.travel_warnings || [];
+                                if (travelWarnings.length) {
+                                    toastr.warning(travelWarnings.map(function (w) {
+                                        return $('<div>').text(w.expiry_date ? w.doc + ' expires ' + w.expiry_date : w.doc + ' has no expiry date on record').html();
+                                    }).join('<br>') + '<br>HR has been told so it can be renewed before you travel.', "Travel documents", {
+                                        positionClass: 'toast-bottom-right', timeOut: 8000
+                                    });
+                                }
                                 window.setTimeout(function() {
                                     window.location.href = response.redirect_url;
-                                }, 2000);
+                                }, travelWarnings.length ? 8000 : 2000);
                             }
                             else{
                                 toastr.error(response.message, "Error", {

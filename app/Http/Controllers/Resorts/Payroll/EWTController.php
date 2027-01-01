@@ -148,7 +148,7 @@ class EWTController extends Controller
     //                           + ($serviceCharge->service_charge_amount ?? 0);
 
     //                 $ewt = $deduction->ewt ?? 0;
-    //                 $totalMVR = $earnings * $conversionRate;
+    //                 $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
     //                 // Determine tax slab
     //                 $tax_rate = 0;
@@ -245,9 +245,7 @@ class EWTController extends Controller
             ]);
 
             // Get tax brackets
-            $brackets = DB::table('ewt_tax_brackets')
-                ->orderBy('min_salary')
-                ->get();
+            $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
             // Base query with correct relationships
             $query = Payroll::with([
@@ -339,7 +337,7 @@ class EWTController extends Controller
                             + ($serviceCharge->service_charge_amount ?? 0);
 
                     $ewt = $deduction->ewt ?? 0;
-                    $totalMVR = $earnings * $conversionRate;
+                    $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
                     // Determine tax slab
                     $tax_rate = 0;
@@ -446,9 +444,7 @@ class EWTController extends Controller
                 ]);
 
                 // Get tax brackets
-                $brackets = DB::table('ewt_tax_brackets')
-                    ->orderBy('min_salary')
-                    ->get();
+                $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
 
                 // Base query with correct relationships
                 $query = Payroll::with([
@@ -519,7 +515,7 @@ class EWTController extends Controller
                                 + ($serviceCharge->service_charge_amount ?? 0);
 
                         $ewt = $deduction->ewt ?? 0;
-                        $totalMVR = $earnings * $conversionRate;
+                        $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
                         // Determine tax slab
                         $tax_rate = 0;

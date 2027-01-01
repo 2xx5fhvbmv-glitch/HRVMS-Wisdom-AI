@@ -106,7 +106,7 @@ class StaffAccommodationController extends Controller
                                                                     ->where('maintanace_requests.resort_id', $this->resort_id)
                                                                     ->where('maintanace_requests.Raised_By', $employee->id)
                                                                     ->orderBy('maintanace_requests.created_at', 'desc')
-                                                                    ->whereNotIn("maintanace_requests.Status", ['ResolvedAwaiting'])
+                                                                    ->whereNotIn("maintanace_requests.Status", [\App\Support\MaintenanceStatus::AWAITING])
                                                                     ->take(2)
                                                                     ->get(['maintanace_requests.*'])
                                                                     // Third duplicate path returning raw Image values
@@ -132,7 +132,7 @@ class StaffAccommodationController extends Controller
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join)  {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.rank", "=", 3)
-                                                                            ->where("camr.Status", "=", "Approved"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", "Approved");
                                                                     })
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
                                                                     ->whereNotIn("maintanace_requests.Status", ['Closed'])
@@ -284,10 +284,11 @@ class StaffAccommodationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
+        // M9: a fixed priority list and an item of this organization's inventory.
         $validator = Validator::make($request->all(), [
-            'item_id'                                   =>  'required',
+            'item_id'                                   =>  ['required', \Illuminate\Validation\Rule::exists('inventory_modules', 'id')->where('resort_id', $this->resort_id)],
             'descriptionIssues'                         =>  'required',
-            'priority'                                  =>  'required',
+            'priority'                                  =>  'required|in:Low,Medium,High',
         ]);
 
         if ($validator->fails()) {
@@ -369,7 +370,7 @@ class StaffAccommodationController extends Controller
             $m_id                                       =   MaintanaceRequest::create($collection);
 
             if(isset($m_id->id)) {
-                $status                                 =   ['Open','Assinged','In-Progress','Resolvedawaiting','Closed'];
+                $status                                 =   ['Open',\App\Support\MaintenanceStatus::STEP_ASSIGNED,'In-Progress',\App\Support\MaintenanceStatus::STEP_AWAITING,'Closed'];
 
                     ChildMaintananceRequest::create([
                         'maintanance_request_id'        =>  $m_id->id,
@@ -379,11 +380,11 @@ class StaffAccommodationController extends Controller
                         'date'                          =>  date('Y-m-d'),
                     ]);
 
-                // Send mobile notification to HR employee
-                $hrEmployee                             =   Common::FindResortHR($this->user);
+                // Rule 3 (H5): a new request goes to the HR head and all HR staff, and to the Engineering head.
+                $newRequestRecipients                   =   array_values(array_unique(array_merge(Common::getResortHrEmployeeIds($this->resort_id), Common::engineeringHeadIds($this->resort_id))));
                 $emp_id                                 =   Auth::guard('api')->user()->GetEmployee->Emp_id;
                 
-                if ($hrEmployee) {
+                if ($newRequestRecipients) {
                     Common::sendMobileNotification(
                         $this->resort_id,
                         2,
@@ -392,7 +393,7 @@ class StaffAccommodationController extends Controller
                         'Maintenance Request Created',
                         "The Maintenance Request for #$emp_id has been Created.".$request->descriptionIssues,
                         'Maintenance',
-                        [$hrEmployee->id],
+                        $newRequestRecipients,
                         $m_id->id,
                         false,
                         'maintenance-request-created',
@@ -619,7 +620,7 @@ class StaffAccommodationController extends Controller
             // This is the requester's own self-service confirm-complete, so it
             // must be scoped to the requester too (same gap as viewMaintenanceRequest/
             // editMaintenanceRequests above).
-            $maintanaceRequest = MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status','Resolvedawaiting')->first();
+            $maintanaceRequest = MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status',\App\Support\MaintenanceStatus::AWAITING)->first();
 
                 if (!$maintanaceRequest) {
                     return response()->json(['success' => false, 'message' => 'Already complete the task'], 200);
@@ -630,7 +631,7 @@ class StaffAccommodationController extends Controller
                 // with the update()'s int return value.
                 $assignedEngineerId                         =   $maintanaceRequest->Assigned_To;
 
-                $maintanaceRequest                          =   MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status','Resolvedawaiting')->update([
+                $maintanaceRequest                          =   MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status',\App\Support\MaintenanceStatus::AWAITING)->update([
                                                                     'Status'     => "Closed",
                                                                 ]);
                 ChildMaintananceRequest::create([
@@ -692,12 +693,12 @@ class StaffAccommodationController extends Controller
 
         $validator = Validator::make($request->all(), [
             'request_id'                                =>  'required',
-            'item_id'                                   =>  'required',
+            'item_id'                                   =>  ['required', \Illuminate\Validation\Rule::exists('inventory_modules', 'id')->where('resort_id', $this->resort_id)],
             'building_id'                               =>  'required|exists:building_models,id,resort_id,' . $this->resort_id,
             'FloorNo'                                   =>  'required',
             'RoomNo'                                    =>  'required',
             'descriptionIssues'                         =>  'required',
-            'priority'                                  =>  'required',
+            'priority'                                  =>  'required|in:Low,Medium,High',
             'Image'                                     =>  'nullable|file|mimes:jpeg,png,jpg,heic,heif',
         ]);
 
@@ -723,7 +724,13 @@ class StaffAccommodationController extends Controller
             $maintanaceRequestEdit                      =   MaintanaceRequest::where('id', $request->request_id)->where('resort_id', $this->resort_id)->where('Raised_By', $this->user->GetEmployee->id)->first();
 
             if (!$maintanaceRequestEdit) {
+                DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Maintenance Request not found'], 200);
+            }
+            // M9: the requester edits only while nobody has acted on it yet.
+            if ($maintanaceRequestEdit->Status !== 'pending') {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Only a pending request can be edited.'], 200);
             }
 
             $maintanaceRequestEdit->item_id             =  $request->item_id;

@@ -292,15 +292,8 @@ class ExitClearanceController extends Controller
     public function viewDetails($id)
     {
         if(Common::checkRouteWisePermission('people.exit-clearance',config('settings.resort_permissions.view')) == false){
-            // Graceful path for users without `view` permission on
-            // the module: if a department clearance form for THIS
-            // resignation is assigned to ANY employee in the same
-            // department as the current user, send them to the form-
-            // fill page instead of 403. The form is conceptually
-            // for the whole department to fill, not just the
-            // HOD record stored in assigned_to_id — line workers
-            // (e.g. an Accounts assistant chasing receivables on
-            // behalf of the HOD) need access too.
+            // No `view` permission on the module, but a department form for this resignation is theirs to answer:
+            // open the form instead of a 403.
             $resort_id = $this->resort->resort_id;
             $decodedId = base64_decode($id);
             $user      = $this->resort->GetEmployee;
@@ -308,12 +301,7 @@ class ExitClearanceController extends Controller
                 $matches = ExitClearanceFormAssignment::where('emp_resignation_id', $decodedId)
                     ->where('resort_id', $resort_id)
                     ->where('assigned_to_type', 'department')
-                    ->where(function ($q) use ($user) {
-                        $q->where('assigned_to_id', $user->id);
-                        if (!empty($user->Dept_id)) {
-                            $q->orWhere('department_id', $user->Dept_id);
-                        }
-                    })
+                    ->where($this->answerableBy($user))
                     ->exists();
                 if ($matches) {
                     return redirect()->route(
@@ -430,6 +418,12 @@ class ExitClearanceController extends Controller
         $assignedDeptNames = [];   // newly created OR existing-updated
         $missingTemplates  = [];   // dept ids with no department form
 
+        // Audit M6 M7: a missing / malformed deadline or department list used to 500.
+        $request->validate([
+            'deadline_date'   => 'required|date_format:d/m/Y',
+            'department_id'   => 'required|array|min:1',
+            'department_id.*' => 'integer',
+        ]);
         $deadLineDate = Carbon::createFromFormat('d/m/Y', $request->input('deadline_date'))->format('Y-m-d');
 
         // Cross-tenant guard: employee_resignation_id is client-supplied
@@ -444,8 +438,16 @@ class ExitClearanceController extends Controller
             return response()->json([
                 'success' => false,
                 'status'  => 'invalid_resignation',
-                'message' => 'Resignation record not found for this resort.',
+                'message' => 'Resignation record not found for this organization.',
             ], 404);
+        }
+        // Audit M6 M7: clearance forms only for an approved resignation (not Pending / Rejected / Withdrawn).
+        if ($employeeResignationForAssignment->status !== 'Approved') {
+            return response()->json([
+                'success' => false,
+                'status'  => 'invalid_resignation',
+                'message' => 'Exit clearance forms can be assigned only for an approved resignation.',
+            ], 422);
         }
 
         foreach ($request->department_id as $department_id) {
@@ -489,7 +491,7 @@ class ExitClearanceController extends Controller
                     'form_id'=> $template->id,
                     'assigned_to_type' => 'department',
                     'assigned_to_id' => $employee ? $employee->id : null,
-                    'assigned_by' => Auth::guard('resort-admin')->user()->id,
+                    'assigned_by' => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                     'assigned_date' => Carbon::now(),
                     'deadline_date' => $deadLineDate,
                     'status' => 'Pending',
@@ -670,8 +672,7 @@ class ExitClearanceController extends Controller
 
         $resort_id = $this->resort->resort_id;
    
-        $employee = $this->resort->GetEmployee;
-
+        $request->validate(['deadline_date' => 'required|date_format:d/m/Y']);   // audit M6 M7
         $deadLineDate = Carbon::createFromFormat('d/m/Y', $request->input('deadline_date'))->format('Y-m-d');
 
         // Cross-tenant guard — see assignmentSubmitDepartment() above for
@@ -682,7 +683,10 @@ class ExitClearanceController extends Controller
             ->where('resort_id', $resort_id)
             ->first();
         if (!$employeeResignationForAssignment) {
-            return redirect()->back()->with('error', 'Resignation record not found for this resort.');
+            return redirect()->back()->with('error', 'Resignation record not found for this organization.');
+        }
+        if ($employeeResignationForAssignment->status !== 'Approved') {   // audit M6 M7
+            return redirect()->back()->with('error', 'Exit clearance forms can be assigned only for an approved resignation.');
         }
 
         $template = ExitClearanceForm::where('resort_id', $resort_id)
@@ -703,8 +707,10 @@ class ExitClearanceController extends Controller
                     'emp_resignation_id' => $request->employee_resignation_id,
                     'form_id'=> $template->id,
                     'assigned_to_type' => 'employee',
-                    'assigned_to_id' => $employee ? $employee->id : null,
-                    'assigned_by' => Auth::guard('resort-admin')->user()->id,
+                    // Audit M6 L1: the resigning employee fills this form (was the HR user's own id, so the
+                    // mobile formSubmit, which matches assigned_to_id, never found it).
+                    'assigned_to_id' => $employeeResignationForAssignment->employee_id,
+                    'assigned_by' => optional($this->resort->GetEmployee)->id,   // employees.id, as the API stores
                     'assigned_date' => Carbon::now(),
                     'deadline_date' => $deadLineDate,
                     'status' => 'Pending',
@@ -818,13 +824,8 @@ class ExitClearanceController extends Controller
         // is bounced with "you are not assigned to this form":
         //   1. The assignee (assigned_to_id = $user->id) — the HOD
         //      HR picked when assigning. Always allowed.
-        //   2. Anyone in the SAME department as the assignment
-        //      (department_id = $user->Dept_id). The form is for the
-        //      whole department to complete, not strictly the HOD —
-        //      line workers / managers chasing on the HOD's behalf
-        //      need access too. (Was the user's complaint: an
-        //      Accounting line worker got 403 even though Accounting
-        //      had been assigned the form.)
+        //   2. Whoever covers for the assignee during leave, or the
+        //      department itself when the assignee has left (answerableBy).
         //   3. Anyone with EDIT permission on people.exit-clearance —
         //      XCOM / GM / HR oversight, step-in when a dept is
         //      unreachable.
@@ -838,12 +839,7 @@ class ExitClearanceController extends Controller
             ->where('assigned_to_type', 'department');
 
         if (!$hasEditPermission && $user) {
-            $query->where(function ($q) use ($user) {
-                $q->where('assigned_to_id', $user->id);
-                if (!empty($user->Dept_id)) {
-                    $q->orWhere('department_id', $user->Dept_id);
-                }
-            });
+            $query->where($this->answerableBy($user));
         }
 
         $exitClearanceFormAssignment = $query->first();
@@ -889,8 +885,7 @@ class ExitClearanceController extends Controller
 
     /**
      * Who may submit answers for a clearance assignment — the same rule departmentForm() uses to open it: EDIT permission
-     * on people.exit-clearance or HR, otherwise the person it's assigned to (or, for a department form, anyone in that
-     * department). The store endpoints used to accept any assignment id from any portal user, so a sign-off could be forged.
+     * on people.exit-clearance or HR, otherwise answerableBy(). The store endpoints used to accept any assignment id from any portal user, so a sign-off could be forged.
      */
     private function canAnswerAssignment(ExitClearanceFormAssignment $a): bool
     {
@@ -899,8 +894,25 @@ class ExitClearanceController extends Controller
         }
         $user = $this->resort->GetEmployee;
         if (!$user) return false;
-        if ((int) $a->assigned_to_id === (int) $user->id) return true;
-        return $a->assigned_to_type === 'department' && !empty($user->Dept_id) && (int) $a->department_id === (int) $user->Dept_id;
+        return ExitClearanceFormAssignment::whereKey($a->id)->where($this->answerableBy($user))->exists();
+    }
+
+    /**
+     * Audit M6 L5: the person the form is assigned to, or whoever covers for them during leave. A department form whose
+     * person is missing or has left can be answered by anyone in that department, so it never gets stuck.
+     */
+    private function answerableBy($user): \Closure
+    {
+        $ids = Common::actingEmployees($user, $this->resort->resort_id)->pluck('id')->all();
+
+        return function ($q) use ($user, $ids) {
+            $q->whereIn('assigned_to_id', $ids);
+            if (!empty($user->Dept_id)) {
+                $q->orWhere(fn ($d) => $d->where('assigned_to_type', 'department')->where('department_id', $user->Dept_id)
+                    ->where(fn ($w) => $w->whereNull('assigned_to_id')->orWhereNotIn('assigned_to_id',
+                        Employee::where('resort_id', $this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->select('id'))));
+            }
+        };
     }
 
     public function departmentFormResponseStore(Request $request)
@@ -913,6 +925,9 @@ class ExitClearanceController extends Controller
             ->firstOrFail();
         if (!$this->canAnswerAssignment($exitClearanceFormAssignment)) {
             return response()->json(['success' => false, 'message' => 'This clearance form is not assigned to you.'], 403);
+        }
+        if ($exitClearanceFormAssignment->status === 'Completed') {   // rule 13 (audit M6 M4)
+            return response()->json(['success' => false, 'message' => 'This form has already been submitted and is locked.'], 422);
         }
 
         $exitClearanceForm = ExitClearanceForm::where('id', $exitClearanceFormAssignment->form_id)
@@ -976,7 +991,7 @@ class ExitClearanceController extends Controller
             $exitClearanceFormResponse = ExitClearanceFormResponse::create([
                     'assignment_id' => $exitClearanceFormAssignment->id,
                     'response_data' => json_encode($responseData),
-                    'submitted_by' => Auth::guard('resort-admin')->user()->id,
+                    'submitted_by' => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                     'submitted_date' => Carbon::now(),
                 ]);
         }
@@ -1082,6 +1097,9 @@ class ExitClearanceController extends Controller
         if (!$this->canAnswerAssignment($exitClearanceFormAssignment)) {
             return response()->json(['success' => false, 'message' => 'This clearance form is not assigned to you.'], 403);
         }
+        if ($exitClearanceFormAssignment->status === 'Completed') {   // rule 13 (audit M6 M4)
+            return response()->json(['success' => false, 'message' => 'This form has already been submitted and is locked.'], 422);
+        }
 
         $exitClearanceForm = ExitClearanceForm::where('id', $exitClearanceFormAssignment->form_id)
             ->where('resort_id', $resort_id)
@@ -1132,7 +1150,7 @@ class ExitClearanceController extends Controller
             ExitClearanceFormResponse::create([
                 'assignment_id'  => $exitClearanceFormAssignment->id,
                 'response_data'  => json_encode($responseData),
-                'submitted_by'   => Auth::guard('resort-admin')->user()->id,
+                'submitted_by'   => optional($this->resort->GetEmployee)->id,   // audit M6 L1: employees.id
                 'submitted_date' => Carbon::now(),
             ]);
         }
@@ -1194,6 +1212,17 @@ class ExitClearanceController extends Controller
             ->where('resort_id', $resort_id)
             ->where('status', '!=', 'Completed')
             ->exists();
+        $hasForms = ExitClearanceFormAssignment::where('emp_resignation_id', $id)
+            ->where('resort_id', $resort_id)
+            ->exists();
+
+        // Rule 9 (audit M6 H1): only an approved resignation, with forms assigned and all done.
+        if ($employeeResignation->status !== 'Approved') {
+            return back()->with('error', 'Only an approved resignation can be marked as completed.');
+        }
+        if (!$hasForms) {
+            return back()->with('error', 'Assign the exit clearance forms before marking it as completed.');
+        }
 
         if (!$hasOpenForms) {
             // Signature snapshot — HR marking exit clearance complete IS the
@@ -1211,21 +1240,16 @@ class ExitClearanceController extends Controller
                 'signed_at' => $signatureFields['timestamp'] ?? null,
             ]);
 
-            // Now that exit clearance is signed off, transition the
-            // employee from 'Offboarding' to 'Terminated'. ProbationController
-            // (and any future resignation-approve flow) should set the
-            // employee to 'Offboarding' on initiation — this is the
-            // counterpart that finalises the lifecycle.
+            // Wave A: open a draft final settlement for HR (once; never blocks the completion).
+            (new \App\Services\FinalSettlementService())->createDraftOnClearance($employeeResignation);
+
+            // Follow-up HR tasks: accommodation decision (never auto-released) + visa deposit refund (W3 hook).
+            \App\Services\PeopleService::onExitClearanceCompleted($employeeResignation);
+
+            // Rule 9 (audit M6 H1/H2): the employee stays Offboarding, with access, until the
+            // last working day; employees:apply-last-working-day then makes them Inactive,
+            // ends access and frees the seat.
             $employee = Employee::find($employeeResignation->employee_id);
-            if ($employee && $employee->status === 'Offboarding') {
-                $employee->update(['status' => 'Terminated']);
-                // Cut off mobile/web API access immediately (S4-01).
-                try {
-                    Common::revokeAllApiTokens($employee->resortAdmin);
-                } catch (\Exception $e) {
-                    \Log::warning('revokeAllApiTokens failed on exit clearance: ' . $e->getMessage());
-                }
-            }
 
             // Auto-generate the Experience Certificate so HR doesn't
             // have to chase the "Issue Certificate" button afterwards
@@ -1297,10 +1321,13 @@ class ExitClearanceController extends Controller
             ->where('type', 'experience')
             ->first();
 
-        if (!$probationLetterTemplate) {
+        // Wave C: an HR-edited letter (from "Draft letter with WAI") needs no saved template.
+        $request->validate(['letter_content' => 'nullable|string|max:100000']);
+        $editedLetter = trim((string) $request->input('letter_content', ''));
+        if (!$probationLetterTemplate && $editedLetter === '') {
             return response()->json([
                 'success' => false,
-                'message' => 'Experience letter template not found for this resort. Please Create a template in experience type.',
+                'message' => 'Experience letter template not found for this organization. Please Create a template in experience type.',
             ]);
         }
 
@@ -1309,73 +1336,14 @@ class ExitClearanceController extends Controller
             ->first();
        
         
-        $type = $probationLetterTemplate->type;
+        $type = $probationLetterTemplate->type ?? 'experience';
 
-        // Compute "Duration of Service" — years & months between joining
-        // and last working day. Falls back to '—' when either date is
-        // missing on the employee record. Used to substitute the literal
-        // "[As per employment records]" string the seeded template still
-        // carries (no placeholder token, just raw text).
-        $duration = '—';
-        if ($employee->joining_date && $employeeResignation->last_working_day) {
-            try {
-                $jd = Carbon::parse($employee->joining_date);
-                $lwd = Carbon::parse($employeeResignation->last_working_day);
-                if ($lwd->greaterThanOrEqualTo($jd)) {
-                    $diff = $jd->diff($lwd);
-                    $parts = [];
-                    if ($diff->y > 0) $parts[] = $diff->y . ' year' . ($diff->y === 1 ? '' : 's');
-                    if ($diff->m > 0) $parts[] = $diff->m . ' month' . ($diff->m === 1 ? '' : 's');
-                    if (empty($parts))    $parts[] = max(1, $diff->d) . ' day' . ($diff->d === 1 ? '' : 's');
-                    $duration = implode(' ', $parts);
-                }
-            } catch (\Throwable $e) { /* leave default */ }
-        }
-
-        $issueDate    = now()->format('d M Y');
-        $joiningDate  = $employee->joining_date
-            ? Carbon::parse($employee->joining_date)->format('d M Y')
-            : '—';
-        $separation   = $employeeResignation->last_working_day
-            ? Carbon::parse($employeeResignation->last_working_day)->format('d M Y')
-            : '—';
-
-        // NOTE on `{{date}}` ambiguity: the seeded template uses `{{date}}`
-        // for BOTH "Date of Joining" and "Issued Date", which means the
-        // joining row ends up showing today's date in older builds. We
-        // resolve it by treating `{{date}}` as the joining date (the more
-        // common HR convention) and adding `{{issue_date}}` for the
-        // signed-off date. Templates that prefer the legacy "today"
-        // meaning should switch to `{{issue_date}}`.
-        $placeholders = [
-            '{{date}}'                => $joiningDate,
-            '{{issue_date}}'          => $issueDate,
-            '{{resort_name}}'         => (string) $resort->resort_name,
-            '{{employee_name}}'       => (string) optional($employee->resortAdmin)->full_name,
-            '{{employee_code}}'       => (string) $employee->Emp_id,
-            '{{Emp_id}}'              => (string) $employee->Emp_id,
-            '{{position_title}}'      => (string) optional($employee->position)->position_title,
-            '{{Department_title}}'    => (string) optional($employee->department)->name,
-            '{{department_name}}'     => (string) optional($employee->department)->name,
-            '{{employment_type}}'     => (string) ($employee->employment_type ?? ''),
-            '{{joining_date}}'        => $joiningDate,
-            '{{last_working_day}}'    => $separation,
-            '{{date_of_separation}}'  => $separation,
-            '{{duration_of_service}}' => $duration,
-        ];
-
-        // Replace the literal "[As per employment records]" placeholder
-        // text that the seeded template still ships with — no Blade
-        // token, just a stand-in note. Anything HR types between square
-        // brackets won't be touched, only the exact phrase.
-        $letterContent = str_replace(
-            '[As per employment records]',
-            $duration,
-            $probationLetterTemplate->content
-        );
-        $letterContent = strtr($letterContent, $placeholders);
+        $letterContent = $editedLetter !== ''
+            ? $editedLetter
+            : $this->mergeExperienceLetter((string) $probationLetterTemplate->content, $employeeResignation, $employee, $resort);
         // Audit run-5: the template and the employee fields go into DomPDF raw — strip scripts/remote tricks.
         $letterContent = \Mews\Purifier\Facades\Purifier::clean($letterContent, 'richtext');
+
 
         // Render the PDF through the shared letterhead wrapper so the
         // resort's configured Letterhead & E-signature is applied at the
@@ -1444,6 +1412,105 @@ class ExitClearanceController extends Controller
         ]);
     }
 
+    /**
+     * Wave C: "Draft letter with WAI" — the experience template (or ExitLetterDraft::DEFAULT_TEMPLATE) merged with the
+     * employee's facts, then AI-polished (POST only, cached by input hash). HR edits it and sends it through
+     * employementCertificate (letter_content), the existing letterhead PDF + email flow.
+     */
+    public function draftLetter(Request $request, $id)
+    {
+        if (!Common::canManageEmployeeRecords()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        $resort_id = (int) $this->resort->resort_id;
+        if (!Common::moduleEnabled($resort_id, 'people')) {
+            return response()->json(['success' => false, 'message' => 'The People module is not enabled for this organization.'], 403);
+        }
+        $employeeResignation = EmployeeResignation::where('id', base64_decode($id))->where('resort_id', $resort_id)->firstOrFail();
+        $employee = Employee::where('id', $employeeResignation->employee_id)->where('resort_id', $resort_id)->firstOrFail();
+        $resort = Resort::findOrFail($resort_id);
+        $template = (string) ProbationLetterTemplate::where('resort_id', $resort_id)->where('type', 'experience')->value('content');
+        $merged = \Mews\Purifier\Facades\Purifier::clean(
+            $this->mergeExperienceLetter($template !== '' ? $template : \App\Services\Ai\ExitLetterDraft::DEFAULT_TEMPLATE, $employeeResignation, $employee, $resort),
+            'richtext'
+        );
+        $fmt = fn ($d) => $d ? Carbon::parse($d)->format('d M Y') : '';
+        $draft = \App\Services\Ai\ExitLetterDraft::polish($resort_id, $merged, [
+            optional($employee->resortAdmin)->full_name, $employee->Emp_id,
+            $fmt($employee->joining_date), $fmt($employeeResignation->last_working_day),
+        ]);
+        return response()->json(['success' => true, 'html' => \Mews\Purifier\Facades\Purifier::clean($draft['html'], 'richtext'), 'ai' => $draft['ai']]);
+    }
+
+    /** Experience / relieving letter merge fields (moved from employementCertificate; also used by draftLetter). */
+    private function mergeExperienceLetter(string $templateContent, $employeeResignation, $employee, $resort): string
+    {
+        // Compute "Duration of Service" — years & months between joining
+        // and last working day. Falls back to '—' when either date is
+        // missing on the employee record. Used to substitute the literal
+        // "[As per employment records]" string the seeded template still
+        // carries (no placeholder token, just raw text).
+        $duration = '—';
+        if ($employee->joining_date && $employeeResignation->last_working_day) {
+            try {
+                $jd = Carbon::parse($employee->joining_date);
+                $lwd = Carbon::parse($employeeResignation->last_working_day);
+                if ($lwd->greaterThanOrEqualTo($jd)) {
+                    $diff = $jd->diff($lwd);
+                    $parts = [];
+                    if ($diff->y > 0) $parts[] = $diff->y . ' year' . ($diff->y === 1 ? '' : 's');
+                    if ($diff->m > 0) $parts[] = $diff->m . ' month' . ($diff->m === 1 ? '' : 's');
+                    if (empty($parts))    $parts[] = max(1, $diff->d) . ' day' . ($diff->d === 1 ? '' : 's');
+                    $duration = implode(' ', $parts);
+                }
+            } catch (\Throwable $e) { /* leave default */ }
+        }
+
+        $issueDate    = now()->format('d M Y');
+        $joiningDate  = $employee->joining_date
+            ? Carbon::parse($employee->joining_date)->format('d M Y')
+            : '—';
+        $separation   = $employeeResignation->last_working_day
+            ? Carbon::parse($employeeResignation->last_working_day)->format('d M Y')
+            : '—';
+
+        // NOTE on `{{date}}` ambiguity: the seeded template uses `{{date}}`
+        // for BOTH "Date of Joining" and "Issued Date", which means the
+        // joining row ends up showing today's date in older builds. We
+        // resolve it by treating `{{date}}` as the joining date (the more
+        // common HR convention) and adding `{{issue_date}}` for the
+        // signed-off date. Templates that prefer the legacy "today"
+        // meaning should switch to `{{issue_date}}`.
+        $placeholders = [
+            '{{date}}'                => $joiningDate,
+            '{{issue_date}}'          => $issueDate,
+            '{{resort_name}}'         => (string) $resort->resort_name,
+            '{{employee_name}}'       => (string) optional($employee->resortAdmin)->full_name,
+            '{{employee_code}}'       => (string) $employee->Emp_id,
+            '{{Emp_id}}'              => (string) $employee->Emp_id,
+            '{{position_title}}'      => (string) optional($employee->position)->position_title,
+            '{{Department_title}}'    => (string) optional($employee->department)->name,
+            '{{department_name}}'     => (string) optional($employee->department)->name,
+            '{{employment_type}}'     => (string) ($employee->employment_type ?? ''),
+            '{{joining_date}}'        => $joiningDate,
+            '{{last_working_day}}'    => $separation,
+            '{{date_of_separation}}'  => $separation,
+            '{{duration_of_service}}' => $duration,
+        ];
+
+        // Replace the literal "[As per employment records]" placeholder
+        // text that the seeded template still ships with — no Blade
+        // token, just a stand-in note. Anything HR types between square
+        // brackets won't be touched, only the exact phrase.
+        $letterContent = str_replace(
+            '[As per employment records]',
+            $duration,
+            $templateContent
+        );
+        $letterContent = strtr($letterContent, $placeholders);
+        return $letterContent;
+    }
+
     public function sendReminder(Request $request, $id)
     {
         // Audit run-3 §5: assigning clearance forms / departure arrangements is HR's.
@@ -1459,10 +1526,10 @@ class ExitClearanceController extends Controller
         $exitClearanceFormAssignments = ExitClearanceFormAssignment::where('emp_resignation_id', $employeeResignation->id)
             ->where('resort_id', $resort_id)
             ->where('status','Pending')
+            ->whereNotNull('assigned_to_id')   // audit M6 L2: nobody to remind
             ->get();
 
         foreach ($exitClearanceFormAssignments as $assignment) {
-            $assignedEmployee = \App\Models\Employee::find($assignment->assigned_to_id);
 
             $message = "📢 Exit Clearance Reminder: Please fill up the exit clearance form for " 
                 . optional($employeeResignation->employee->resortAdmin)->full_name . ".";

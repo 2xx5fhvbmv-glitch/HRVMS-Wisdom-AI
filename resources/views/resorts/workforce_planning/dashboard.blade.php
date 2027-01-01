@@ -1,5 +1,5 @@
 @extends('resorts.layouts.app')
-@section('page_tab_title' ,"Resort Admin Dashboard")
+@section('page_tab_title' ,"Organization Admin Dashboard")
 
 @if ($message = Session::get('success'))
 <div class="alert alert-success">

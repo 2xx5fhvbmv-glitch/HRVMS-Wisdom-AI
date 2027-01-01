@@ -375,7 +375,7 @@
                                 });
                             }
                         }).fail(function(error) {
-                            toastr.error("Something went wrong", "Error", {
+                            toastr.error((error.responseJSON && error.responseJSON.message) || "Something went wrong", "Error", {
                                 positionClass: 'toast-bottom-right'
                             });
                         });

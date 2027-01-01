@@ -23,6 +23,7 @@ use App\Models\GrievanceCommitteeMemberParent;
 use App\Models\GrivanceInvestigationChildModel;
 use App\Models\GrivanceInvestigationModel;
 use App\Models\GrivanceKeyPerson;
+use App\Services\AnonymousGrievance;
 use App\Http\Controllers\Controller;
 use App\Events\ResortNotificationEvent;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -104,7 +105,8 @@ class GrivanceController extends Controller
             // Verify-2 M2: the XHR carried the full model + GetEmployee (name, photo, ...) even when the column
             // showed "Confidential". Send only these fields, and no identity for a confidential ('Yes') or
             // anonymous ('No') submission unless this viewer is in Identity_Disclosed_To.
-            $rows = collect($GrivanceSubmissionModel ?? [])->map(function ($g) use ($assinged_id) {
+            $days = \App\Services\CaseDeadlines::days((int) $this->resort->resort_id);
+            $rows = collect($GrivanceSubmissionModel ?? [])->map(function ($g) use ($assinged_id, $days) {
                 $masked = in_array($g->Grivance_Submission_Type, ['Yes', 'No'], true)
                     && !in_array($assinged_id, $g->Identity_Disclosed_To ?? []);
                 $admin = optional($g->GetEmployee)->resortAdmin;
@@ -117,6 +119,7 @@ class GrivanceController extends Controller
                     'Confidentiality'        => $g->Grivance_Submission_Type === 'Yes' ? 'Confidential'
                                                  : ($g->Grivance_Submission_Type === 'No' ? 'Anonymous' : 'NotApplicable'),
                     'status'                 => $g->status,
+                    'Overdue'                => \App\Services\CaseDeadlines::isOverdue($g, $days),
                     'SentToGM'               => $g->SentToGM,
                     'Gm_Decision'            => $g->Gm_Decision,
                     'created_at'             => $g->getRawOriginal('created_at'),
@@ -156,10 +159,6 @@ class GrivanceController extends Controller
                         return '
                             <div  class="d-flex align-items-center">
                                 '.$string.'
-
-                                <a href="javascript:void(0)" class="btn-tableIcon eb-icon-critical delete-row-btn '.$delete_class.'" data-cat-id="' . e($id) . '">
-                                    <i class="fa-regular fa-trash-can"></i>
-                                </a>
                             </div>';
             })
             ->addColumn('Status', function ($row) {
@@ -173,7 +172,7 @@ class GrivanceController extends Controller
 
     public function CreateGrivance()
     {
-        $page_title="Create Grivanec Submission";
+        $page_title="Create Grievance Submission";
         $GrievanceCategory = GrievanceCategory::where("resort_id",$this->resort->resort_id)->get();
         $GrievanceSubcategory =  GrievanceSubcategory::where('resort_id',$this->resort->resort_id)->get();
         $Employee =  Employee::with(['resortAdmin'])->where('resort_id',$this->resort->resort_id)->get();
@@ -233,12 +232,32 @@ class GrivanceController extends Controller
 
     public function GrievanceSubmiteStore(Request $request)
     {
+        // Audit 2026-12-23 M2: nothing was validated — another organization's category id, no sub category (the
+        // case page then 404s on its inner join), any file type/size. Same fields the form marks required.
+        $resortId = $this->resort->resort_id;
+        $anonymous = $request->Confidential != 'option1' && $request->Anonymous == 'option2';
+        $validator = Validator::make($request->all(), [
+            'Grivance_Cat_id'                   => ['required', \Illuminate\Validation\Rule::exists('grievance_categories', 'id')->where('resort_id', $resortId)],
+            'Grivance_Sub_cat'                  => ['required', \Illuminate\Validation\Rule::exists('grievance_subcategories', 'id')->where('resort_id', $resortId)->where('Grievance_Cat_id', $request->Grivance_Cat_id)],
+            'Employee_id'                       => [$anonymous ? 'nullable' : 'required', 'string'],
+            'date'                              => ['required', 'string', 'max:30'],
+            'Grivance_description'              => ['required', 'string', 'max:10000'],
+            'Grivance_Eexplination_description' => ['required', 'string', 'max:10000'],
+            'location'                          => ['nullable', 'string', 'max:255'],
+            'witness_id'                        => ['nullable', 'array'],
+            'Attachments'                       => ['nullable', 'array'],
+            'Attachments.*'                     => ['file', 'mimes:png,jpg,jpeg,gif,svg,webp,heic,heif,pdf', 'max:5120'],
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
         // Neither the grievant nor any witness id was ever checked against
         // the caller's resort — any employee id from any resort could be
         // written in here (the actual storage-side mechanism behind
         // cross-resort witnesses/grievants showing up).
-        $employeeId = base64_decode($request->Employee_id);
-        if (!Employee::where('id', $employeeId)->where('resort_id', $this->resort->resort_id)->exists()) {
+        // N6: an anonymous case never stores who it is from, whatever the browser sent.
+        $employeeId = $anonymous ? null : base64_decode($request->Employee_id);
+        if (!$anonymous && !Employee::where('id', $employeeId)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid employee.'], 422);
         }
         $witnessIds = [];
@@ -267,6 +286,10 @@ class GrivanceController extends Controller
         }
 
 
+        // M2 / C2: the case row, its files and witnesses are one write; the case number is taken under a lock
+        // inside it (Common::getGriveanceID).
+        DB::beginTransaction();
+        try {
         $GrivanceSubmission = GrivanceSubmissionModel::create([
                                             "Grivance_id"=>Common::getGriveanceID(),
                                             'Grivance_Cat_id'=>$request->Grivance_Cat_id,
@@ -285,7 +308,12 @@ class GrivanceController extends Controller
 
         $Path = $path."/".$this->resort->resort->resort_id."/".$GrivanceSubmission->Grivance_id;
 
-        if($request->hasFile('Attachments'))
+        $caseCode = $anonymous ? AnonymousGrievance::issueCode($GrivanceSubmission) : null;
+        if ($anonymous && $request->hasFile('Attachments')) {
+            GrivanceSubmissionModel::where('id', $GrivanceSubmission->id)->toBase()
+                ->update(['Attachements' => AnonymousGrievance::storeFiles($request->file('Attachments'), $Path)]);
+        }
+        elseif($request->hasFile('Attachments'))
         {
             $collection =array();
             foreach($request->Attachments as $file)
@@ -299,6 +327,25 @@ class GrivanceController extends Controller
         }
         foreach ($witnessIds as $witnessId) {
             GrivanceSubmissionWitness::create(["Witness_id" => $witnessId,"G_S_Parent_id" => $GrivanceSubmission->id,'Wintness_Status'=>'Active']);
+        }
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('Grievance submission failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'error' => 'Failed to submit the grievance.'], 500);
+        }
+
+        // Audit 2026-12-23 M3: filed from the portal in someone else's name (created_by keeps the real author) —
+        // tell that employee, unless it was filed anonymously (rule 10: nothing goes back to an anonymous filer).
+        $filerEmployeeId = optional($this->resort->GetEmployee)->id;
+        if ((int) $filerEmployeeId !== (int) $employeeId && $Grivance_Submission_Type !== 'No') {
+            try {
+                Common::notifyEmployees($resortId, [$employeeId], 'Grievance Filed For You',
+                    'Grievance ' . $GrivanceSubmission->Grivance_id . ' was filed on your behalf by ' . trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? '')) . '.',
+                    'Grievance And Disciplinery ', $GrivanceSubmission->id);
+            } catch (\Exception $e) {
+                \Log::warning('Grievance on-behalf notification failed: ' . $e->getMessage());
+            }
         }
 
         // Web submission path never notified HR at all (mobile's
@@ -324,8 +371,17 @@ class GrivanceController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Grievance Created Successfully',
-        ], 200);
+        ] + ($caseCode ? ['case_code' => $caseCode] : []), 200);
     }
+    /** N6: the status of an anonymous case, for whoever holds its code. Nothing about the asker is kept. */
+    public function anonymousStatus(Request $request)
+    {
+        $status = AnonymousGrievance::status((int) $this->resort->resort_id, $request->input('code'));
+        return $status
+            ? response()->json(['success' => true, 'data' => $status])
+            : response()->json(['success' => false, 'message' => 'No anonymous grievance was found for this code.'], 404);
+    }
+
     public function InvestigationReport($id)
     {        
         
@@ -352,15 +408,15 @@ class GrivanceController extends Controller
         {
         
         }
-        $Grivance_Parent = GrivanceSubmissionModel::join('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
-                        ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
-                        ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
-                        ->join('resort_positions as t4',"t4.id","=","t1.Position_id")
+        $Grivance_Parent = GrivanceSubmissionModel::leftJoin('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
+                        ->leftJoin('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
+                        ->leftJoin('resort_departments as t3',"t3.id","=","t1.Dept_id")
+                        ->leftJoin('resort_positions as t4',"t4.id","=","t1.Position_id")
                         ->join('grievance_subcategories as t6',"t6.id","=","grivance_submission_models.Grivance_Sub_cat")
                         ->join('grievance_categories as t7',"t7.id","=","grivance_submission_models.Grivance_Cat_id")
 
                         ->leftjoin('action_stores as t5',"t5.id","=","grivance_submission_models.action_taken")
-                        ->where("t1.resort_id",$this->resort->resort_id)
+                        ->where("grivance_submission_models.resort_id",$this->resort->resort_id)
                         ->where("grivance_submission_models.id",$id)
                         ->first(['t7.Category_Name as CatName','t6.Sub_Category_Name as SubCatName','t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t2.gender','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
             if (!$Grivance_Parent) {
@@ -409,7 +465,7 @@ class GrivanceController extends Controller
         // a committee has been assigned, only its own members may see or
         // edit Assign To / investigation dates / findings.
         $isCommitteeMember = true;
-        if ($Grivance_Parent->Assigned !== 'No' && !empty($GrivanceInvestigationModel->Committee_id)) {
+        if ($Grivance_Parent->Assigned !== 'No' && !empty($GrivanceInvestigationModel->Committee_id) && !Common::isGrievanceHR()) {
             $isCommitteeMember = in_array($GrivanceInvestigationModel->Committee_id, Common::PartOfCommitteeMember($assinged_id, $this->resort->resort_id));
         }
         return view('resorts.GrievanceAndDisciplinery.grivance.investigationreport',compact('auth_id','GrivanceKeys','canViewIdentity','EveidanceFilePath','investigationFileLinks','GrivanceInvestigationModel','flag','GrivanceSubmissionHistory','ActionStore','FilePath','page_title','Grivance_Parent','GrievanceCommitteeMemberParent','path','isCommitteeMember'));
@@ -436,6 +492,13 @@ class GrivanceController extends Controller
             || ($request->flag == "AssignToComittee" && !Common::isGrievanceHR())
             || (!in_array($request->flag, ["AssignToComittee", "EditModeForCommittee"], true) && !($isGm && $grievance->SentToGM === 'Yes'))) {
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        // Audit 2026-12-23 H5 (rule 2): a closed case is locked — no re-assigning, findings, status change or decision.
+        // The GM still decides an escalation that was sent up when the case was closed (status + approval_request
+        // in one save); that decision is the last step, not an edit.
+        $isGmDecision = !in_array($request->flag, ["AssignToComittee", "EditModeForCommittee"], true);
+        if (in_array($grievance->status, ['resolved', 'rejected'], true) && !$isGmDecision) {
+            return response()->json(['success' => false, 'message' => 'This grievance is closed and can no longer be changed.'], 422);
         }
 
         if($request->flag =="AssignToComittee")
@@ -466,11 +529,20 @@ class GrivanceController extends Controller
             if (!GrievanceCommitteeMemberParent::where('id', $committee_ids)->where('resort_id', $this->resort->resort_id)->exists()) {
                 return response()->json(['success' => false, 'message' => 'Committee not found.'], 404);
             }
+            // Audit 2026-12-23 H6 (rule 3): the complainant can never sit on their own case's committee.
+            if ($grievance->Employee_id && GrievanceCommitteeMemberChild::where('Parent_id', $committee_ids)->where('Committee_Member_Id', $grievance->Employee_id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'The employee who raised this grievance is a member of that committee. Choose another committee.'], 422);
+            }
 
             DB::beginTransaction();
             try
             {
-                    GrivanceInvestigationModel::create(['resort_id'=>$this->resort->resort_id,'Grievance_s_id'=>$id,'Committee_id'=> $committee_ids]);
+                    // Audit 2026-12-23 M1: one investigation record per case — a re-assignment moves it to the new
+                    // committee (was a second row, while the edit check kept reading the first one).
+                    GrivanceInvestigationModel::updateOrCreate(
+                        ['resort_id' => $this->resort->resort_id, 'Grievance_s_id' => $id],
+                        ['Committee_id' => $committee_ids]
+                    );
                     GrivanceSubmissionModel::where('id',$id)->update(['Assigned'=>"Yes",'Committee_id'=>$committee_ids,'status'=>"in_review",]);
                     DB::commit();
                     $grievant_committee = GrievanceCommitteeMemberChild::where('Parent_id',$committee_ids)->get();
@@ -504,7 +576,8 @@ class GrivanceController extends Controller
             // check as InvestigationReport() gates the view with.
             $callerEmployeeId = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id : 0;
             $investigation = GrivanceInvestigationModel::where('Grievance_s_id', $id)->where('resort_id', $this->resort->resort_id)->first();
-            if ($grievance->Assigned !== 'No' && !empty($investigation->Committee_id)) {
+            // HR closes the case (rule 1), so HR acts on it without sitting on the committee.
+            if ($grievance->Assigned !== 'No' && !empty($investigation->Committee_id) && !Common::isGrievanceHR()) {
                 $memberOfCommittees = Common::PartOfCommitteeMember($callerEmployeeId, $this->resort->resort_id);
                 if (!in_array($investigation->Committee_id, $memberOfCommittees)) {
                     return response()->json(['success' => false, 'message' => 'You are not part of the assigned investigation committee for this grievance.'], 403);
@@ -515,6 +588,22 @@ class GrivanceController extends Controller
             // $gr_investigation->investigation_files on a null object.
             if (!$investigation) {
                 return response()->json(['success' => false, 'message' => 'No investigation record found for this grievance yet.'], 422);
+            }
+            // Audit 2026-12-23 H4 (rule 1) + H5: the committee recommends, HR closes — resolving or rejecting the
+            // case is HR's; and the status must be one of the four real ones (was any text).
+            $statusValidator = Validator::make($request->all(), [
+                'STATUS'                       => ['nullable', 'in:pending,in_review,resolved,rejected'],
+                'inves_find_recommendations'   => ['required', 'array', 'min:1'],
+                'inves_find_recommendations.*' => ['required', 'string'],
+            ]);
+            if ($statusValidator->fails()) {
+                return response()->json(['success' => false, 'errors' => $statusValidator->errors()], 422);
+            }
+            // "Resolved — Send To HR" (DeliverToHr) stays the committee's: it is the hand-over to HR, not a close.
+            $closes = $request->outcome_type === 'Resolved'
+                || in_array($request->STATUS, ['resolved', 'rejected'], true);
+            if ($closes && !Common::isGrievanceHR()) {
+                return response()->json(['success' => false, 'message' => 'Only HR can close or reject a grievance. Record your findings and HR will close it.'], 403);
             }
 
             // The form's own accept/data-parsley-fileextension attributes
@@ -628,7 +717,7 @@ class GrivanceController extends Controller
             } else {
                 $SentToGm = ($request->approval_request == "on") ? "Yes" : "No";
                 GrivanceSubmissionModel::where('id', $id)->update([
-                    'status' => $request->STATUS,
+                    'status' => $request->STATUS ?: $grievance->status,
                     'action_taken' => base64_decode($request->action_taken),
                     'SentToGM' => $SentToGm,
                     'outcome_type' => $request->outcome_type
@@ -680,16 +769,16 @@ class GrivanceController extends Controller
             foreach($request->inves_find_recommendations as $key => $value) {
                 GrivanceInvestigationChildModel::create([
                     'investigation_p_id' => $investigation_id, 
-                    'follow_up_action' => $request->follow_up_action[$key],
-                    'follow_up_description' => $request->follow_up_description[$key],
+                    'follow_up_action' => $request->follow_up_action[$key] ?? null,
+                    'follow_up_description' => $request->follow_up_description[$key] ?? null,
                     // S2-04/PF-06: genuinely CKEditor rich text — sanitize
                     // instead of escaping so formatting survives while
                     // script/on*/javascript: payloads don't. Same fix as
                     // DisciplinaryController's sibling save path (invariant #7).
                     'inves_find_recommendations' => \Mews\Purifier\Facades\Purifier::clean($value, 'richtext'),
-                    'investigation_stage' => $request->investigation_stage[$key],
+                    'investigation_stage' => $request->investigation_stage[$key] ?? null,
                     'Committee_member_id' => $assinged_id,
-                    'resolution_note' => $request->resolution_note[$key],
+                    'resolution_note' => $request->resolution_note[$key] ?? null,
                 ]);
             }
                          
@@ -711,6 +800,15 @@ class GrivanceController extends Controller
         }
         else
         {
+            // Audit 2026-12-23 M5: the decision is one of the two the GM screen offers; a rejection needs its reason.
+            $gmValidator = Validator::make($request->all(), [
+                'Gm_Decision'      => ['required', 'in:Approved,Rejected'],
+                'Rejection_reason' => ['nullable', 'required_if:Gm_Decision,Rejected', 'string', 'max:5000'],
+                'Gm_Resoan'        => ['nullable', 'string', 'max:5000'],
+            ]);
+            if ($gmValidator->fails()) {
+                return response()->json(['success' => false, 'errors' => $gmValidator->errors()], 422);
+            }
             DB::beginTransaction();
             try
             {
@@ -751,7 +849,7 @@ class GrivanceController extends Controller
                 \Log::emergency("File: " . $e->getFile());
                 \Log::emergency("Line: " . $e->getLine());
                 \Log::emergency("Message: " . $e->getMessage());
-            
+                return response()->json(['success' => false, 'error' => 'Failed to save the GM decision.'], 500);
             }
         }
     }
@@ -780,14 +878,14 @@ class GrivanceController extends Controller
             // ->where("t1.resort_id",$this->resort->resort_id)
             // ->where("grivance_submission_models.id",$id)
             // ->first(['t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
-            $Grivance_Parent = GrivanceSubmissionModel::join('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
-                                                        ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
-                                                        ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
-                                                        ->join('resort_positions as t4',"t4.id","=","t1.Position_id")
+            $Grivance_Parent = GrivanceSubmissionModel::leftJoin('employees as t1',"t1.id","=","grivance_submission_models.Employee_id")
+                                                        ->leftJoin('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
+                                                        ->leftJoin('resort_departments as t3',"t3.id","=","t1.Dept_id")
+                                                        ->leftJoin('resort_positions as t4',"t4.id","=","t1.Position_id")
                                                         ->join('grievance_subcategories as t6',"t6.id","=","grivance_submission_models.Grivance_Sub_cat")
                                                         ->join('grievance_categories as t7',"t7.id","=","grivance_submission_models.Grivance_Cat_id")
                                                         ->leftjoin('action_stores as t5',"t5.id","=","grivance_submission_models.action_taken")
-                                                        ->where("t1.resort_id",$this->resort->resort_id)
+                                                        ->where("grivance_submission_models.resort_id",$this->resort->resort_id)
                                                         ->where("grivance_submission_models.id",$id)
                                                         ->first(['t7.Category_Name as CatName','t6.Sub_Category_Name as SubCatName','t5.ActionName','t2.personal_phone','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t2.gender','grivance_submission_models.*','t3.name as DepartmentName','t4.position_title as PositiontName']);
 
@@ -909,10 +1007,17 @@ class GrivanceController extends Controller
         if (!$parent_id) {
             return response()->json(['success' => false, 'message' => 'Grievance not found.'], 404);
         }
+        // Audit 2026-12-23 H10 (rule 8): no statements on a closed case, and a witness who already submitted is
+        // never reset to Requested (their statement is locked).
+        if (in_array($parent_id->status, ['resolved', 'rejected'], true)) {
+            return response()->json(['success' => false, 'message' => 'This grievance is closed. Statements can no longer be requested.'], 422);
+        }
         $parent_id->RequestforStatment = 'Yes';
         $parent_id ->save();
-        $witness = GrivanceSubmissionWitness::where("G_S_Parent_id",$parent_id->id)->update(['status'=>"Requested"]);
-        $witness = GrivanceSubmissionWitness::where("G_S_Parent_id",$parent_id->id)->get();
+        $pending = fn () => GrivanceSubmissionWitness::where("G_S_Parent_id",$parent_id->id)
+            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', '!=', 'Submitted'));
+        $pending()->update(['status'=>"Requested"]);
+        $witness = $pending()->get();
         foreach($witness as $g)
         {
             $msg = 'Please Give Your Statement for a grievance case No.'.$id;
@@ -969,11 +1074,11 @@ class GrivanceController extends Controller
     
                                         
             $GrivanceSubmissionModel = GrivanceSubmissionModel::
-            join('employees as t1', 't1.id', '=', 'grivance_submission_models.Employee_id')
-            ->join('resort_admins as t2', 't2.id', '=', 't1.Admin_Parent_id')
-            ->join('resort_departments as t3', 't3.id', '=', 't1.Dept_id')
+            leftJoin('employees as t1', 't1.id', '=', 'grivance_submission_models.Employee_id')
+            ->leftJoin('resort_admins as t2', 't2.id', '=', 't1.Admin_Parent_id')
+            ->leftJoin('resort_departments as t3', 't3.id', '=', 't1.Dept_id')
             ->leftJoin('resort_sections as t4', 't4.id', '=', 't1.Section_id') // corrected join
-            ->join('resort_positions as t5', 't5.id', '=', 't1.Position_id')
+            ->leftJoin('resort_positions as t5', 't5.id', '=', 't1.Position_id')
             ->join('grievance_categories as t6', 't6.id', '=', 'grivance_submission_models.Grivance_Cat_id')
             ->where('grivance_submission_models.status', 'resolved')
             ->where('grivance_submission_models.resort_id', $this->resort->resort_id)
@@ -1066,36 +1171,12 @@ class GrivanceController extends Controller
         if (!Common::isDisciplinaryHR()) {
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
-
-       
-            $id = base64_decode($id);
-
-            $grievance = GrivanceSubmissionModel::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
-            if (!$grievance) {
-                abort(404);
-            }
-            $id = $grievance->id;
-
-            DB::beginTransaction();
-            try
-            {
-
-
-                    $grievance->delete();   // soft delete
-                DB::commit();
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Grievance Deleted Successfully',
-                ], 200);
-            }
-            catch (\Exception $e)
-            {
-                DB::rollBack();
-                \Log::emergency("File: " . $e->getFile());
-                \Log::emergency("Line: " . $e->getLine());
-                \Log::emergency("Message: " . $e->getMessage());
-                return response()->json(['error' => 'Failed to Delete Grievance '], 500);
-            }
+        // Audit 2026-12-23 C2 / rule 9: a filed case is never deleted — it is closed or rejected and stays as
+        // the record (deleting the newest one also re-issued its case number and blocked every new filing).
+        return response()->json([
+            'success' => false,
+            'message' => 'A grievance case cannot be deleted. Close or reject it instead; it stays as the record.',
+        ], 422);
     }
 
     public function downloadGrievanceReportPdf($id)

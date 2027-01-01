@@ -32,12 +32,14 @@ class OccupancyController extends Controller
     {
         // Validate incoming request
         //   dd($request->all());
+        // WFP audit M3 (rule 6): a real date, 0-100%, room counts 0 or more and occupied never above total.
         $validator = Validator::make($request->all(),[
-            'occupancydate' => 'required|max:255',
-            'occupancyinPer' => 'required|max:50',
-            // 'occupancytotalRooms' => '|max:50',
-            // 'occupancyOccupiedRooms' => 'required|max:50',
+            'occupancydate' => 'required|date',
+            'occupancyinPer' => 'required|numeric|between:0,100',
+            'occupancytotalRooms' => 'nullable|integer|min:0|required_with:occupancyOccupiedRooms',
+            'occupancyOccupiedRooms' => 'nullable|integer|min:0|lte:occupancytotalRooms',
         ], [
+            'occupancyOccupiedRooms.lte' => 'Occupied rooms cannot be more than the total rooms.',
             'occupancydate.required' => 'The occupancy date is required.',
             'occupancyinPer.required' => 'The occupancy percentage is required.',
             // 'occupancytotalRooms.required' => 'The total number of rooms is required.',
@@ -54,8 +56,11 @@ class OccupancyController extends Controller
                 'occupancydate' => date("Y-m-d", strtotime($request->occupancydate)) // Unique attribute to identify the record
             ],
             [
-                'occupancydate' => date("y-m-d", strtotime($request->occupancydate)), //$request->occupancydate,
-                'occupancyinPer' => $request->occupancyinPer,
+                'occupancydate' => date("Y-m-d", strtotime($request->occupancydate)), // L2: was "y-m-d" (two-digit year)
+                // M3: with room counts the percentage comes from them, not from the typed value.
+                'occupancyinPer' => ($request->filled('occupancytotalRooms') && (int) $request->occupancytotalRooms > 0 && $request->filled('occupancyOccupiedRooms'))
+                    ? round($request->occupancyOccupiedRooms / $request->occupancytotalRooms * 100, 2)
+                    : $request->occupancyinPer,
                 'resort_id' => $this->Authdata->resort_id,
                 'occupancytotalRooms' => $request->occupancytotalRooms,
                 'occupancyOccupiedRooms' => $request->occupancyOccupiedRooms
@@ -84,6 +89,11 @@ class OccupancyController extends Controller
     public function getOccupancyData(Request $request)
     {
         // Retrieve the direction (next or previous) and the current date
+        // WFP audit L1: an unknown direction or date was an "Undefined variable $date" 500.
+        $v = Validator::make($request->all(), ['direction' => 'required|in:next,previous', 'currentDate' => 'required|date']);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'message' => $v->errors()->first()], 422);
+        }
         $direction = $request->input('direction');
         $currentDate = $request->input('currentDate');
 
@@ -104,7 +114,8 @@ class OccupancyController extends Controller
         {
             $array['date']=date('d M Y',strtotime($occupancyData->occupancydate));
             $array['occupancyPercentage']=$occupancyData->occupancyinPer;
-            $array['roomsAvailable']=$occupancyData->occupancyOccupiedRooms;
+            // L1: available = total - occupied, as storeOccupancy() returns (was the occupied count).
+            $array['roomsAvailable']=(int) $occupancyData->occupancytotalRooms - (int) $occupancyData->occupancyOccupiedRooms;
         }
         if ($occupancyData) {
             return response()->json([
@@ -240,9 +251,19 @@ class OccupancyController extends Controller
     }
     public function storeBulkOccupancy(Request $request)
     {
+        // WFP audit M3 (rule 6): real dates and 0-100% (was: no checks; 'not-a-date' saved as 0000-00-00, -50%).
+        $v = Validator::make($request->all(), [
+            'dates' => 'required|array|min:1',
+            'dates.*' => 'required|date',
+            'occupancy_percentage' => 'required|numeric|between:0,100',
+        ]);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'msg' => $v->errors()->first()], 422);
+        }
         try {            
             // Insert or update occupancy data in bulk
             foreach ($request['dates'] as $date) {
+                $date = date('Y-m-d', strtotime($date));
                 DB::table('occuplanies')->updateOrInsert(
                     ['resort_id' => $this->Authdata->resort_id, 'occupancydate' => $date],
                     [

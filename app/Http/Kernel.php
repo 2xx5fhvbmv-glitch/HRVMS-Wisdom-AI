@@ -65,6 +65,7 @@ class Kernel extends HttpKernel
             // employee on the same resort's shared/NAT'd WiFi drew from ONE
             // bucket collectively. Named limiter below keys by the
             // authenticated employee instead (see RouteServiceProvider).
+            \App\Http\Middleware\LogSlowApiRequests::class, // slow-api-*.log: routes over SLOW_API_MS, with query counts
             'throttle:mobile-api',
             \App\Http\Middleware\ApiResultKeys::class,   // every JSON answer carries both `success` and `status` (mobile QA #18)
             \Illuminate\Routing\Middleware\SubstituteBindings::class,
@@ -106,6 +107,7 @@ class Kernel extends HttpKernel
         'ld.manager' => \App\Http\Middleware\EnsureLDManagerAccess::class,
         'sos.manager' => \App\Http\Middleware\EnsureSOSSecurityManagerAccess::class,
         'sos.security' => \App\Http\Middleware\EnsureSOSSecurityStaffAccess::class,
+        'log.old.url' => \App\Http\Middleware\LogOldApiUrl::class,
         // Same class as sos.manager (Security Manager is one real-world
         // role used by both the SOS and Island Pass/Boarding Pass modules)
         // — a second, module-neutral alias so a boarding-pass route doesn't
@@ -115,6 +117,7 @@ class Kernel extends HttpKernel
         'visa.access' => \App\Http\Middleware\EnsureVisaAccess::class,
         'visa.write' => \App\Http\Middleware\EnsureVisaWriteAccess::class,
         'accommodation.hr' => \App\Http\Middleware\EnsureAccommodationHRAccess::class,
+        'api.module' => \App\Http\Middleware\EnsureResortModuleEnabled::class,
 
 
 

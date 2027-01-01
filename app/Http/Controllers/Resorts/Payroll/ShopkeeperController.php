@@ -110,6 +110,8 @@ class ShopkeeperController extends Controller
             }
 
             return datatables()->of($tableData)
+            // Shop QA M5: new photos are StorageHelper paths, older ones bare file names.
+            ->addColumn('photo_url', fn ($row) => $row->profile_photo ? $row->profilePhotoUrl() : null)
             // One combined Action column (View / Edit / Delete icon buttons)
             // instead of the old separate "view_more" text-button column —
             // presentation only, same $row->id driving every link/attribute.
@@ -119,7 +121,8 @@ class ShopkeeperController extends Controller
                 $viewBtn = '<a href="' . $viewUrl . '" class="sk-ico view" title="View"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg></a>';
                 $editBtn = $edit_class === 'd-none' ? '' : '<button type="button" class="sk-ico edit edit-row-btn" title="Edit" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg></button>';
                 $delBtn = $delete_class === 'd-none' ? '' : '<button type="button" class="sk-ico del delete-row-btn" title="Delete" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg></button>';
-                return '<div class="sk-acts">' . $viewBtn . $editBtn . $delBtn . '</div>';
+                $switchBtn = $edit_class === 'd-none' ? '' : '<button type="button" class="sk-ico switch-row-btn" title="' . ($row->is_active ? 'Switch off' : 'Switch on') . '" data-active="' . (int) $row->is_active . '" data-shopkeeper-id="' . $id . '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0"/></svg></button>';
+                return '<div class="sk-acts">' . $viewBtn . $editBtn . $switchBtn . $delBtn . '</div>';
             })
             // escapeColumns(['action']) previously meant "escape (break)
             // the action column's HTML" — yajra's default is '*' (escape
@@ -162,8 +165,9 @@ class ShopkeeperController extends Controller
         // Compare against the same normalized form now being stored below —
         // otherwise a differently-cased duplicate ("John@Example.com" vs a
         // stored "john@example.com") would slip past this check.
-        $check = Shopkeeper::where('resort_id', $resort_id)
-            ->where('email', strtolower(trim($request->email)))
+        // QA L1: shopkeepers.email is unique across every organization (DB key) — check globally,
+        // case-insensitively, instead of hitting the unique key with a 500.
+        $check = Shopkeeper::whereRaw('LOWER(email) = ?', [strtolower(trim($request->email))])
             ->first();
         if($check) {
             return response()->json(['success' => false, 'msg' => 'Shopkeeper with this email already exists.']);
@@ -221,6 +225,10 @@ class ShopkeeperController extends Controller
             'contact_no' => 'required|string|regex:/^\+?[0-9]{7,15}$/',
         ]);
 
+        if (Shopkeeper::whereRaw('LOWER(email) = ?', [strtolower(trim($request->input('email')))])->where('id', '!=', $shopkeeper->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Shopkeeper with this email already exists.']);
+        }
+
         try {
             // Update the division's attributes
             $shopkeeper->name = $request->input('name');
@@ -245,6 +253,20 @@ class ShopkeeperController extends Controller
         }
     }
 
+    /** Shop N5: a switched-off shopkeeper can't sign in or sell. Purchases stay and are still deducted. */
+    public function switchActive(Request $request, $id)
+    {
+        if (Common::checkRouteWisePermission('shopkeepers.create', config('settings.resort_permissions.edit')) == false) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+        }
+        $request->validate(['active' => 'required|boolean']);
+        $shopkeeper = Shopkeeper::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        $shopkeeper->is_active = $request->boolean('active');
+        $shopkeeper->save();
+
+        return response()->json(['success' => true, 'message' => $shopkeeper->is_active ? 'Shopkeeper switched on.' : 'Shopkeeper switched off. They can no longer sign in or sell.']);
+    }
+
     public function destroy($id)
     {
         // Was ungated — same gap as inlineUpdate() above, matched to the
@@ -255,7 +277,11 @@ class ShopkeeperController extends Controller
 
         try {
             $shopkeeper = Shopkeeper::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
-            $shopkeeper->delete();  // Soft delete if you're using soft deletes, otherwise use forceDelete()
+            // Shop rule 7 / QA H3: never erase a shopkeeper with purchases (they may still be owed and deducted).
+            if (Payment::where('shopkeeper_id', $shopkeeper->id)->exists()) {
+                return response()->json(['success' => false, 'message' => 'This shopkeeper has purchases, so they cannot be deleted. Switch them off instead.']);
+            }
+            $shopkeeper->delete();
 
             return response()->json(['success' => true, 'message' => 'Shopkeeper deleted successfully.']);
         } catch (\Exception $e) {
@@ -299,23 +325,28 @@ class ShopkeeperController extends Controller
         // only ever saw the 1 that happened to land in the current month.
         $startDate = null;
         $endDate = null;
+        // QA L3: the year is selectable (was always the current year).
+        $year = $request->filled('year') ? (int) $request->year : now()->year;
         if ($request->filled('month')) {
-            $monthDate = Carbon::createFromDate(now()->year, (int) $request->month, 1);
+            $monthDate = Carbon::createFromDate($year, (int) $request->month, 1);
             $startDate = $monthDate->copy()->startOfMonth()->format('Y-m-d');
             $endDate = $monthDate->copy()->endOfMonth()->format('Y-m-d');
+        } elseif ($request->filled('year')) {
+            $startDate = $year . '-01-01';
+            $endDate = $year . '-12-31';
         }
 
         // Only approved consent: Consented, Paid, Partial Paid (exclude Pending Consent, Rejected, Pending)
         $tableData = Payment::join('employees as e', 'e.id', '=', 'payments.emp_id')
             ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-            ->join('products as p', 'p.id', '=', 'payments.product_id')
+            ->leftJoin('products as p', 'p.id', '=', 'payments.product_id')
             ->where('payments.shopkeeper_id', $shopkeeper->id)
             ->whereIn('payments.status', ['Consented', 'Paid', 'Partial Paid']);
 
         if ($searchTerm) {
             $tableData->where(function ($query) use ($searchTerm) {
-                $query->where('p.price', 'LIKE', "%{$searchTerm}%")
-                    ->orWhere('p.name', 'LIKE', "%{$searchTerm}%")
+                $query->where('payments.price', 'LIKE', "%{$searchTerm}%")
+                    ->orWhere('payments.product_name', 'LIKE', "%{$searchTerm}%")
                     ->orWhere('payments.quantity', 'LIKE', "%{$searchTerm}%")
                     ->orWhere('ra.first_name', 'LIKE', "%{$searchTerm}%")
                     ->orWhere('ra.last_name', 'LIKE', "%{$searchTerm}%")
@@ -334,13 +365,15 @@ class ShopkeeperController extends Controller
         // "Payable" means still owed — Paid rows are already settled and
         // must not count toward it (the table above still lists them for
         // history; only this total excludes them).
+        // QA L3 / C1: the amount still owed (price - cash - payroll - settled), in each purchase's own currency.
         $usdToMvrRate = Common::getUsdToMvrRate();
         $totalAmount = (clone $tableData)
             ->where('payments.status', '!=', 'Paid')
-            ->select('payments.price', 'p.currency_type')
+            ->select('payments.price', 'payments.cash_paid', 'payments.payroll_deducted', 'payments.settled_amount', 'payments.currency')
             ->get()
             ->sum(function ($row) use ($usdToMvrRate) {
-                return $row->currency_type === 'MVR' ? ($row->price / $usdToMvrRate) : $row->price;
+                $owed = max(0, $row->price - $row->cash_paid - $row->payroll_deducted - $row->settled_amount);
+                return Payment::toUsd($owed, $row->currency, $usdToMvrRate);
             });
 
         $tableData = $tableData->orderBy('payments.updated_at', 'DESC')
@@ -349,8 +382,8 @@ class ShopkeeperController extends Controller
                 'ra.first_name',
                 'ra.last_name',
                 'e.Emp_id',
-                'p.name as product_name',
-                'p.currency_type as product_currency_type',
+                DB::raw('COALESCE(payments.product_name, p.name) as product_name'),
+                'payments.currency as product_currency_type',
                 'e.Admin_Parent_id',
             ])
             ->get();
@@ -428,10 +461,14 @@ class ShopkeeperController extends Controller
 
         $startDate = null;
         $endDate = null;
+        $year = $request->filled('year') ? (int) $request->query('year') : now()->year;
         if ($request->filled('month')) {
-            $monthDate = Carbon::createFromDate(now()->year, (int) $request->query('month'), 1);
+            $monthDate = Carbon::createFromDate($year, (int) $request->query('month'), 1);
             $startDate = $monthDate->copy()->startOfMonth()->format('Y-m-d');
             $endDate = $monthDate->copy()->endOfMonth()->format('Y-m-d');
+        } elseif ($request->filled('year')) {
+            $startDate = $year . '-01-01';
+            $endDate = $year . '-12-31';
         }
         $searchTerm = $request->query('search_term');
 
@@ -443,9 +480,13 @@ class ShopkeeperController extends Controller
 
     public function bulkUpdatePaymentStatus(Request $request)
     {
+        // Shop rule 4 / QA H2: HR "Settle" records the amount (the outstanding balance), how it was
+        // settled and a note; Paid follows from cash + payroll + settled covering the price.
         $request->validate([
             'payment_ids' => 'required|array',
             'payment_ids.*' => 'required|integer|exists:payments,id',
+            'settle_method' => 'required|in:Cash at office,Bank transfer,Written off,Other',
+            'settle_note' => 'required|string|max:500',
         ]);
 
         if (!$this->canUpdatePaymentStatus()) {
@@ -461,30 +502,59 @@ class ShopkeeperController extends Controller
             ->with(['shopKeeper', 'employee.resortAdmin'])
             ->get();
 
-        $updated = Payment::whereIn('id', $request->payment_ids)
-            ->whereHas('shopKeeper', fn ($q) => $q->where('resort_id', $resort_id))
-            ->whereIn('status', ['Consented', 'Partial Paid'])
-            ->update(['status' => 'Paid']);
+        $updated = 0;
+        DB::transaction(function () use ($payments, $request, &$updated) {
+            foreach ($payments as $p) {
+                $row = Payment::whereKey($p->id)->whereIn('status', ['Consented', 'Partial Paid'])->lockForUpdate()->first();
+                if (!$row) {
+                    continue;
+                }
+                $owed = max(0, round($row->price - $row->cash_paid - $row->payroll_deducted - $row->settled_amount, 2));
+                $row->settled_amount = round((float) $row->settled_amount + $owed, 2);
+                $row->settle_method = $request->settle_method;
+                $row->settle_note = $request->settle_note;
+                $row->settled_by = $this->resort->id;
+                $row->settled_at = now();
+                $row->status = 'Paid';
+                $row->save();
+                $p->settled_now = $owed;
+                $updated++;
+            }
+        });
+        $payments = $payments->filter(fn ($p) => isset($p->settled_now));
 
         // Create notifications for shopkeepers
         foreach ($payments->groupBy('shopkeeper_id') as $shopkeeperId => $shopPayments) {
             $empNames = $shopPayments->map(fn($p) => $p->employee->resortAdmin->first_name ?? 'Employee')->unique()->implode(', ');
-            $totalAmount = $shopPayments->sum('price');
+            $totals = $shopPayments->groupBy(fn ($p) => $p->currency ?: 'USD')
+                ->map(fn ($rows, $cur) => $cur . ' ' . number_format($rows->sum('settled_now'), 2))->implode(' + ');
             \DB::table('resort_notifications')->insert([
                 'resort_id' => $resort_id,
                 'user_id' => $shopkeeperId,
                 'module' => 'Staff Shop',
                 'type' => 'Payment Approved',
-                'message' => $shopPayments->count() . ' payment(s) totalling $' . number_format($totalAmount, 2) . ' marked as Paid for ' . $empNames,
+                'message' => $shopPayments->count() . ' payment(s) totalling ' . $totals . ' settled (' . $request->settle_method . ') for ' . $empNames,
                 'status' => 'unread',
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
         }
 
+        // Shop rule 9 / QA M3: the employee is told their purchase was settled.
+        foreach ($payments as $p) {
+            try {
+                Common::notifyEmployees($resort_id, [(int) $p->emp_id], 'Staff shop purchase settled',
+                    'Your purchase ' . ($p->product_name ?: 'from the staff shop') . " (order #{$p->order_id}) was settled by HR: "
+                    . ($p->currency ?: 'USD') . ' ' . number_format($p->settled_now, 2) . " ({$request->settle_method}).",
+                    'Payment Consent', $p->id);
+            } catch (\Throwable $e) {
+                \Log::warning('Shop settle notification failed: ' . $e->getMessage());
+            }
+        }
+
         return response()->json([
             'success' => true,
-            'message' => $updated . ' payment(s) marked as Paid.',
+            'message' => $updated . ' payment(s) settled and marked as Paid.',
             'updated_count' => $updated,
         ]);
     }

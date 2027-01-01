@@ -134,10 +134,11 @@ class SecurityGapFixesTest extends TestCase
         $mine = $mk(Common::getSubordinates($hod->id)[0]);
 
         $this->app_as('hod.kitchen');
-        $this->postJson('api/accommodation/housekeeping-requests/update-status', ['id' => $foreign, 'status' => 'Completed'])->assertStatus(403);
+        $this->postJson('api/accommodation/housekeeping-requests/update-status', ['id' => $foreign, 'status' => 'Cancelled', 'remarks' => 'x'])->assertStatus(403);
         $this->assertSame('Pending', DB::table('housekeeping_requests')->where('id', $foreign)->value('status'));
         $this->getJson('api/accommodation/housekeeping-requests/view/' . base64_encode((string) $foreign))->assertStatus(403);
-        $this->postJson('api/accommodation/housekeeping-requests/update-status', ['id' => $mine, 'status' => 'Accepted'])->assertOk();
+        $this->postJson('api/accommodation/housekeeping-requests/update-status', ['id' => $mine, 'status' => 'Accepted'])->assertStatus(400);   // accept / complete belong to the assigned worker
+        $this->postJson('api/accommodation/housekeeping-requests/update-status', ['id' => $mine, 'status' => 'Cancelled', 'remarks' => 'Not needed'])->assertOk();
     }
 
     public function test_an_overtime_decision_is_final()

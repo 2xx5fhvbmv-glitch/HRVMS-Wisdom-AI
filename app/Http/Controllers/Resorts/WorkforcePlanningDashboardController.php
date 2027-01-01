@@ -22,6 +22,7 @@ use App\Models\Settings;
 use App\Models\ResortSiteSettings;
 use App\Models\Role;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use DB;
 use App\Models\Notification;
@@ -48,8 +49,19 @@ class WorkforcePlanningDashboardController extends Controller
         $this->currencylogo = Common::GetResortCurrencyLogo();
 
     }
+    /** WFP audit M2 (rule 5): null = every department (HR, Finance, GM, master admin); else the caller's own. */
+    private function budgetDeptScope()
+    {
+        return Common::budgetAccessLevel() === 'full' ? null : Common::getScopedDepartmentIds();
+    }
+
     public function admin_dashboard()
     {
+        // WFP audit M2 (rule 5): the organization-wide dashboard is for HR, Finance and the GM; a head gets their
+        // own department's dashboard instead of every department's numbers.
+        if (is_array($this->budgetDeptScope())) {
+            return $this->hod_dashboard();
+        }
 
         try {
             $page_title ='Workforce Planning Dashboard';
@@ -105,11 +117,11 @@ class WorkforcePlanningDashboardController extends Controller
             // active staff). 'Active' and 'Probationary' cover everyone
             // currently on payroll.
             $currentStatuses = ['Active', 'Probationary'];
-            $localEmployees = Employee::where('nationality', 'Maldivian')
+            $localEmployees = Employee::where('residency_type', 'local')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
-            $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+            $expatEmployees = Employee::where('residency_type', 'expat')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
@@ -221,7 +233,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'USD')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 520)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -230,7 +242,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'MVR')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 8021)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -256,13 +268,13 @@ class WorkforcePlanningDashboardController extends Controller
                 $q->where(function ($sub) {
                     $sub->where('basic_salary_currency', 'USD')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 520)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhere(function ($sub) {
                     $sub->where('basic_salary_currency', 'MVR')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 8021)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhereNull('basic_salary_currency');
@@ -396,6 +408,10 @@ class WorkforcePlanningDashboardController extends Controller
     }
     public function hr_dashboard()
     {
+        // WFP audit M2 (rule 5): see admin_dashboard().
+        if (is_array($this->budgetDeptScope())) {
+            return $this->hod_dashboard();
+        }
         try {
             $page_title ='Workforce Planning Dashboard';
             $page_header = '<span class="arca-font">My</span> Dashboard';
@@ -452,11 +468,11 @@ class WorkforcePlanningDashboardController extends Controller
             // active staff). 'Active' and 'Probationary' cover everyone
             // currently on payroll.
             $currentStatuses = ['Active', 'Probationary'];
-            $localEmployees = Employee::where('nationality', 'Maldivian')
+            $localEmployees = Employee::where('residency_type', 'local')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
-            $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+            $expatEmployees = Employee::where('residency_type', 'expat')
                 ->where('resort_id', $resort_id)
                 ->whereIn('status', $currentStatuses)
                 ->count();
@@ -571,7 +587,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'USD')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 520)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -580,7 +596,7 @@ class WorkforcePlanningDashboardController extends Controller
             ->whereIn('status', $current)
             ->where('basic_salary_currency', 'MVR')
             ->where(function ($q) {
-                $q->where('basic_salary', '<', 8021)
+                $q->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                   ->orWhereNull('basic_salary');
             })
             ->count();
@@ -607,13 +623,13 @@ class WorkforcePlanningDashboardController extends Controller
                 $q->where(function ($sub) {
                     $sub->where('basic_salary_currency', 'USD')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 520)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhere(function ($sub) {
                     $sub->where('basic_salary_currency', 'MVR')
                         ->where(function ($inner) {
-                            $inner->where('basic_salary', '<', 8021)
+                            $inner->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->globalUser->resort_id))
                                   ->orWhereNull('basic_salary');
                         });
                 })->orWhereNull('basic_salary_currency');
@@ -835,7 +851,11 @@ class WorkforcePlanningDashboardController extends Controller
       $resort_id =$resort->resort_id;
       $id = $this->globalUser->id;
       $emp_details = Employee::where('Admin_Parent_id',$id)->get();
-      $department_details = ResortDepartment::where('id',$emp_details[0]->Dept_id)->get();
+      // WFP audit L5: a login with no employee record (master admin) or no department was an "Undefined array key 0" 500.
+      $department_details = $emp_details->isNotEmpty() ? ResortDepartment::where('id',$emp_details[0]->Dept_id)->get() : collect();
+      if ($department_details->isEmpty()) {
+          return view('resorts.Positions.index', ['vacant_positions' => collect()]);
+      }
       $Dept_id = $department_details[0]->id;
       // dd($Dept_id);
       $vacant_positions = DB::table('resort_positions as p')
@@ -1186,6 +1206,10 @@ class WorkforcePlanningDashboardController extends Controller
             $Position_id = $request->Position_id;
             $Dept_id = $request->Dept_id;
             $year = (int) $request->year;
+            $scopedDeptIds = $this->budgetDeptScope(); // WFP audit M2: own department only for heads
+            if (is_array($scopedDeptIds) && !in_array((int) $Dept_id, $scopedDeptIds, true)) {
+                return response()->json(['success' => false, 'message' => 'You do not have access to this department.'], 403);
+            }
 
             // Use CASE WHEN inside the MAX so the headcount / vacantcount only
             // aggregate position_monthly_data rows belonging to manning
@@ -1276,7 +1300,10 @@ class WorkforcePlanningDashboardController extends Controller
             $PendingDepartmentResoponse='';
             if($ManningPendingRequestCount != null)
             {
-                $HODpendingResponse = ResortsChildNotifications::where("Parent_msg_id", $ManningPendingRequestCount->message_id)->where("response","No")->groupBy('Department_id')->orderBy('created_at', 'desc')->get();
+                $scopedDeptIds = $this->budgetDeptScope(); // WFP audit M2: own department only for heads
+                $HODpendingResponse = ResortsChildNotifications::where("Parent_msg_id", $ManningPendingRequestCount->message_id)->where("response","No")
+                    ->when(is_array($scopedDeptIds), fn ($q) => $q->whereIn('Department_id', $scopedDeptIds))
+                    ->groupBy('Department_id')->orderBy('created_at', 'desc')->get();
                 $iteration =1;
                 if($HODpendingResponse->isNotEmpty())
                 {
@@ -1470,7 +1497,10 @@ class WorkforcePlanningDashboardController extends Controller
             $month = array_key_exists(0,$ManningBudgetmonthYearWise)? (string) (int) $ManningBudgetmonthYearWise[0]:null;
             $year = array_key_exists(1,$ManningBudgetmonthYearWise)?$ManningBudgetmonthYearWise[1]:null;
             $message_id ='';
-            $resort_departments = ResortDepartment::where('status', 'active')->where('resort_id', $this->globalUser->resort_id) ->get();
+            // WFP audit M2 (rule 5): HODs/ExComs see their own department's budget only.
+            $scopedDeptIds = $this->budgetDeptScope();
+            $resort_departments = ResortDepartment::where('status', 'active')->where('resort_id', $this->globalUser->resort_id)
+                ->when(is_array($scopedDeptIds), fn ($q) => $q->whereIn('id', $scopedDeptIds))->get();
             $departmenet_total=array();
 
 
@@ -1699,7 +1729,8 @@ class WorkforcePlanningDashboardController extends Controller
                             // so the dashboard reflects the FULL budget
                             // commitment (live payroll + planned hires).
                             $totalMothwiseOldEmployeecost = $trueDeptSalarySum;
-                            $departmenet_total[$d->division_id]= ceil($totalMothwiseOldEmployeecost+$sum );
+                            // WFP audit M1: a division is the SUM of its departments (was: the last department won).
+                            $departmenet_total[$d->division_id] = ($departmenet_total[$d->division_id] ?? 0) + ceil($totalMothwiseOldEmployeecost+$sum );
                             $d->OldEmployeesBudgetValue =   ceil( $totalMothwiseOldEmployeecost+$sum);
 
 
@@ -1731,7 +1762,8 @@ class WorkforcePlanningDashboardController extends Controller
             $html =  view('resorts.renderfiles.MonthWiseManningBudget',compact('year','currency',
                         'resort_divisions','resort_departments','departmenet_total','available_rank'))->render();
             $response['success'] = true;
-            $response['TotalBudget'] =  "<img class='currency-budget-icon h-18' src=".$currency."  >". number_format(15000,2);
+            // WFP audit M1: the real total of the divisions shown (was a hard-coded 15,000 for everyone).
+            $response['TotalBudget'] = str_replace(' ', '', Common::formatCurrency(array_sum($departmenet_total), 'USD'));
             $response['html'] = $html;
             $response['msg'] ="Fetched Successfully";
 
@@ -1859,6 +1891,7 @@ class WorkforcePlanningDashboardController extends Controller
                     'occupancy_percent' => $m['occupancy'] / 100, // the staffing model is trained on a 0-1 fraction
                 ], $missing);
 
+                $aiStarted = microtime(true);
                 $ch = curl_init();
                 curl_setopt_array($ch, [
                     CURLOPT_URL            => $batchUrl,
@@ -1876,6 +1909,8 @@ class WorkforcePlanningDashboardController extends Controller
                 $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
                 $err      = curl_error($ch);
                 curl_close($ch);
+                // Deterministic staffing formula (no LLM); already cached per resort + month + occupancy above.
+                Common::recordAiServiceUsage((int) $resort_id, 'predict_staff_batch', $aiStarted, $body && $httpCode >= 200 && $httpCode < 300);
 
                 $batchOk = false;
                 if ($body && $httpCode >= 200 && $httpCode < 300) {

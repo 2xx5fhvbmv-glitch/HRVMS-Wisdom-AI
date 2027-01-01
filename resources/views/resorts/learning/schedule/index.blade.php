@@ -243,6 +243,8 @@
             var params = new URLSearchParams(window.location.search);
             var programId = params.get('program_id');
             var employeeIdParam = params.get('employee_id');
+            // Rule 4: the approved request this schedule comes from (it becomes "Scheduled").
+            window.learningRequestId = params.get('request_id') || '';
 
             if (programId) {
                 $('#learning_title').val(programId).trigger('change');
@@ -358,6 +360,9 @@
                 }
 
                 formData.append("employee_ids", JSON.stringify(selectedEmployees));
+                if (window.learningRequestId) formData.append("learning_request_id", window.learningRequestId);
+                if (form.dataset.confirmClashes === '1') formData.append("confirm_clashes", "1");
+                form.dataset.confirmClashes = '';
 
                 $.ajax({
                     url: "{{ route('learning.schedule.store') }}",
@@ -380,6 +385,13 @@
                                     this._flatpickr.clear();
                                 }
                             });
+                        } else if (response.needs_confirmation) {
+                            // Rule 3: clashes are a warning — list them and let HR continue or go back and untick people.
+                            var lines = (response.clashes || []).map(function (c) { return '- ' + c.name + ': ' + c.reason; }).join('\n');
+                            if (window.confirm(response.msg + '\n\n' + lines + '\n\nSchedule anyway?')) {
+                                form.dataset.confirmClashes = '1';
+                                $(form).submit();
+                            }
                         } else {
                             toastr.error(response.msg, "Error",{
                                 positionClass: 'toast-bottom-right',
@@ -387,11 +399,13 @@
                         }
                     },
                     error: function (response) {
-                        var errors = response.responseJSON.errors;
+                        var json = response.responseJSON || {};
+                        var errors = json.errors || {};
                         var errorMessages = "";
                         $.each(errors, function (key, error) {
                             errorMessages += error + "<br>";
                         });
+                        if (!errorMessages) errorMessages = json.msg || json.message || "Something went wrong.";
                         toastr.error(errorMessages, "Error",{
                             positionClass: 'toast-bottom-right',
                         });

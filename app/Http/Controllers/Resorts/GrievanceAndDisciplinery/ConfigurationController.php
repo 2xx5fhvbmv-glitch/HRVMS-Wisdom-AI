@@ -79,6 +79,19 @@ class ConfigurationController extends Controller
         return null;
     }
 
+    /**
+     * Audit 2026-12-23 H3 (rule 9): a setting that cases still point at can't be deleted — the lists and the
+     * case pages read it. Returns the 422 to send back, or null when nothing uses it.
+     */
+    private function refuseIfInUse(int $count, string $what)
+    {
+        if ($count < 1) return null;
+        return response()->json([
+            'success' => false,
+            'message' => 'This ' . $what . ' is used by ' . $count . ' case' . ($count > 1 ? 's' : '') . ' and cannot be deleted.',
+        ], 422);
+    }
+
     public function index()
     {
         $page_title = "Configuration";
@@ -253,7 +266,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'DisciplinaryCategoryName.required' => 'The Category Name field is required. Please write something.',
-            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this resort.',
+            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this organization.',
             'DisciplinaryCategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -301,7 +314,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'DisciplinaryCategoryName.required' => 'The Category Name field is required. Please write something.',
-            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this resort.',
+            'DisciplinaryCategoryName.unique' => 'The Category Name already exists for this organization.',
             'DisciplinaryCategoryName.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -342,6 +355,8 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Category_id', $id)->count()
+            + OffensesModel::where('resort_id', $this->resort->resort_id)->where('disciplinary_cat_id', $id)->count(), 'category (cases or offences)')) return $used;
         DB::beginTransaction();
         try
         {
@@ -412,7 +427,7 @@ class ConfigurationController extends Controller
         ], [
             'disciplinary_cat_id.required' => 'Please Select Disciplinary Category.',
             'OffensesName.required' => 'The Offenses Name field is required. Please write something.',
-            'OffensesName.unique' => 'The Offenses Name already exists for this resort.',
+            'OffensesName.unique' => 'The Offenses Name already exists for this organization.',
             'OffensesName.max' => 'The maximum allowed length for the Offenses Name is 50 characters.',
         ]);
 
@@ -471,7 +486,7 @@ class ConfigurationController extends Controller
         ], [
             'disciplinary_cat_id.required' => 'Please Select Disciplinary Category.',
             'OffensesName.required' => 'The Offenses Name field is required. Please write something.',
-            'OffensesName.unique' => 'The Offenses Name already exists for this resort.',
+            'OffensesName.unique' => 'The Offenses Name already exists for this organization.',
             'OffensesName.max' => 'The maximum allowed length for the Offenses Name is 50 characters.',
         ]);
 
@@ -515,6 +530,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Offence_id', $id)->count(), 'offence')) return $used;
         DB::beginTransaction();
         try
         {
@@ -579,7 +595,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'ActionName.required' => 'The Action Name field is required. Please write something.',
-            'ActionName.unique' => 'The Action Name already exists for this resort.',
+            'ActionName.unique' => 'The Action Name already exists for this organization.',
             'ActionName.max' => 'The maximum allowed length for the Action Name is 50 characters.',
         ]);
 
@@ -628,7 +644,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'ActionName.required' => 'The Action Name field is required. Please write something.',
-            'ActionName.unique' => 'The Action Name already exists for this resort.',
+            'ActionName.unique' => 'The Action Name already exists for this organization.',
             'ActionName.max' => 'The maximum allowed length for the Action Name is 50 characters.',
         ]);
 
@@ -673,6 +689,7 @@ class ConfigurationController extends Controller
 
 
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Action_id', $id)->count(), 'action')) return $used;
 
 
         DB::beginTransaction();
@@ -737,7 +754,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'SeverityName.required' => 'The Severity Name field is required. Please write something.',
-            'SeverityName.unique' => 'The Severity Name already exists for this resort.',
+            'SeverityName.unique' => 'The Severity Name already exists for this organization.',
             'SeverityName.max' => 'The maximum allowed length for the Severity Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -781,7 +798,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'SeverityName.required' => 'The Severity Name field is required. Please write something.',
-            'SeverityName.unique' => 'The Severity Name already exists for this resort.',
+            'SeverityName.unique' => 'The Severity Name already exists for this organization.',
             'SeverityName.max' => 'The maximum allowed length for the Severity Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -826,7 +843,7 @@ class ConfigurationController extends Controller
         // row or any raised Disciplinary case — otherwise those rows would be
         // left with an orphan Severity_id (no FK constraint exists).
         $codeOfConductCount = CodeOfCounduct::where('Severity_id', $id)->count();
-        $disciplinaryCount  = disciplinarySubmit::where('Severity_id', $id)->count();
+        $disciplinaryCount  = disciplinarySubmit::withoutGlobalScopes()->where('Severity_id', $id)->count();
 
         if ($codeOfConductCount > 0 || $disciplinaryCount > 0) {
             $parts = [];
@@ -922,7 +939,7 @@ class ConfigurationController extends Controller
             {
                 return response()->json([
                     'success' => false,
-                    'error' => "The combination already exists for this resort.",
+                    'error' => "The combination already exists for this organization.",
                     'failed_data' => [
                         'Deciplinery_cat_id' => $Deciplinery_cat_id,
                         'Offenses_id' => $request->Offenses_id[$key],
@@ -1060,7 +1077,7 @@ class ConfigurationController extends Controller
             {
                 return response()->json([
                     'success' => false,
-                    'error' => "The combination already exists for this resort.",
+                    'error' => "The combination already exists for this organization.",
                     'failed_data' => [
                         'Deciplinery_cat_id' => $Deciplinery_cat_id,
                         'Offenses_id' => $request->Offenses_id[$key],
@@ -1135,6 +1152,10 @@ class ConfigurationController extends Controller
         DB::beginTransaction();
         try
         {
+            // N4: only the roles the approval step knows; anything else would silently mean the GM.
+            if (!array_key_exists((string) $request->Approval_role_id, config('settings.DisciplinaryApprovalRole'))) {
+                return response()->json(['success' => false, 'errors' => ['Approval_role_id' => ['Please select who approves disciplinary actions.']]], 422);
+            }
             DisciplinaryApprovalRoles::updateOrCreate(["resort_id"=>$this->resort->resort_id],['resort_id'=>$this->resort->resort_id,'Approval_role_id'=>$request->Approval_role_id]);
             DB::commit();
             return response()->json([
@@ -1168,7 +1189,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Latter_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-                'Latter_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+                'Latter_Temp_name.unique' => 'The Templete Name already exists for this organization.',
                 'Latter_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -1210,7 +1231,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Latter_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-                'Latter_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+                'Latter_Temp_name.unique' => 'The Templete Name already exists for this organization.',
                 'Latter_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -1351,7 +1372,7 @@ class ConfigurationController extends Controller
                             ->where('CommitteeName', $value)
                             ->exists();
                         if ($exists) {
-                            $fail("The committee name '$value' already exists in this resort.");
+                            $fail("The committee name '$value' already exists in this organization.");
                         }
                     }
                 }
@@ -1504,7 +1525,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The committee name '$value' already exists in this resort.");
+                        $fail("The committee name '$value' already exists in this organization.");
                     }
                 }
             ],
@@ -1585,6 +1606,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Committee_id', $id)->count(), 'committee')) return $used;
         DB::beginTransaction();
         try
         {
@@ -1638,7 +1660,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Hearing_Temp_name.required' => 'The Templete Name field is required. Please write something.',
-            'Hearing_Temp_name.unique' => 'The Templete Name already exists for this resort.',
+            'Hearing_Temp_name.unique' => 'The Templete Name already exists for this organization.',
             'Hearing_Temp_name.max' => 'The Templetes allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -1720,7 +1742,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The category ID '$decodedValue' with rule '$Del_Rule' already exists for this resort.");
+                        $fail("The category ID '$decodedValue' with rule '$Del_Rule' already exists for this organization.");
                     }
                 }
             ],
@@ -1787,7 +1809,7 @@ class ConfigurationController extends Controller
             if ($valid !== count($ids)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'One or more selected key personnel do not belong to this resort.',
+                    'message' => 'One or more selected key personnel do not belong to this organization.',
                 ], 422);
             }
         }
@@ -1823,6 +1845,8 @@ class ConfigurationController extends Controller
     public function IndexDisciplinaryDelegationRule(Request $request)
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
+        // M8: hidden (owner 2027-01-01) — nothing reads these rules. The data stays.
+        if (!$request->ajax()) return redirect()->route('GrievanceAndDisciplinery.config.index');
 
         $page_title="Disciplinary Delegation Rule";
 
@@ -2108,7 +2132,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Category_Name.required' => 'The Category Name field is required. Please write something.',
-            'Category_Name.unique' => 'The Category Name already exists for this resort.',
+            'Category_Name.unique' => 'The Category Name already exists for this organization.',
             'Category_Name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -2156,7 +2180,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'Category_Name.required' => 'The Category Name field is required. Please write something.',
-            'Category_Name.unique' => 'The Category Name already exists for this resort.',
+            'Category_Name.unique' => 'The Category Name already exists for this organization.',
             'Category_Name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -2199,6 +2223,7 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where('Grivance_Cat_id', $id)->count(), 'grievance category')) return $used;
         DB::beginTransaction();
         try
         {
@@ -2241,7 +2266,7 @@ class ConfigurationController extends Controller
         ], [
             'Grievance_Cat_id.required' => 'Please Select Grievance Category.',
             'Sub_Category_Name.required' => 'The Sub Category Name field is required. Please write something.',
-            'Sub_Category_Name.unique' => 'The Sub Category Name already exists for this resort.',
+            'Sub_Category_Name.unique' => 'The Sub Category Name already exists for this organization.',
             'Sub_Category_Name.max' => 'The maximum allowed length for the Sub Category Name is 50 characters.',
         ]);
 
@@ -2332,7 +2357,7 @@ class ConfigurationController extends Controller
         ], [
             'Grievance_Cat_id.required' => 'Please Select Grievance Category.',
             'Sub_Category_Name.required' => 'The Sub Category  Name field is required. Please write something.',
-            'Sub_Category_Name.unique' => 'The Sub Category  Name already exists for this resort.',
+            'Sub_Category_Name.unique' => 'The Sub Category  Name already exists for this organization.',
             'Sub_Category_Name.max' => 'The maximum allowed length for the Sub Category Name is 50 characters.',
         ]);
 
@@ -2375,6 +2400,7 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where('Grivance_Sub_cat', $id)->count(), 'grievance sub category')) return $used;
         DB::beginTransaction();
         try
         {
@@ -2489,7 +2515,7 @@ class ConfigurationController extends Controller
                         'Gri_Sub_cat_id'   => $request->Gri_Sub_cat_id[$ak],
                     ],
                     [
-                        'priority_level'   => $request->priority_level[$ak],
+                        'Priority_Level'   => $request->priority_level[$ak],   // was lower-case: not fillable, so every pair stayed Medium
                     ]
                 );
                 $row->wasRecentlyCreated ? $created++ : $updated++;
@@ -2605,7 +2631,7 @@ class ConfigurationController extends Controller
             if ($existing) {
                 // Merge into the existing pair: refresh its priority and
                 // delete the row the user was editing so no duplicate remains.
-                $existing->update(['priority_level' => $request->Priority_Level]);
+                $existing->update(['Priority_Level' => $request->Priority_Level]);
                 GrievanceCategoryAndSubcatModel::where('resort_id', $resort_id)
                     ->where('id', $editingId)
                     ->delete();
@@ -2702,7 +2728,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $validator->errors()->add("Grievance_Cat_id.$index","This Category with delegation Rule already exists for this resort.");
+                        $validator->errors()->add("Grievance_Cat_id.$index","This Category with delegation Rule already exists for this organization.");
                     }
                 }
             }
@@ -2746,6 +2772,8 @@ class ConfigurationController extends Controller
     }
     public function IndexGrievanceDelegationRule(Request $request)
     {
+        // M8: hidden (owner 2027-01-01) — nothing reads these rules. The data stays.
+        if (!$request->ajax()) return redirect()->route('GrievanceAndDisciplinery.config.index');
         $page_title="Grievance Delegation Rule";
         if($request->ajax())
         {
@@ -2814,7 +2842,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $validator->errors()->add("Grievance_Cat_id","This Category with delegation Rule already exists for this resort.");
+                        $validator->errors()->add("Grievance_Cat_id","This Category with delegation Rule already exists for this organization.");
                     }
                 }
 
@@ -3031,7 +3059,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Grievance_Temp_name.required' => 'Please Enter Grievance Templete Name.',
-                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this resort.',
+                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this organization.',
             ]);
             if($validator->fails())
             {
@@ -3078,7 +3106,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'Grievance_Temp_name.required' => 'Please Enter Grievance Templete Name.',
-                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this resort.',
+                'Grievance_Temp_name.unique' => 'The Grievance Templete Name already exists for this organization.',
             ]);
             if($validator->fails())
             {
@@ -3244,7 +3272,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The category ID  with resolved duration $resolvedDuration already exists for this resort.");
+                        $fail("The category ID  with resolved duration $resolvedDuration already exists for this organization.");
                     }
                 }
             ],
@@ -3354,7 +3382,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The selected grievance category with resolved duration {$value} already exists for this resort.");
+                        $fail("The selected grievance category with resolved duration {$value} already exists for this organization.");
                     }
                 }
             ],
@@ -3443,7 +3471,7 @@ class ConfigurationController extends Controller
 
         ], [
             'Grivance_CommitteeName.required'  => 'The Grievance Committee Name is required.',
-            'Grivance_CommitteeName.unique'    => 'The Grievance Committee Name already exists for this resort. Please choose another name.',
+            'Grivance_CommitteeName.unique'    => 'The Grievance Committee Name already exists for this organization. Please choose another name.',
             'GrieanceCommitteeMembers.required' => 'At least one Committee Member is required.',
             'GrieanceCommitteeMembers.*.required' => 'Each Committee Member must be provided.',
             'GrieanceCommitteeMembers.*.integer'  => 'Each Committee Member must be a valid integer ID.',
@@ -3579,7 +3607,7 @@ class ConfigurationController extends Controller
                         ->exists();
 
                     if ($exists) {
-                        $fail("The committee name '$value' already exists in this resort.");
+                        $fail("The committee name '$value' already exists in this organization.");
                     }
                 }
             ],
@@ -3661,6 +3689,8 @@ class ConfigurationController extends Controller
         // Audit run-3 M3: grievance settings are HR's, like the disciplinary ones (D-04).
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
+        if ($used = $this->refuseIfInUse(\App\Models\GrivanceSubmissionModel::withTrashed()->where('resort_id', $this->resort->resort_id)->where(fn ($q) => $q->where('Committee_id', $id)
+            ->orWhereIn('id', \App\Models\GrivanceInvestigationModel::where('Committee_id', $id)->select('Grievance_s_id')))->count(), 'committee')) return $used;
         DB::beginTransaction();
         try
         {
@@ -3738,7 +3768,7 @@ class ConfigurationController extends Controller
                     'content' => 'required',
                 ], [
                     'Action_id.required' => 'The Action Name field is required.',
-                    'Action_id.unique' => 'The Action Name already exists for this resort.',
+                    'Action_id.unique' => 'The Action Name already exists for this organization.',
                     'subject.required' => 'The Subject is required.',
                     'content.required' => 'The Content is required.',
                 ]);
@@ -3779,7 +3809,7 @@ class ConfigurationController extends Controller
                         'content' => 'required',
                     ], [
                         'Action_id.required' => 'The Action Name field is required.',
-                        'Action_id.unique' => 'The Action Name already exists for this resort.',
+                        'Action_id.unique' => 'The Action Name already exists for this organization.',
                         'subject.required' => 'The Subject is required.',
                         'content.required' => 'The Content is required.',
                     ]);

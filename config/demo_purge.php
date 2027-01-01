@@ -96,10 +96,10 @@ return [
     // Shared by every resort (or super-admin only) — never purged.
     'global' => [
         'admins', 'admins_password_resets', 'admin_audit_logs', 'admin_modules', 'admin_module_permissions',
-        'admin_passkeys', 'admin_role_module_permissions', 'airports', 'bulidng_and_foolr_and_rooms', 'cities',
-        'countries', 'divisions', 'department', 'email_templates', 'ewt_tax_brackets', 'failed_jobs', 'jobs',
+        'admin_passkeys', 'admin_role_module_permissions', 'airports', 'company_groups', 'bulidng_and_foolr_and_rooms', 'cities',
+        'countries', 'divisions', 'department', 'email_templates', 'ewt_tax_brackets', 'failed_jobs', 'industries', 'jobs',
         'login_attempts', 'migrations', 'modules', 'module_pages', 'notifications', 'oauth_clients',
-        'oauth_personal_access_clients', 'occupancy_thresholds', 'password_resets', 'permissions', 'positions',
+        'oauth_personal_access_clients', 'occupancy_thresholds', 'password_resets', 'permissions', 'policy_definitions', 'positions', 'temp_clinic_doctor_password_resets',
         'public_holidays', 'resort_admin_password_resets', 'resort_data_import_mappings', 'resort_languages',
         'resort_modules', 'resort_module_permissions', 'resort_permissions', 'resort_position_module_permissions',
         'roles', 'sections', 'settings', 'shopkeeper_password_resets', 'states', 'support_categories', 'users',

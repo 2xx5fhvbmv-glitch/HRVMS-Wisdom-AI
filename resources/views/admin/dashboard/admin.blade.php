@@ -127,7 +127,7 @@
 					<div class="small-box bg-warning">
 						<div class="inner">
 							<h3>{{$resortsCount}}</h3>
-							<p>Resort Count</p>
+							<p>Organization Count</p>
 						</div>
 						<div class="icon">
 							<i class="ion ion-stats-bars"></i>

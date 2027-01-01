@@ -21,10 +21,10 @@ use Illuminate\Support\Facades\Log;
  */
 class OpenRouterDocExtractor
 {
-    public function extract(UploadedFile $file, string $docType): array
+    public function extract(UploadedFile $file, string $docType, ?int $resortId = null): array
     {
         $key   = config('services.openrouter.key');
-        $model = config('services.openrouter.vision_model', 'google/gemini-2.5-flash');
+        $model = \App\Services\Ai\AiModels::for('visa.extract');
         $base  = rtrim((string) config('services.openrouter.base_url', 'https://openrouter.ai/api/v1'), '/');
 
         if (empty($key)) {
@@ -57,8 +57,10 @@ class OpenRouterDocExtractor
                     ],
                 ],
             ],
+            'usage'       => ['include' => true], // cost in the reply, for ai_usage
         ];
 
+        $started = microtime(true);
         try {
             $resp = Http::withToken($key)
                 ->withHeaders([
@@ -69,8 +71,15 @@ class OpenRouterDocExtractor
                 ->post($base . '/chat/completions', $payload);
         } catch (\Throwable $e) {
             Log::error('Visa doc extract request failed', ['error' => $e->getMessage()]);
+            \App\Services\Ai\AiUsage::record(['resort_id' => $resortId, 'feature' => 'visa.extract', 'provider' => 'openrouter', 'model' => $model,
+                'duration_ms' => (int) ((microtime(true) - $started) * 1000), 'status' => 'error']);
             return ['status' => 'error', 'message' => 'Could not reach the extraction service. Please try again.'];
         }
+
+        \App\Services\Ai\AiUsage::record(array_filter(\App\Services\Ai\AiUsage::fromOpenRouter((array) $resp->json()), fn ($v) => $v !== null) + [
+            'resort_id' => $resortId, 'feature' => 'visa.extract', 'provider' => 'openrouter', 'model' => $model,
+            'duration_ms' => (int) ((microtime(true) - $started) * 1000), 'status' => $resp->successful() ? 'ok' : 'error',
+        ]);
 
         if ($resp->status() === 402) {
             return ['status' => 'error', 'message' => 'OpenRouter credits are exhausted. Top up at openrouter.ai/settings/credits.'];

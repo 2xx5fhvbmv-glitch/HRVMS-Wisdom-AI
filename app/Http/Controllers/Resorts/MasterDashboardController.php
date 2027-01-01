@@ -929,7 +929,7 @@ class MasterDashboardController extends Controller
                     $applicant->name = ucfirst($applicant->first_name . ' ' . $applicant->last_name);
                     $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
                     $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-                    $applicant->profileImg = URL::asset($applicant->passport_photo);
+                    $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? url(config('settings.default_picture')));
                     $applicant->Notes = isset($applicant->notes) ? base64_encode($applicant->notes) : '';
                     $applicant->applicant_id = base64_encode($applicant->ApplicantStatus_id);
                     return $applicant;
@@ -946,13 +946,13 @@ class MasterDashboardController extends Controller
             $local_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('Dept_id', $Dept_id)
                 ->where('status', 'Active')
-                ->where('nationality', 'Maldivian')
+                ->where('residency_type', 'local')
                 ->count();
 
             $expatriate_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('Dept_id', $Dept_id)
                 ->where('status', 'Active')
-                ->where('nationality', '!=','Maldivian')
+                ->where('residency_type', 'expat')
                 ->count();
 
             $total_emp = ResortAdmin::where('resort_id', $resort_id)
@@ -1233,10 +1233,10 @@ class MasterDashboardController extends Controller
             $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
 
             $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-            $applicant->profileImg = URL::asset($applicant->passport_photo);
+            $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? url(config('settings.default_picture')));
             $applicant->Notes = base64_encode($applicant->notes);
             $applicant->applicant_id = base64_encode($applicant->applicant_status_id);
-            $applicant->passport_photo =URL::asset( $applicant->passport_photo);
+            $applicant->passport_photo =(Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? null);
 
             return $applicant;
         });
@@ -1599,7 +1599,7 @@ class MasterDashboardController extends Controller
                     $applicant->name = ucfirst($applicant->first_name . ' ' . $applicant->last_name);
                     $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
                     $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-                    $applicant->profileImg = URL::asset($applicant->passport_photo);
+                    $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? null);
                     $applicant->Notes = isset($applicant->notes) ? base64_encode($applicant->notes) : '';
                     $applicant->applicant_id = base64_encode($applicant->ApplicantStatus_id);
                     return $applicant;
@@ -1616,12 +1616,12 @@ class MasterDashboardController extends Controller
 
             $local_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('status', 'Active')
-                ->where('nationality', 'Maldivian')
+                ->where('residency_type', 'local')
                 ->count();
 
             $expatriate_employees_count = Employee::where('resort_id', $resort_id)
                 ->where('status', 'Active')
-                ->where('nationality', '!=','Maldivian')
+                ->where('residency_type', 'expat')
                 ->count();
 
             $total_emp = ResortAdmin::where('resort_id', $resort_id)->count();
@@ -1840,8 +1840,14 @@ class MasterDashboardController extends Controller
                         ->where('status', '!=', 'approved')
                         ->doesntExist();
                 });
+            $pendingSettlementApprovals = \App\Models\FinalSettlement::with('employee.resortAdmin')
+                ->whereHas('employee', fn ($q) => $q->where('resort_id', $resort_id))
+                ->whereHas('approvals', fn ($q) => $q->where('step_order', 3)->where('status', 'pending'))
+                ->whereDoesntHave('approvals', fn ($q) => $q->where('step_order', '<', 3)->where('status', '!=', 'approved'))
+                ->get();
 
             return view('resorts.master-dashboard.leaderdashboard', compact(
+                'pendingSettlementApprovals',
                 'resort_id','resort_divisions','resort_departments','resort_positions',
                 'hiring_request','vacancies','TotalApplicants','TotalApplicantCounts','Interviews','Hired','UpcomingApplicants',
                 'total_employees','present_employee_counts','absent_employee_counts','leave_employee_counts','resort_positions',
@@ -1850,38 +1856,8 @@ class MasterDashboardController extends Controller
     }
 
 
-    public function sendBirthdayNotification(Request $request,$emp_id)
-    {
-        $resort_id = $this->globalUser->resort_id;
-        $employee = Employee::where('id', $emp_id)->where('resort_id', $resort_id)->first();
-        if (!$employee) {
-            return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
-        }
-        $notifyEmployees = Employee::where('resort_id', $resort_id)
-            ->where('id', '!=', $emp_id)
-            ->where('Dept_id', $employee->Dept_id)
-            ->get();
-
-        $title = "Birthday Celebration!";
-        $msg = "Today is {$employee->resortAdmin->full_name}'s birthday. Join us in celebrating!";
-        $moduleName = "Birthday Notification";
-
-        foreach ($notifyEmployees as $notifyEmployee) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                $resort_id,
-                10,
-                $title,
-                $msg,
-                $notifyEmployee->id,
-                $moduleName
-            )));
-        }
-
-
-        return response()->json(['success' => true, 'message' => 'Birthday notification sent successfully!']);
-
-    }
-
+    // Reports QA L4: the unrouted sendBirthdayNotification() (shifted nofitication() arguments) was removed;
+    // the live birthday button is Leave\DashboardController::sendBirthdayNotification.
 
     public function getMenuData(Request $request){
 

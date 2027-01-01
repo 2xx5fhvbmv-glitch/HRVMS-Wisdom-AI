@@ -50,7 +50,7 @@ class ConfigrationController extends Controller
     {
             $page_title = 'Configuration';
             $resort_id          = $this->resort->resort_id;
-            $ShiftSettings      = ShiftSettings::where("resort_id",$resort_id)->get();
+            $ShiftSettings      = ShiftSettings::where("resort_id",$resort_id)->whereNull('retired_at')->get(); // QA M5-H7: retired shifts stay only on old days
             $ResortGeoLocation  = ResortGeoLocation::where("resort_id",$resort_id)->first();
             $PublicHoliday      = PublicHoliday::orderByDesc("id")->get();
             $resort_divisions   = ResortDivision::where('status', 'active')->where('resort_id',$this->resort->resort_id)->get();
@@ -89,20 +89,24 @@ class ConfigrationController extends Controller
                     $query = ShiftSettings::where('ShiftName', $ShiftName)
                         // ->Orwhere('StartTime', $startTime)
                         // ->Orwhere('EndTime', $endTime)
-                        ->where('resort_id', $resort_id);
+                        ->where('resort_id', $resort_id)->whereNull('retired_at');
 
                     if (isset($Shiftid[$index]) && !empty($Shiftid[$index])) {
                         $query->where('id', '!=', $Shiftid[$index]);  // Exclude current shift ID if editing
                     }
                     $existingShift = $query->first();
                     if ($existingShift) {
-                        $fail("A shift with this name, start time, and end time already exists for this resort.");
+                        $fail("A shift with this name, start time, and end time already exists for this organization.");
                     }
                 }
             ],
 
         ]);
-        foreach ($request->input('ShiftName') as $index => $shiftName)
+        // QA M5-H7: the rules above were built but never checked.
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
+        }
+        foreach ((array) $request->input('ShiftName', []) as $index => $shiftName)
         {
             $totalHours =0;
             $start = new DateTime($request->input('StartTime.' . $index));
@@ -135,12 +139,31 @@ class ConfigrationController extends Controller
                     ->where('resort_id', $resort_id)
                     ->first();
                 if ($shift) {
-                    $shift->update($shiftData);
+                    $timesChanged = substr((string) $shift->StartTime, 0, 5) !== substr((string) $shiftData['StartTime'], 0, 5)
+                        || substr((string) $shift->EndTime, 0, 5) !== substr((string) $shiftData['EndTime'], 0, 5);
+                    if ($timesChanged && $this->shiftUsedBefore($shift->id, Carbon::today()->toDateString())) {
+                        // QA M5-H7 (rule 9): new times apply from today; past days keep the old shift. The old row is
+                        // retired and today's and later roster days move to a new shift with the new times.
+                        DB::transaction(function () use ($shift, $shiftData, $resort_id) {
+                            $today = Carbon::today()->toDateString();
+                            $new = ShiftSettings::create($shiftData);
+                            $shift->update(['retired_at' => now()]);
+                            DB::table('duty_roster_entries')->where('resort_id', $resort_id)->where('Shift_id', $shift->id)->whereDate('date', '>=', $today)
+                                ->update(['Shift_id' => $new->id, 'CheckingTime' => $new->StartTime, 'CheckingOutTime' => $new->EndTime]);
+                            DB::table('parent_attendaces')->where('resort_id', $resort_id)->where('Shift_id', $shift->id)->whereDate('date', '>=', $today)
+                                ->update(['Shift_id' => $new->id]);
+                            DB::table('duty_rosters')->where('resort_id', $resort_id)->where('Shift_id', $shift->id)
+                                ->whereIn('id', DB::table('duty_roster_entries')->where('Shift_id', $new->id)->select('roster_id'))
+                                ->update(['Shift_id' => $new->id]);
+                        });
+                    } else {
+                        $shift->update($shiftData);
+                    }
                 }
             }
             else
             {
-                $ShiftSettings = ShiftSettings::where('ShiftName', $shiftName)->where('resort_id', $resort_id)->first();  
+                $ShiftSettings = ShiftSettings::where('ShiftName', $shiftName)->where('resort_id', $resort_id)->whereNull('retired_at')->first();  
                 if(!$ShiftSettings) 
                 {
                       ShiftSettings::create($shiftData);
@@ -149,6 +172,22 @@ class ConfigrationController extends Controller
         }
         return response()->json(['success'=>true,'message' => 'Shift settings updated successfully.']);
     }
+    /** Whether any roster day or attendance day uses the shift (before $beforeDate when given). */
+    private function shiftUsedBefore($shiftId, ?string $beforeDate): bool
+    {
+        $resortId = $this->resort->resort_id;
+        foreach (['duty_roster_entries', 'parent_attendaces'] as $table) {
+            $q = DB::table($table)->where('resort_id', $resortId)->where('Shift_id', $shiftId);
+            if ($beforeDate) {
+                $q->whereDate('date', '<', $beforeDate);
+            }
+            if ($q->exists()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public function removeshift(Request $request)
     {
         if ($deny = $this->requireHrAccess()) return $deny;
@@ -164,12 +203,20 @@ class ConfigrationController extends Controller
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Shift not found.'], 404);
             }
-            $shift->delete();
+            // QA M5-H7 (rule 9): a shift on any roster day or attendance day is retired (hidden from new rosters,
+            // kept for those days) — a hard delete orphaned hundreds of days. The reply said success:false too.
+            if ($this->shiftUsedBefore($shift->id, null)) {
+                $shift->update(['retired_at' => now()]);
+                $message = 'Shift retired: it is hidden from new rosters and kept on the days that already use it.';
+            } else {
+                $shift->delete();
+                $message = 'Shift removed successfully.';
+            }
 
             DB::commit();
             return response()->json([
-                'success' => false,
-                'message' => 'Shift removed successfully.'
+                'success' => true,
+                'message' => $message,
             ]);
         }
         catch (\Exception $e) {
@@ -177,7 +224,7 @@ class ConfigrationController extends Controller
             \Log::emergency("File: " . $e->getFile());
             \Log::emergency("Line: " . $e->getLine());
             \Log::emergency("Message: " . $e->getMessage());
-            DB:Rollback();
+            DB::rollBack();
             return response()->json([
                 'success' => false,
                 'message' => 'Shift Not Delete.'
@@ -484,12 +531,12 @@ class ConfigrationController extends Controller
                         $existingHoliday = $query->first();
 
                         if ($existingHoliday) {
-                            $fail("A holiday with this name already exists for this resort.");
+                            $fail("A holiday with this name already exists for this organization.");
                         }
                     }
                 ]
             ], [
-                'PublicHolidayName.unique' => 'A holiday with this name already exists for this resort.'
+                'PublicHolidayName.unique' => 'A holiday with this name already exists for this organization.'
             ]);
 
             // If validation fails
@@ -594,7 +641,7 @@ class ConfigrationController extends Controller
                         $existingHoliday = $query->first();
 
                         if ($existingHoliday) {
-                            $fail("A holiday with this name already exists for this resort.");
+                            $fail("A holiday with this name already exists for this organization.");
                         }
                     }
                 ]

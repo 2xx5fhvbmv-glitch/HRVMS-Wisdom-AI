@@ -57,7 +57,7 @@
                                         <div class="uploadFile-btn">
                                             <a href="#" class="btn btn-themeSkyblue btn-sm">Upload File</a>
                                             <input type="file" id="entry_pass_file" name="entry_pass_file" 
-                                                {{ empty($itinerary->entry_pass_file) ? 'required' : '' }} 
+                                                {{ empty($itinerary->entry_pass_file) && \App\Services\OnboardingService::track($itinerary->employee) !== 'local' ? 'required' : '' }} 
                                                 data-parsley-required-message="Please upload entry pass" accept=".pdf">
                                         </div>
                                         <div class="uploadFile-text"></div>
@@ -80,7 +80,7 @@
                                         <div class="uploadFile-btn">
                                             <a href="#" class="btn btn-themeSkyblue btn-sm">Upload File</a>
                                             <input type="file" id="flight_ticket_file" name="flight_ticket_file" 
-                                                {{ empty($itinerary->flight_ticket_file) ? 'required' : '' }} 
+                                                {{ empty($itinerary->flight_ticket_file) && \App\Services\OnboardingService::track($itinerary->employee) !== 'local' ? 'required' : '' }} 
                                                 data-parsley-required-message="Please upload flight ticket" accept=".pdf">
                                         </div>
                                         <div class="uploadFile-text"></div>
@@ -126,6 +126,11 @@
                                     </div>
                                     <div id="pickup-error"></div>
                                 </div>
+                                <div class="col-lg-4 col-sm-6">
+                                    <label for="pickup_chat_link" class="form-label">PICKUP CHAT LINK</label>
+                                    <input type="url" class="form-control" id="pickup_chat_link" name="pickup_chat_link" maxlength="500"
+                                        value="{{ $itinerary->pickup_chat_link }}" placeholder="Optional, e.g. a WhatsApp group link">
+                                </div>
 
                                 <div class="col-lg-4 col-sm-6">
                                     <label for="accompany_medical_employee_id" class="form-label">ACCOMPANY FOR THE MEDICAL TEST <span class="red-mark">*</span></label>
@@ -160,15 +165,15 @@
                             </div>
                             
                             <div class="card-title">
-                                <h3>Resort Transportation</h3>
+                                <h3>Organization Transportation</h3>
                             </div>
                             <div class="row g-md-3 g-2 mb-md-4 mb-3">
                                 <div class="col-lg-4 col-sm-6">
-                                    <label for="resort_transportaion" class="form-label">RESORT TRANSPORTATION <span class="red-mark">*</span></label>
+                                    <label for="resort_transportaion" class="form-label">ORGANIZATION TRANSPORTATION <span class="red-mark">*</span></label>
                                     @php $selectedTransportation = $transportations ? ($transportations[$itinerary->resort_transportation_id] ?? null) : null; @endphp
                                     <select class="form-select dd-native-select" id="resort_transportaion_id"
-                                        placeholder="Resort Transportation" required name="resort_transportaion_id" data-parsley-required-message="Please select resort transportation" data-parsley-errors-container="#resort_transportation-error" >
-                                        <option value="">Select Resort Transportation</option>
+                                        placeholder="Organization Transportation" required name="resort_transportaion_id" data-parsley-required-message="Please select organization transportation" data-parsley-errors-container="#resort_transportation-error" >
+                                        <option value="">Select Organization Transportation</option>
                                         @if($transportations)
                                             @foreach($transportations as $key => $value)
                                                 <option {{ $key == $itinerary->resort_transportation_id ? "Selected" : ""}} value="{{ $key }}">{{ $value }}</option>
@@ -177,12 +182,12 @@
                                     </select>
                                     <div class="dd" data-target="#resort_transportaion_id">
                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="dd-lbl">{{ $selectedTransportation ?? 'Select Resort Transportation' }}</span>
+                                            <span class="dd-lbl">{{ $selectedTransportation ?? 'Select Organization Transportation' }}</span>
                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                         </button>
-                                        <div class="dd-panel" role="listbox" aria-label="Resort Transportation">
+                                        <div class="dd-panel" role="listbox" aria-label="Organization Transportation">
                                             <div class="dd-scroll">
-                                                <div class="dd-item{{ $selectedTransportation ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">Select Resort Transportation</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                <div class="dd-item{{ $selectedTransportation ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">Select Organization Transportation</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @if($transportations)
                                                     @foreach($transportations as $key => $value)
                                                         <div class="dd-item{{ $key == $itinerary->resort_transportation_id ? ' active' : '' }}" role="option" data-value="{{ $key }}"><span class="dd-nm">{{ $value }}</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>

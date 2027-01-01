@@ -53,7 +53,6 @@ class PaymentConsentController extends Controller
         if ($request->ajax()) {
             $query = Payment::join('employees as e', 'e.id', '=', 'payments.emp_id')
                 ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-                ->join('products as p', 'p.id', '=', 'payments.product_id')
                 ->join('shopkeepers as s', 's.id', '=', 'payments.shopkeeper_id')
                 ->where('payments.emp_id', base64_decode($employee_id))
                 ->where('e.resort_id', $resort_id)
@@ -66,6 +65,7 @@ class PaymentConsentController extends Controller
                     'payments.quantity',
                     'payments.price',
                     'payments.status',
+                    'payments.consent_channel',
                     'payments.created_at',
                     'e.Emp_id',
                     's.name as shopkeeper_name',
@@ -79,17 +79,19 @@ class PaymentConsentController extends Controller
                         'Partial Paid' => 'badge-info',
                         'Pending Consent' => 'badge-warning',
                         'Consented' => 'badge-theme',
+                        'Expired' => 'badge-theme',
                     ];
                     $class = $statusClasses[$row->status] ?? 'badge-secondary';
                     return '<span class="badge ' . $class . '">' . $row->status . '</span>';
                 })
                 ->addColumn('action', function ($payment) {
                     if( $payment->status == 'Pending Consent') {
-                        return '<a href="#" class="btn payroll-btn-positive btn-sm consent-payment" data-id="'.base64_encode($payment->id).'">Confirm</a>';
+                        return '<a href="#" class="btn payroll-btn-positive btn-sm consent-payment" data-id="'.base64_encode($payment->id).'">Record consent in person</a>';
                     }
-                    else{
-                        return '<a href="#" class="btn payroll-btn-positive btn-sm consent-payment disabled" data-id="'.base64_encode($payment->id).'">Confirm</a>';
+                    if ($payment->consent_channel === 'in_person_hr') {
+                        return '<span class="text-muted">Consented in person (HR)</span>';
                     }
+                    return '<span class="text-muted">—</span>';
                 })
                ->escapeColumns([])
                 ->make(true);
@@ -101,6 +103,9 @@ class PaymentConsentController extends Controller
 
     public function confirmPurchased(Request $request)
     {
+        // Shop rule 2 / QA H1: only the employee consents (on the phone). HR may only record a consent the
+        // employee gave in person, with a required reason; it is marked as such on the purchase.
+        $request->validate(['reason' => 'required|string|min:5|max:500']);
         $id = $request->input('paymentID');
         $resort_id = $this->resort->resort_id;
         // dd($id);
@@ -117,6 +122,9 @@ class PaymentConsentController extends Controller
             return response()->json(['success' => false, 'message' => "This purchase is {$payment->status}; it can't be consented again."], 422);
         }
         $payment->status = "Consented";
+        $payment->consent_channel = 'in_person_hr';
+        $payment->consented_by = $this->resort->id;
+        $payment->consent_reason = $request->input('reason');
         $payment->save();
 
         // dd($request->all());
@@ -129,7 +137,8 @@ class PaymentConsentController extends Controller
         // Build a notification message
         $names = $employee->resortAdmin->first_name." ".$employee->resortAdmin->last_name;
        
-        $notificationMessage = "Payment conscent confirmed/approved by $names !";
+        $hrName = trim(($this->resort->first_name ?? '') . ' ' . ($this->resort->last_name ?? ''));
+        $notificationMessage = "Consent for order {$payment->order_id} ($names) was recorded in person by HR" . ($hrName !== '' ? " ($hrName)" : '') . '.';
         // dd($notificationMessage );
 
         // config('settings.Notifications') is a 0-indexed array of the string
@@ -156,8 +165,9 @@ class PaymentConsentController extends Controller
         }
 
         return response()->json([
+            'success' => true,
             'status' => 'success',
-            'message' => 'Payment Conscented successfully',
+            'message' => 'Consent recorded in person.',
         ]);
     }
 }

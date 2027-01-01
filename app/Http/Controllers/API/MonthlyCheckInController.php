@@ -18,6 +18,7 @@ use Validator;
 use Auth;
 use DB;
 use Common;
+use App\Services\Performance\CheckinRules;
 use Carbon\Carbon;
 use App\Events\ResortNotificationEvent;
 
@@ -257,7 +258,7 @@ class MonthlyCheckInController extends Controller
             'comment'                                       =>  'required',
            'learning_manager_id'                            =>  'required_with:tranining_id',
             ], [
-            'Meeting_Place.unique'                          =>  'The Category Name ":input" already exists for this resort.',
+            'Meeting_Place.unique'                          =>  'The Category Name ":input" already exists for this organization.',
             'Area_of_Improvement'                           =>  'Please Enter Area of Imporvement.',
             'Time_Line.required'                            =>  'Please Enter Time Line',
             'learning_manager_id.required_with'               =>  'Learning Manager is required when a training is selected.',
@@ -278,6 +279,16 @@ class MonthlyCheckInController extends Controller
         if (!$targetEmployee || (!Common::hasFullDataAccess($actor) && !$isManager && !$isHod)) {
             return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
         }
+        // Rule 8 — same checks as the web (date not past, end after start, not
+        // with yourself, own-organization training); M6: a blank training is "none".
+        $trainingId = !empty($request->tranining_id) ? $request->tranining_id : null;
+        if ($trainingId && empty($request->learning_manager_id)) {
+            return response()->json(['success' => false, 'errors' => ['learning_manager_id' => ['Learning Manager is required when a training is selected.']]], 400);
+        }
+        if ($err = CheckinRules::scheduleError($request->date_discussion, $request->start_time, $request->end_time,
+                $this->resort_id, optional($actor)->id, $targetEmployee->id, $trainingId)) {
+            return response()->json(['success' => false, 'message' => $err, 'errors' => ['date_discussion' => [$err]]], 400);
+        }
 
         DB::beginTransaction();
         try
@@ -285,7 +296,7 @@ class MonthlyCheckInController extends Controller
             MonthlyCheckingModel::create([
                 "Checkin_id"                                =>  Common::getMonthlyCheckIn(),
                 "resort_id"                                 =>  $this->resort_id,
-                "date_discussion"                           =>  $request->date_discussion, 
+                "date_discussion"                           =>  CheckinRules::parseDate($request->date_discussion),
                 "start_time"                                =>  $request->start_time, 
                 "end_time"                                  =>  $request->end_time, 
                 "Meeting_Place"                             =>  $request->Meeting_Place, 
@@ -294,11 +305,11 @@ class MonthlyCheckInController extends Controller
                 "Time_Line"                                 =>  $request->Time_Line, 
                 "comment"                                   =>  $request->comment,
                 'status'                                    =>  'Pending',
-                "tranining_id"                              =>  $request->tranining_id??'', 
+                "tranining_id"                              =>  $trainingId,
                 "emp_id"                                    =>  $request->emp_id, 
             ]);
 
-            if(isset($request->tranining_id))
+            if($trainingId)
             {
                 $l = LearningRequest::create([
                     "resort_id"                             =>  $this->resort_id,
@@ -406,13 +417,21 @@ class MonthlyCheckInController extends Controller
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Forbidden'], 403);
             }
+            if ($err = CheckinRules::scheduleError($request->date_discussion, $request->start_time, $request->end_time,
+                    $this->resort_id, optional($actor)->id, $meeting->emp_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $err, 'errors' => ['date_discussion' => [$err]]], 400);
+            }
            
+            // A moved meeting needs the employee's approval again (rule 8: one approval).
             $update                                         =   MonthlyCheckingModel::where('resort_id', $this->resort_id)->where('id',$request->meeting_id)->where('status','Confirm')->update([
-                "date_discussion"                           =>  $request->date_discussion, 
+                "date_discussion"                           =>  CheckinRules::parseDate($request->date_discussion),
                 "start_time"                                =>  $request->start_time,
                 "end_time"                                  =>  $request->end_time,
                 "Meeting_Place"                             =>  $request->venue,
                 "status"                                    =>  'Rescheduled',
+                "approval_status"                           =>  'pending',
+                "approved_at"                               =>  null,
             ]);
 
             $msg                                =   'Meeting Rescheduled by HR for Monthly Check-In Date '.Common::formatDate($request->date_discussion);
@@ -679,9 +698,17 @@ class MonthlyCheckInController extends Controller
             
             $createdByEmployeeId                            =   Employee::where('Admin_Parent_id',$monthly->created_by)->first();
 
-            // dd([$createdByEmployeeId->id]);
-            $monthly->status                                =   'Confirm';                   
-            $monthly->save();
+            if ($monthly->approval_status === 'rejected' || $monthly->finalized_at) {
+                return response()->json(['success' => false, 'message' => 'This check-in has already been ' . ($monthly->finalized_at ? 'finalized' : 'rejected') . '.'], 200);
+            }
+            // One flow (rule 8): confirming on the phone is the employee's approval.
+            $updated                                        =   MonthlyCheckingModel::where('resort_id', $this->resort_id)->where('id', $monthly->id)->first();
+            $updated->status                                =   'Confirm';
+            if ($updated->approval_status !== 'approved') {
+                $updated->approval_status                   =   'approved';
+                $updated->approved_at                       =   now();
+            }
+            $updated->save();
     
             $msg                                            =   'Meeting Confirm by '.$monthly->first_name.' for Monthly Check-In';
             $title                                          =   'Monthly check-in Meeting Confirm';
@@ -691,7 +718,7 @@ class MonthlyCheckInController extends Controller
             // push. notifyEmployees() does both exactly once.
             Common::notifyEmployees(
                 $this->resort_id,
-                [$createdByEmployeeId->id],
+                array_filter([optional($createdByEmployeeId)->id]),
                 $title,
                 $msg,
                 $ModuleName,
@@ -942,6 +969,7 @@ class MonthlyCheckInController extends Controller
 
             $checkin->approval_status = 'approved';
             $checkin->approved_at = now();
+            $checkin->status = 'Confirm';
             $checkin->save();
 
             $title      = 'Monthly Check-In Approved';

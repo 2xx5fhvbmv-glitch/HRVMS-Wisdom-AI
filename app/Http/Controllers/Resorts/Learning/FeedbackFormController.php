@@ -146,6 +146,12 @@ class FeedbackFormController extends Controller
             'form_structure' => 'required|string', // Ensure the form structure is valid JSON
         ]);
 
+        // M5 / rule 9: once answered, the questions are locked (the name can still change).
+        if (\App\Models\TrainingFeedbackResponse::where('form_id', $form->id)->exists()
+            && json_decode($validatedData['form_structure'], true) != json_decode($form->getRawOriginal('form_structure'), true)) {
+            return redirect()->back()->withInput()->withErrors(['form_structure' => 'This form already has answers, so its questions can no longer be changed.']);
+        }
+
         $form->update([
             'form_name' => $validatedData['form_name'],
             'form_structure' => $validatedData['form_structure'], // Save updated structure
@@ -163,75 +169,19 @@ class FeedbackFormController extends Controller
         if (!$form) {
             return response()->json(['success' => false, 'message' => 'Form not found.'], 404);
         }
+        // M5 / rule 9: a form with answers is never deleted (its answers would be orphaned).
+        if (\App\Models\TrainingFeedbackResponse::where('form_id', $form->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This form already has answers and cannot be deleted.'], 422);
+        }
         $form->delete();
 
         return response()->json(['success' => 'Form deleted successfully.']);
     }
 
-    public function show($training_id,$participant_id)
-    {
-        $page_title = "View Feedback Form";
-        // dd($this->resort);
-        $training_id = base64_decode($training_id);
-        $participant_id = base64_decode($participant_id);
+    // L3: show() (copied from the interview module, used undefined \$position_id) removed with its route.
 
-        $form = TrainingFeedbackForm::where('position',$position_id)->get();
-        $interviewer_id = $this->resort->id;
-        $interviewee_id = $applicant_id;
-
-        return view('resorts.talentacquisition.interview-assessment.show',compact('form','interviewer_id','interviewee_id','page_title'));
-    }
-
-    public function saveResponse(Request $request, $formId)
-    {
-        // Validate the incoming request data
-        $validated = $request->validate([
-            'interviewee_id' => 'required|exists:applicant_form_data,id',
-        ]);
-
-        try {
-            // Fetch the authenticated user (interviewer)
-            $interviewer = $this->resort->id; // Get the logged-in user
-
-            // Ensure the interviewer has a signature
-            if (!$this->resort->signature_img) {
-                return redirect()->back()->with('error', 'Authorized signature is missing. Please upload it first from your profile page.');
-            }
-
-            // Initialize an empty responses array
-            $responses = [];
-            foreach ($request->all() as $key => $value) {
-                if (in_array($key, ['_token', 'interviewer_id', 'interviewee_id'])) {
-                    continue; // Skip non-response fields
-                }
-                if ($value !== null) {
-                    $responses[$key] = $value;
-                }
-            }
-
-            // Check if responses are empty
-            if (empty($responses)) {
-                return redirect()->back()->with('error', 'No responses were submitted.');
-            }
-
-            // Save the response record
-            $response = InterviewAssessmentResponseForm::create([
-                'form_id' => $formId,
-                'interviewer_id' => $interviewer, // Use authenticated user's ID
-                'interviewee_id' => $validated['interviewee_id'],
-                'interviewer_signature' => $this->resort->signature_img,
-                'responses' => json_encode($responses),
-            ]);
-
-            // Redirect with a success message
-            return redirect()->back()->with('success', 'Response saved successfully!');
-        } catch (\Exception $e) {
-            // Log the error and return a failure response
-            \Log::error('Error saving interview response: ' . $e->getMessage());
-
-            return redirect()->back()->with('error', 'Failed to save the response. Please try again.');
-        }
-    }
+    // L3: saveResponse() (copied from the interview module, crashed on a missing class) removed with its route;
+    // training answers are submitted from the mobile app (API\LearningController).
 
     public function viewResponse($formId, $responseId)
     {

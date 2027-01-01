@@ -124,7 +124,7 @@ class ConfigurationController extends Controller
             }else{
                 return response()->json([
                     'success'=> false,
-                    'message' => 'Category Name already exists for this resort. Please try again with a different name.',
+                    'message' => 'Category Name already exists for this organization. Please try again with a different name.',
                 ]);
                ; 
             }
@@ -158,7 +158,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category_name.required' => 'The Category Name field is required. Please write something.',
-            'category_name.unique' => 'The Category Name already exists for this resort.',
+            'category_name.unique' => 'The Category Name already exists for this organization.',
             'category_name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -209,6 +209,10 @@ class ConfigurationController extends Controller
         $category = IncidentCategory::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
         if (!$category) {
             abort(404, 'Category not found.');
+        }
+        // QA 18-M3 (rule 8): an item in use is kept, never deleted.
+        if (\App\Models\Incidents::where('resort_id', $this->resort->resort_id)->where('category', $id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This category is used by existing incidents and cannot be deleted.'], 422);
         }
 
         DB::beginTransaction();
@@ -409,6 +413,10 @@ class ConfigurationController extends Controller
         if (!$subcategory) {
             abort(404, 'Sub-category not found.');
         }
+        // QA 18-M3 (rule 8): an item in use is kept, never deleted.
+        if (\App\Models\Incidents::where('resort_id', $this->resort->resort_id)->where('subcategory', $id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This sub-category is used by existing incidents and cannot be deleted.'], 422);
+        }
 
         DB::beginTransaction();
         try
@@ -460,7 +468,7 @@ class ConfigurationController extends Controller
         ], [
             'CommitteeName.required' => 'Committee Name is required.',
             'CommitteeName.*.required' => 'Each Committee Name is required.',
-            'CommitteeName.*.unique' => 'The Committee Name already exists for this resort.',
+            'CommitteeName.*.unique' => 'The Committee Name already exists for this organization.',
             'members.required' => 'At least one committee must have members.',
             'members.*.required' => 'Each committee must have at least one member.',
             'members.*.*.required' => 'Each member must be provided.',
@@ -574,6 +582,15 @@ class ConfigurationController extends Controller
         $committee = IncidentCommittee::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
         if (!$committee) {
             abort(404, 'Committee not found.');
+        }
+        // QA 18-M3 (rule 8): a committee assigned to any incident is kept —
+        // deleting it silently removed its members' access to those cases.
+        $committeeInUse = \App\Models\Incidents::where('resort_id', $this->resort->resort_id)
+            ->whereNotNull('assigned_to')
+            ->get(['id', 'assigned_to'])
+            ->contains(fn ($i) => in_array((int) $id, Common::incidentAssignedCommitteeIds($i), true));
+        if ($committeeInUse) {
+            return response()->json(['success' => false, 'message' => 'This committee is used by existing incidents and cannot be deleted.'], 422);
         }
         $removedCommitteeName = $committee->commitee_name;
 
@@ -695,10 +712,15 @@ class ConfigurationController extends Controller
             abort(403, 'Only HR can manage Incident settings.');
         }
 
+        // QA 18-M4 (rule 8): a whole number of business days, 1 to 90, in the
+        // "N Business Days" form the dashboards and list deadlines read.
+        $daysRule = ['required', 'regex:/^([1-9]|[1-8][0-9]|90) Business Days$/'];
         $request->validate([
-            'high_priority' => 'required|string|max:255',
-            'medium_priority' => 'required|string|max:255',
-            'low_priority' => 'required|string|max:255',
+            'high_priority' => $daysRule,
+            'medium_priority' => $daysRule,
+            'low_priority' => $daysRule,
+        ], [
+            'regex' => 'Resolution timelines must be between 1 and 90 business days.',
         ]);
 
         $resortId = $this->resort->resort_id; // Get logged-in user's resort_id
@@ -768,23 +790,10 @@ class ConfigurationController extends Controller
             return response()->json(['success' => false, 'message' => 'Only HR can manage Incident settings.'], 403);
         }
 
-        $request->validate([
-            'status' => 'required|array',
-            'status.*' => 'string'
-        ]);
-
-        $resort_id = $this->resort->resort_id; // Adjust based on your auth structure
-
-        // Convert the array into a comma-separated string
-        $status = implode(',', $request->status);
-
-        // Save or update the severity levels for the resort
-        IncidentConfiguration::updateOrCreate(
-            ['resort_id' => $resort_id, 'setting_key' => 'status'],
-            ['setting_value' => $status]
-        );
-
-        return response()->json(['success' => true, 'message' => 'Status updated successfully.']);
+        // QA 18-M4 (rule 8): the stage list is fixed by the system — stages
+        // move only through their own actions, and the code, dashboards and
+        // reports match on these exact names. Nothing to save.
+        return response()->json(['success' => false, 'message' => 'The incident stage list is fixed by the system and cannot be changed.'], 422);
     }
 
     public function storeFolloupActions(Request $request)
@@ -931,6 +940,11 @@ class ConfigurationController extends Controller
         $action = IncidentFollowupActions::where("id",$id)->where('resort_id', $this->resort->resort_id)->first();
         if (!$action) {
             abort(404, 'Follow-up action not found.');
+        }
+        // QA 18-M3 (rule 8): an item in use is kept, never deleted.
+        if (\App\Models\IncidentsInvestigation::where('folloup_action', $id)
+            ->whereIn('incident_id', \App\Models\Incidents::where('resort_id', $this->resort->resort_id)->select('id'))->exists()) {
+            return response()->json(['success' => false, 'message' => 'This follow-up action is used by existing incidents and cannot be deleted.'], 422);
         }
 
         DB::beginTransaction();
@@ -1091,6 +1105,10 @@ class ConfigurationController extends Controller
         if (!$actionTaken) {
             abort(404, 'Action Taken not found.');
         }
+        // QA 18-M3 (rule 8): an item in use is kept, never deleted.
+        if (\App\Models\Incidents::where('resort_id', $this->resort->resort_id)->where('action_taken', $id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This action taken is used by existing incidents and cannot be deleted.'], 422);
+        }
 
         DB::beginTransaction();
         try
@@ -1249,6 +1267,10 @@ class ConfigurationController extends Controller
         $outcomeType = IncidentOutcomeType::where("id",$id)->where('resort_id', $this->resort->resort_id)->first();
         if (!$outcomeType) {
             abort(404, 'Outcome Type not found.');
+        }
+        // QA 18-M3 (rule 8): an item in use is kept, never deleted.
+        if (\App\Models\Incidents::where('resort_id', $this->resort->resort_id)->where('outcome_type', $id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This outcome type is used by existing incidents and cannot be deleted.'], 422);
         }
 
         DB::beginTransaction();

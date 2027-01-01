@@ -154,6 +154,15 @@ class GrievanceReportController extends Controller
     }
 
     private function dmy($d): string { return $d ? Carbon::parse($d)->format('d M Y') : 'N/A'; }
+
+    /**
+     * Reports QA H2: resolution_date is free text in the form's dd/mm/yyyy (older rows Y-m-d). As SQL, read
+     * it as a real DATE so MAX() / ordering / date filters compare dates, and Carbon gets Y-m-d.
+     */
+    private function resDate(string $col): string
+    {
+        return "COALESCE(STR_TO_DATE($col, '%d/%m/%Y'), STR_TO_DATE(LEFT($col, 10), '%Y-%m-%d'))";
+    }
     private function pct($n, $d): string { return $d ? round($n / $d * 100, 1) . '%' : '0%'; }
     private function isOpen($s): bool { return in_array(strtolower((string) $s), ['pending', 'in_review']); }
     private function statusLabel($s): string { return ucfirst(str_replace('_', ' ', strtolower((string) $s))); }
@@ -189,7 +198,7 @@ class GrievanceReportController extends Controller
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
             ->leftJoin('disciplinery_assign_committees as comm', 'comm.id', '=', 'ds.Committee_id')
-            ->where('ds.resort_id', $rid)
+            ->where('ds.resort_id', $rid)->where('ds.approval_status', 'approved')
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when($f['employee'] ?? null, fn($q) => $q->where('ds.Employee_id', $f['employee']))
@@ -212,7 +221,7 @@ class GrievanceReportController extends Controller
 
         if (($f['case_type'] ?? null) !== 'Disciplinary') {
             $g = $this->grievanceQuery($f)->get(['g.id', 'g.Grivance_id', 'gc.Category_Name', 'g.status', 'g.created_at', 'g.Grivance_date_time', 'g.Grivance_Submission_Type', 'gcm.Grivance_CommitteeName', DB::raw($this->gDept()), DB::raw($this->gName()),
-                DB::raw("(SELECT MAX(resolution_date) FROM grivance_investigation_models WHERE Grievance_s_id = g.id) as resolved")]);
+                DB::raw("(SELECT MAX(" . $this->resDate('resolution_date') . ") FROM grivance_investigation_models WHERE Grievance_s_id = g.id) as resolved")]);
             foreach ($g as $r) {
                 $created = $r->Grivance_date_time ?: $r->created_at;
                 $cases->push(['case_id' => $r->Grivance_id ?: ('GRV-' . $r->id), 'type' => 'Grievance', 'employee' => trim($r->employee_name) ?: 'N/A',
@@ -223,7 +232,7 @@ class GrievanceReportController extends Controller
         }
         if (($f['case_type'] ?? null) !== 'Grievance') {
             $ds = $this->disciplinaryQuery($f)->get(['ds.id', 'ds.Disciplinary_id', 'dc.DisciplinaryCategoryName', 'of.OffensesName', 'ds.status', 'ds.created_at', 'ds.Expiry_date', 'comm.CommitteeName', 'd.name as dept', DB::raw($this->nm),
-                DB::raw("(SELECT MAX(resolution_date) FROM disciplinary_investigation_parents WHERE Disciplinary_id = ds.id) as resolved")]);
+                DB::raw("(SELECT MAX(" . $this->resDate('resolution_date') . ") FROM disciplinary_investigation_parents WHERE Disciplinary_id = ds.id) as resolved")]);
             foreach ($ds as $r) {
                 $cases->push(['case_id' => $r->Disciplinary_id ?: ('DSP-' . $r->id), 'type' => 'Disciplinary', 'employee' => trim($r->employee_name) ?: 'N/A',
                     'dept' => $r->dept ?? 'N/A', 'category' => $r->DisciplinaryCategoryName ?? 'N/A', 'offense' => $r->OffensesName ?? 'N/A', 'created' => $r->created_at,
@@ -456,7 +465,7 @@ class GrievanceReportController extends Controller
             $d = DB::table('disciplinary_investigation_children as c')
                 ->join('disciplinary_investigation_parents as ip', 'ip.id', '=', 'c.Disciplinary_P_id')
                 ->join('disciplinary_submits as ds', 'ds.id', '=', 'ip.Disciplinary_id')
-                ->where('ds.resort_id', $rid)->when(true, fn($q) => $this->applyDuration($q, $f, 'ds.created_at'))->get(['ds.Disciplinary_id', 'c.investigation_stage', 'ip.resolution_date']);
+                ->where('ds.resort_id', $rid)->where('ds.approval_status', 'approved')->when(true, fn($q) => $this->applyDuration($q, $f, 'ds.created_at'))->get(['ds.Disciplinary_id', 'c.investigation_stage', 'ip.resolution_date']);
             foreach ($d as $r) $rows->push(['Case ID' => $r->Disciplinary_id, 'Investigator' => 'Committee', 'Current Stage' => $r->investigation_stage ?? 'N/A', 'Completion Percentage' => $r->resolution_date ? '100%' : 'In Progress']);
         }
         return ['columns' => ['Case ID', 'Investigator', 'Current Stage', 'Completion Percentage'], 'rows' => $rows->all()];
@@ -469,8 +478,9 @@ class GrievanceReportController extends Controller
             ->join('grivance_investigation_models as ip', 'ip.id', '=', 'c.investigation_p_id')
             ->join('grivance_submission_models as g', 'g.id', '=', 'ip.Grievance_s_id')->whereNull('g.deleted_at')->tap(fn($q) => $this->gScope($q))
             ->where('g.resort_id', $rid)->whereNotNull('c.resolution_date')
-            ->when(true, fn($q) => $this->applyDuration($q, $f, 'c.resolution_date'))
-            ->orderByDesc('c.resolution_date')
+            ->when($f['from_date'] ?? null, fn($q) => $q->whereRaw($this->resDate('c.resolution_date') . ' >= ?', [$f['from_date']]))
+            ->when($f['to_date'] ?? null, fn($q) => $q->whereRaw($this->resDate('c.resolution_date') . ' <= ?', [$f['to_date']]))
+            ->orderByDesc(DB::raw($this->resDate('c.resolution_date')))
             ->get(['g.Grivance_id', 'c.inves_find_recommendations', 'c.resolution_note'])
             ->map(fn($r) => [
                 'Case ID' => $r->Grivance_id, 'Investigation Result' => $r->inves_find_recommendations ?? 'N/A',
@@ -488,7 +498,7 @@ class GrievanceReportController extends Controller
             foreach ($g as $r) $rows->push(['Case ID' => $r->Grivance_id, 'Action Description' => $r->follow_up_action ?? ($r->follow_up_description ?? 'N/A'), 'Responsible Person' => 'Committee', 'Due Date' => 'N/A', 'Status' => $r->resolution_date ? 'Completed' : 'Open']);
         }
         if (($f['case_type'] ?? null) !== 'Grievance') {
-            $d = DB::table('disciplinary_investigation_children as c')->join('disciplinary_investigation_parents as ip', 'ip.id', '=', 'c.Disciplinary_P_id')->join('disciplinary_submits as ds', 'ds.id', '=', 'ip.Disciplinary_id')->where('ds.resort_id', $rid)->whereNotNull('c.follow_up_action')->when(true, fn($q) => $this->applyDuration($q, $f, 'ds.created_at'))->get(['ds.Disciplinary_id', 'c.follow_up_action', 'c.follow_up_description', 'ip.resolution_date']);
+            $d = DB::table('disciplinary_investigation_children as c')->join('disciplinary_investigation_parents as ip', 'ip.id', '=', 'c.Disciplinary_P_id')->join('disciplinary_submits as ds', 'ds.id', '=', 'ip.Disciplinary_id')->where('ds.resort_id', $rid)->where('ds.approval_status', 'approved')->whereNotNull('c.follow_up_action')->when(true, fn($q) => $this->applyDuration($q, $f, 'ds.created_at'))->get(['ds.Disciplinary_id', 'c.follow_up_action', 'c.follow_up_description', 'ip.resolution_date']);
             foreach ($d as $r) $rows->push(['Case ID' => $r->Disciplinary_id, 'Action Description' => $r->follow_up_action ?? ($r->follow_up_description ?? 'N/A'), 'Responsible Person' => 'Committee', 'Due Date' => 'N/A', 'Status' => $r->resolution_date ? 'Completed' : 'Open']);
         }
         return ['columns' => ['Case ID', 'Action Description', 'Responsible Person', 'Due Date', 'Status'], 'rows' => $rows->all()];

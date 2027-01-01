@@ -43,7 +43,9 @@
             $gviIsConfidential = $gviConfType == 'Yes';
 
             // R11-M3: complainant attachments can identify them — same $canViewIdentity gate as the Investigation Report page.
-            $gviAttachments = $canViewIdentity
+            // N6: an anonymous case has neutral file names, so its evidence is open to whoever may open the case.
+            $gviShowFiles = $canViewIdentity || !$Grivance_Parent->Employee_id;
+            $gviAttachments = $gviShowFiles
                 ? \App\Helpers\Common::resolveGrievanceAttachments($Grivance_Parent->Attachements, $path."/".$Grivance_Parent->Grivance_id, $Grivance_Parent->resort_id)
                 : [];
 
@@ -94,7 +96,7 @@
                             @if($gviIsConfidential)
                                 <span class="pill lock"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg>Confidential</span>
                             @elseif($gviConfType == 'No')
-                                <span class="pill">Not confidential</span>
+                                <span class="pill">Anonymous</span>
                             @else
                                 <span class="pill">Not applicable</span>
                             @endif
@@ -138,8 +140,8 @@
                     <div class="gvi-card gvi-rail locked">
                         <div class="rh">Employee</div>
                         <div class="gvi-lockg"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/></svg></div>
-                        <div class="gvi-lockt">Confidential</div>
-                        <div class="gvi-locks">Employee identity is withheld on this grievance. Visible only to the assigned committee.</div>
+                        <div class="gvi-lockt">{{ $Grivance_Parent->Employee_id ? 'Confidential' : 'Anonymous' }}</div>
+                        <div class="gvi-locks">{{ $Grivance_Parent->Employee_id ? 'Employee identity is withheld on this grievance. Visible only to the assigned committee.' : 'Filed anonymously. No name is stored, so nobody can look it up.' }}</div>
                     </div>
                 @endif
             </div>

@@ -616,7 +616,7 @@ if ( $(".historical_inventory").is(':checked'))
                     </td>
                     <td class="py-1">
                         <div class="form-group">
-                            <input type="number" class="form-control edit-occupied" min="0" value="${Occupied}" />
+                            <input type="number" class="form-control edit-occupied" value="${Occupied}" readonly title="Counted from the rooms" />
                         </div>
                     </td>
                     <td class="py-1">
@@ -667,7 +667,6 @@ if ( $(".historical_inventory").is(':checked'))
             var itemCode = $row.find(".edit-item-code").val();
             var categoryId = $row.find(".edit-category").val();
             var qty = $row.find(".edit-qty").val();
-            var occupied = $row.find(".edit-occupied").val();
             var assignmentType = $row.find(".edit-assignment-type").val();
             $.ajax({
                 url: "{{ route('resort.accommodation.Inventoryupdated', '__id__') }}".replace('__id__', inventory_id),
@@ -678,7 +677,6 @@ if ( $(".historical_inventory").is(':checked'))
                     ItemName: itemName,
                     ItemCode: itemCode,
                     Inv_Cat_id: categoryId,
-                    Occupied: occupied,
                     assignment_type: assignmentType,
                 },
                 success: function(response) {

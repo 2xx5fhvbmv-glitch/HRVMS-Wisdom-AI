@@ -14,6 +14,9 @@ use App\Http\Controllers\Controller;
 use Maatwebsite\Excel\Facades\Excel;
 class ReportController extends Controller
 {
+    // Reports rule 7 / QA M4: downloads allow up to 50,000 rows (the screen shows 1,000: ReportFilterData).
+    const EXPORT_LIMIT = 50000;
+
     public function __construct()
     {
         $this->resort = Auth::guard('resort-admin')->user();
@@ -32,7 +35,8 @@ class ReportController extends Controller
             // Legacy reports with no resolvable module/entity are left
             // visible as before; runReport() already returns empty data
             // for those.
-            $reports = ResortReports::where('resort_id', $r->resort_id)->orderBy("created_at","desc")->get()
+            // Reports rule 5 / QA M2: saved reports are private to the person who made them.
+            $reports = $this->ownReports()->orderBy("created_at","desc")->get()
                 ->filter(function ($report) {
                     $params = $report->query_params ?? [];
                     $def = $this->findEntityDef($params['module'] ?? null, $params['entity'] ?? null);
@@ -43,7 +47,9 @@ class ReportController extends Controller
             ->addColumn('action', function ($row)
             {
                 $viewRoute = route('reports.show', base64_encode($row->id));
+                $editRoute = route('reports.edit', base64_encode($row->id));
                 return '<a target="_blank" href="'. $viewRoute .'" class="btn eb-btn-secondary btn-sm me-1" title="View"><i class="fa fa-eye"></i></a>'
+                    . '<a href="'. $editRoute .'" class="btn eb-btn-secondary btn-sm me-1" title="Edit"><i class="fa fa-pen"></i></a>'
                     . '<button type="button" class="btn eb-btn-critical btn-sm report-delete-btn" data-id="'. $row->id .'" title="Delete"><i class="fa fa-trash"></i></button>';
             })
             ->editColumn('name', function ($row) 
@@ -148,7 +154,41 @@ class ReportController extends Controller
 
     private function canAccessEntity(array $def): bool
     {
-        return $this->reportAccessScope($def) !== false;
+        $scope = $this->reportAccessScope($def);
+        if ($scope === false) {
+            return false;
+        }
+        // Reports rule 2 / QA M1: a department-scoped viewer only gets sources that can be narrowed to
+        // their department; the rest (Applicants, Learning Programs, Surveys...) are not offered.
+        return !is_array($scope) || $this->deptPath($def) !== null;
+    }
+
+    /**
+     * QA M1: how a source reaches the department — its own column ('col'), or through the employee
+     * the row belongs to ('employee', employee_fk). Null when there is no department link at all.
+     */
+    private function deptPath(array $def): ?array
+    {
+        $table = $def['table'];
+        if (!empty($def['dept_col'])) {
+            return ['col', $def['dept_col']];
+        }
+        if (Schema::hasColumn($table, 'Dept_id')) {
+            return ['col', 'Dept_id'];
+        }
+        if (Schema::hasColumn($table, 'department_id')) {
+            return ['col', 'department_id'];
+        }
+        if (!empty($def['employee_fk'])) {
+            return ['employee', $def['employee_fk']];
+        }
+        return null;
+    }
+
+    /** Reports rule 5 / QA M2: this organization's reports saved by the signed-in person only. */
+    private function ownReports()
+    {
+        return ResortReports::where('resort_id', $this->resort->resort_id)->where('created_by', $this->resort->id);
     }
 
     /**
@@ -168,13 +208,26 @@ class ReportController extends Controller
         }
     }
 
-    public function store(Request $request)
+    /** QA M2: the edit form saves back into the same report. */
+    public function update(Request $request, $id)
+    {
+        if (Common::checkRouteWisePermission('resort.report.index', config('settings.resort_permissions.edit')) == false) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
+        }
+        $existing = $this->ownReports()->find(is_numeric($id) ? (int) $id : base64_decode($id));
+        if (!$existing) {
+            return response()->json(['success' => false, 'message' => 'Report not found'], 404);
+        }
+        return $this->store($request, $existing);
+    }
+
+    public function store(Request $request, ?ResortReports $existing = null)
     {
         // R-01 item 5: this only ever ran behind the middleware's blanket
         // 'view' permission check — anyone who could see the Reports page
         // could save a new report, regardless of whether they hold the
         // "create" level for it (same gap edit()/destroy() had).
-        if (Common::checkRouteWisePermission('resort.report.index', config('settings.resort_permissions.create')) == false) {
+        if (!$existing && Common::checkRouteWisePermission('resort.report.index', config('settings.resort_permissions.create')) == false) {
             return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
         }
 
@@ -229,17 +282,20 @@ class ReportController extends Controller
             'fields'  => $selectedFields,
             'filters' => $filters,
         ];
-        $report               =  new ResortReports();
+        // QA M2: Edit changes the same report (reports.update passes its id); never a copy.
+        $report               =  $existing ?? new ResortReports();
         $report->name         = $validated['name'];
-        $report->description  = $validated['description'];
-        $report->from_date    = $validated['from_date'];
-        $report->to_date      = $validated['to_date'];
+        // QA L3: description and dates are optional.
+        $report->description  = $validated['description'] ?? null;
+        $report->from_date    = $validated['from_date'] ?? null;
+        $report->to_date      = $validated['to_date'] ?? null;
         $report->query_params =  $query_params;
         $report->resort_id    = $this->resort->resort_id;
+        $report->created_by   = $report->created_by ?? $this->resort->id;
         $report->save();
         return response()->json([
             'success' => true,
-            'message' => 'Report created successfully',
+            'message' => $existing ? 'Report updated successfully' : 'Report created successfully',
             'redirect_url' => route('resort.report.index')
         ]);
     }
@@ -250,7 +306,7 @@ class ReportController extends Controller
         }
     
         $page_title = 'Report Details';
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->findOrFail(base64_decode($id));
+        $report = $this->ownReports()->findOrFail(base64_decode($id));
         $this->assertReportAccessible($report);
         $form_date =  $report->from_date ? Carbon::parse($report->from_date)->format('d/m/Y') : '';
         $to_date =  $report->to_date ? Carbon::parse($report->to_date)->format('d/m/Y') : '';
@@ -259,17 +315,24 @@ class ReportController extends Controller
     public function FetchReportData(Request $request)
     {
 
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->findOrFail($request->report_id);
+        $report = $this->ownReports()->findOrFail($request->report_id);
         $this->assertReportAccessible($report);
-        $result  = $this->runReport($request->report_id, $request->todate, $request->formdate);
+        // QA L2: from, then to (the arguments were passed swapped).
+        $result  = $this->runReport($request->report_id, $request->formdate, $request->todate);
         $columns = $result['columns'];
         $data    = $result['rows'];
+        $total   = !empty($result['too_many']) ? $result['total'] : count($data);
+        $notice  = ($result['too_many'] ?? false)
+            ? 'This report has ' . number_format($total) . ' rows, more than can be shown. Narrow the dates or filters.'
+            : null;
 
-        $html =  view('resorts.renderfiles.ReportFilterData', compact('report', 'columns', 'data'))->render();
+        // Rule 7 / QA M4: the view shows the first 1,000 rows and says how many there are.
+        $html =  view('resorts.renderfiles.ReportFilterData', compact('report', 'columns', 'data', 'notice'))->render();
 
         return response()->json([
             'html' => $html,
-            "columns" => count($data),
+            "columns" => $notice ? 0 : count($data), // too many rows: export stays disabled
+            'total' => $total,
         ]);
     }
     /**
@@ -283,8 +346,11 @@ class ReportController extends Controller
      */
     private function runReport($id, $fromDate, $toDate): array
     {
-        $report = ResortReports::where('id', $id)->where('resort_id', $this->resort->resort_id)->first();
+        $report = $this->ownReports()->where('id', $id)->first();
         $params = $report->query_params ?? [];
+        // QA L2: the saved range is the default when the page sends none.
+        $fromDate = $fromDate ?: ($report->from_date ?? null);
+        $toDate   = $toDate ?: ($report->to_date ?? null);
 
         $def = $this->findEntityDef($params['module'] ?? null, $params['entity'] ?? null);
         // Legacy reports (old column-based query_params) have no entity definition.
@@ -322,23 +388,35 @@ class ReportController extends Controller
         if (Schema::hasColumn($table, 'deleted_at')) {
             $query->whereNull("$table.deleted_at"); // audit run-5 P19: soft-deleted rows stay out of reports
         }
+        $resortId = $this->resort->resort_id;
         if (Schema::hasColumn($table, 'resort_id')) {
-            $query->where("$table.resort_id", $this->resort->resort_id);
+            $query->where("$table.resort_id", $resortId);
+        } elseif (!empty($def['resort_via'])) {
+            // QA C1: a child table without resort_id (payroll_reviews) is bound to its resort-filtered parent.
+            $via = $def['resort_via'];
+            $query->whereIn("$table.{$via['fk']}", fn ($q) => $q->select('id')->from($via['table'])->where('resort_id', $resortId));
+        } else {
+            // QA C1: never run a source unfiltered — no resort column and no declared parent means no rows.
+            \Log::error('Custom report source has no resort binding', ['table' => $table]);
+            return ['columns' => $labels, 'rows' => []];
+        }
+
+        foreach ($def['where'] ?? [] as $col => $value) {
+            $query->where("$table.$col", $value);   // fixed condition of the source, e.g. approved disciplinary cases only
         }
 
         if (is_array($scope)) {
-            if (Schema::hasColumn($table, 'Dept_id')) {
-                $query->whereIn("$table.Dept_id", $scope);
-            } elseif (Schema::hasColumn($table, 'department_id')) {
-                $query->whereIn("$table.department_id", $scope);
-            } else {
-                // R-01 item 4: no department column to scope by, and the
-                // caller isn't whole-resort for this module — refuse rather
-                // than silently falling back to a different module's
-                // (Performance/L&D) employee-scoping rule, which is what
-                // used to let e.g. L&D staff read full Payroll data through
-                // payroll_reviews here.
+            // R-01 item 4 / QA M1: by the source's own department column, else through the row's employee;
+            // a source with neither returns nothing (and is not offered to this viewer, canAccessEntity()).
+            $path = $this->deptPath($def);
+            if (!$path) {
                 return ['columns' => $labels, 'rows' => []];
+            }
+            if ($path[0] === 'col') {
+                $query->whereIn("$table.{$path[1]}", $scope);
+            } else {
+                $query->whereIn("$table.{$path[1]}", fn ($q) => $q->select('id')->from('employees')
+                    ->where('resort_id', $resortId)->whereIn('Dept_id', $scope));
             }
         }
 
@@ -359,9 +437,17 @@ class ReportController extends Controller
         };
         $from = $parseFlexible($fromDate, false);
         $to   = $parseFlexible($toDate, true);
-        if ($from && $to && Schema::hasColumn($table, 'created_at')) {
-            if ($from->greaterThan($to)) { [$from, $to] = [$to, $from]; }
-            $query->whereBetween("$table.created_at", [$from->format('Y-m-d H:i:s'), $to->format('Y-m-d H:i:s')]);
+        if (Schema::hasColumn($table, 'created_at')) {
+            if ($from && $to && $from->greaterThan($to)) { [$from, $to] = [$to->copy()->startOfDay(), $from->copy()->endOfDay()]; }
+            // QA L2: one date alone is an open-ended range.
+            if ($from) { $query->where("$table.created_at", '>=', $from->format('Y-m-d H:i:s')); }
+            if ($to)   { $query->where("$table.created_at", '<=', $to->format('Y-m-d H:i:s')); }
+        }
+
+        // Rule 7 / QA M4: count first; above the download cap nothing is loaded.
+        $total = (clone $query)->count();
+        if ($total > self::EXPORT_LIMIT) {
+            return ['columns' => $labels, 'rows' => [], 'total' => $total, 'too_many' => true];
         }
 
         $baseRows = $query->get()->map(fn ($r) => (array) $r)->all();
@@ -386,7 +472,8 @@ class ReportController extends Controller
         if ($needsEmployee && $employeeFk) {
             $empIds = array_filter(array_unique(array_column($baseRows, $employeeFk)));
             if (!empty($empIds)) {
-                $employees = DB::table('employees')->whereIn('id', $empIds)
+                // QA C1: only this organization's employees, whatever ids the source holds.
+                $employees = DB::table('employees')->where('resort_id', $resortId)->whereIn('id', $empIds)
                     ->get()->keyBy('id')->map(fn ($r) => (array) $r)->all();
             }
         }
@@ -474,50 +561,90 @@ class ReportController extends Controller
             return $v;
         };
 
+        // QA H1: greater_than / less_than compare the raw value (a number in the display currency, or a
+        // date) — never the formatted text ("$ 600.00" was 0 and "12/03/2021" was 12).
+        $comparable = function ($fd, array $baseRow) use ($employeeFor, $parseFlexible) {
+            if (isset($fd['employee_col'])) {
+                $srcRow = $employeeFor($baseRow) ?? [];
+                $v = $srcRow[$fd['employee_col']] ?? null;
+            } elseif (isset($fd['col'])) {
+                $srcRow = $baseRow;
+                $v = $baseRow[$fd['col']] ?? null;
+            } else {
+                return null;
+            }
+            if ($v === null || $v === '') return null;
+            $cast = $fd['cast'] ?? null;
+            if ($cast === 'date') {
+                $d = $parseFlexible(substr((string) $v, 0, 10));
+                return $d ? $d->timestamp : null;
+            }
+            if (!is_numeric($v)) return null;
+            if ($cast === 'money') {
+                $currency = isset($fd['currency_col']) ? ($srcRow[$fd['currency_col']] ?? 'USD') : 'USD';
+                return (float) Common::convertToDisplayCurrency((float) $v, $currency);
+            }
+            return (float) $v;
+        };
+
         $rows = [];
         foreach ($baseRows as $baseRow) {
             $out = [];
+            $raw = [];
             foreach ($labels as $label) {
                 $out[$label] = $format($selectedDefs[$label], $baseRow);
+                $raw[$label] = $comparable($selectedDefs[$label], $baseRow);
+            }
+            if (!empty($filters) && !$this->rowMatchesFilters($out, $raw, $filters, $selectedDefs, $parseFlexible)) {
+                continue;
             }
             $rows[] = $out;
         }
 
-        // ---- Apply filters on the resolved display values ----
-        if (!empty($filters)) {
-            $rows = array_values(array_filter($rows, function ($row) use ($filters) {
-                foreach ($filters as $filter) {
-                    $field = $filter['field'] ?? null;
-                    if ($field === null || !array_key_exists($field, $row)) { return false; }
-                    $cell  = (string) $row[$field];
-                    $value = (string) $filter['value'];
-                    switch ($filter['operator'] ?? '') {
-                        case 'equals':
-                            if (strcasecmp($cell, $value) !== 0) return false;
-                            break;
-                        case 'contains':
-                            if (stripos($cell, $value) === false) return false;
-                            break;
-                        case 'greater_than':
-                            if (!(floatval($cell) > floatval($value))) return false;
-                            break;
-                        case 'less_than':
-                            if (!(floatval($cell) < floatval($value))) return false;
-                            break;
-                    }
-                }
-                return true;
-            }));
-        }
-
         return ['columns' => $labels, 'rows' => $rows];
+    }
+
+    /** QA H1: text operators on the displayed text, comparisons on the raw number / date. */
+    private function rowMatchesFilters(array $row, array $raw, array $filters, array $defs, callable $parseFlexible): bool
+    {
+        foreach ($filters as $filter) {
+            $field = $filter['field'] ?? null;
+            if ($field === null || !array_key_exists($field, $row)) { return false; }
+            $cell  = (string) $row[$field];
+            $value = (string) $filter['value'];
+            $op    = $filter['operator'] ?? '';
+            if ($op === 'equals' && strcasecmp($cell, $value) !== 0) return false;
+            if ($op === 'contains' && stripos($cell, $value) === false) return false;
+            if ($op === 'greater_than' || $op === 'less_than') {
+                $left = $raw[$field] ?? null;
+                if (($defs[$field]['cast'] ?? null) === 'date') {
+                    $d = $parseFlexible($value);
+                    $right = $d ? $d->timestamp : null;
+                } else {
+                    $clean = preg_replace('/[^0-9.\-]/', '', $value);
+                    $right = is_numeric($clean) ? (float) $clean : null;
+                }
+                if ($left === null || $right === null) return false;
+                if ($op === 'greater_than' && !($left > $right)) return false;
+                if ($op === 'less_than' && !($left < $right)) return false;
+            }
+        }
+        return true;
     }
     public function export(Request $request)
     {
         
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->findOrFail(base64_decode($request->report_id));
+        $report = $this->ownReports()->findOrFail(base64_decode($request->report_id));
         $this->assertReportAccessible($report);
-        $result = $this->runReport(base64_decode($request->report_id),$request->Form_todate,$request->Form_formdate);
+        // QA L2: from, then to.
+        $result = $this->runReport(base64_decode($request->report_id), $request->Form_formdate, $request->Form_todate);
+        if ($result['too_many'] ?? false) {
+            abort(422, 'This report has ' . number_format($result['total']) . ' rows; downloads allow up to ' . number_format(self::EXPORT_LIMIT) . '. Narrow the dates or filters.');
+        }
+        // Reports rule 8 / QA M5: every download is logged.
+        Common::logReportExport($report->name, 'custom:' . $report->id, [
+            'from' => $request->Form_formdate, 'to' => $request->Form_todate, 'filters' => $report->query_params['filters'] ?? [],
+        ], (string) $request->format, count($result['rows']));
         return $this->exportReport($result, $report, $request->format);
     }
     private function exportReport($result, $report, $format)
@@ -527,7 +654,7 @@ class ReportController extends Controller
 
         // Every export carries the WAI Insights too. Use the cached analysis if
         // present, otherwise generate it now (gracefully '' if the AI is down).
-        $insights = $this->aiAnalysisText($report, $columns, $data);
+        $insights = $this->aiAnalysisText($report, $columns, $data, true);
 
         switch ($format)
         {
@@ -554,23 +681,12 @@ class ReportController extends Controller
     }
 
     /**
-     * Resolve the WAI Insights analysis text for a report: return the cached
-     * analysis when present, otherwise call the AI service once and cache it.
-     * Returns '' if no insight could be produced (e.g. AI service unreachable),
-     * so callers can degrade gracefully.
+     * Resolve the WAI Insights ("explain this report") text: the stored
+     * analysis when present, otherwise the AI call is queued (Wave C,
+     * App\Services\Ai\ReportExplain) and a computed summary is returned.
      */
-    private function aiAnalysisText($report, array $columns, array $rows): string
+    private function aiAnalysisText($report, array $columns, array $rows, bool $forExport = false): string
     {
-        $extractAnalysis = function ($value) {
-            if (is_array($value))  { return (string) ($value['analysis'] ?? ''); }
-            if (is_object($value)) { return (string) ($value->analysis ?? ''); }
-            if (is_string($value)) {
-                $decoded = json_decode($value, true);
-                return is_array($decoded) ? (string) ($decoded['analysis'] ?? '') : '';
-            }
-            return '';
-        };
-
         // R-02: the AI analysis used to be cached once on the report row
         // (AiInsights) and served to every viewer verbatim — the rows it
         // was generated from are department-scoped per viewer (see
@@ -578,15 +694,11 @@ class ReportController extends Controller
         // generated the insight for saw HR's whole-resort analysis
         // narrated back to them, not their own department's. Cache per
         // (report, viewer scope) instead, so each distinct scope gets its
-        // own analysis of its own data.
+        // own analysis of its own data. The key also carries the sha256 of
+        // the exact payload (People AI §2), so another date range or changed
+        // data gets its own analysis instead of the first one generated.
         $scopedDeptIds = Common::getScopedDepartmentIds();
         $scopeKey = is_array($scopedDeptIds) ? implode('-', $scopedDeptIds) : 'all';
-        $cacheKey = "report_ai_insight:{$report->id}:{$scopeKey}";
-
-        $analysisText = (string) \Cache::get($cacheKey, '');
-        if ($analysisText !== '') {
-            return $analysisText;
-        }
 
         // R-04 item 3: never forward bank/passport numbers or (for a
         // below-HR-level viewer) raw salary figures to the external AI
@@ -608,37 +720,10 @@ class ReportController extends Controller
         $requestData = ['resort_data' => ['additionalProp1' => ['columns' => $columns, 'data' => $formattedData]]];
 
         $jsonData = json_encode($requestData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            // R-04: env() at call time returns null once config:cache runs
-            // in prod (same class as S2-07); config('services.ai_report.url')
-            // is cached at boot instead. Also had no timeout at all — a
-            // slow/dead AI service could hang the request indefinitely.
-            CURLOPT_URL => config('services.ai_report.url'),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_TIMEOUT => 90,
-            CURLOPT_POSTFIELDS => $jsonData,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Accept: application/json',
-                'Content-Length: ' . strlen($jsonData),
-                // The Wisdom AI service has no auth of its own beyond this
-                // shared-secret header (see config/services.php 'wisdom_ai').
-                'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
-            ],
-        ]);
-        $response = curl_exec($curl);
-        $err = curl_error($curl);
-        curl_close($curl);
-        if ($err) {
-            return '';
-        }
-        $analysisText = $extractAnalysis($response);
-        if ($analysisText !== '') {
-            \Cache::put($cacheKey, $analysisText, now()->addDay());
-        }
-        return $analysisText;
+        $cacheKey = "report_ai_insight:{$report->id}:{$scopeKey}:" . hash('sha256', $jsonData);
+        // Wave C: never wait on the AI service here — stored analysis, else queue it and explain from the numbers.
+        $analysisText = \App\Services\Ai\ReportExplain::get((int) $this->resort->resort_id, $jsonData, $cacheKey);
+        return $analysisText ?? \App\Services\Ai\ReportExplain::fallback((string) $report->name, $columns, $rows, !$forExport);
     }
 
     /**
@@ -703,7 +788,7 @@ class ReportController extends Controller
         }
 
         $page_title = 'Edit Report';
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->findOrFail(base64_decode($id));
+        $report = $this->ownReports()->findOrFail(base64_decode($id));
         $this->assertReportAccessible($report);
         // Same curated vocabulary as create — never expose raw tables/columns.
         $catalog = $this->reportFieldCatalog();
@@ -726,7 +811,7 @@ class ReportController extends Controller
         }
 
         $decoded = is_numeric($id) ? (int) $id : base64_decode($id);
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->find($decoded);
+        $report = $this->ownReports()->find($decoded);
         if (!$report) {
             return response()->json(['success' => false, 'message' => 'Report not found'], 404);
         }
@@ -739,11 +824,11 @@ class ReportController extends Controller
         $report_id  = base64_decode($request->report_id);
         $todate     = $request->todate;
         $formdate   = $request->formdate;
-        $report = ResortReports::where('resort_id', $this->resort->resort_id)->findOrFail($report_id);
+        $report = $this->ownReports()->findOrFail($report_id);
         $this->assertReportAccessible($report);
 
-        // Data is already resolved to business labels -> display values.
-        $result  = $this->runReport($report_id, $todate, $formdate);
+        // Data is already resolved to business labels -> display values. QA L2: from, then to.
+        $result  = $this->runReport($report_id, $formdate, $todate);
 
         // Cached insight wins; otherwise call the AI service once and cache it.
         $analysisText = $this->aiAnalysisText($report, $result['columns'], $result['rows']);

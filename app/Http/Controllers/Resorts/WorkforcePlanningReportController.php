@@ -569,8 +569,8 @@ class WorkforcePlanningReportController extends Controller
             ->orderBy('d.name')
             ->select(
                 'd.name as department',
-                DB::raw("SUM(CASE WHEN e.nationality = 'Maldivian' THEN 1 ELSE 0 END) as local"),
-                DB::raw("SUM(CASE WHEN e.nationality <> 'Maldivian' THEN 1 ELSE 0 END) as expat"),
+                DB::raw("SUM(CASE WHEN e.residency_type = 'local' THEN 1 ELSE 0 END) as local"),
+                DB::raw("SUM(CASE WHEN e.residency_type = 'expat' THEN 1 ELSE 0 END) as expat"),
                 DB::raw('COUNT(*) as total')
             )
             ->get()

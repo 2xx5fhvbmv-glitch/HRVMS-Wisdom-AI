@@ -272,8 +272,8 @@
                         </a>
                     `);
                 },
-                error: function () {
-                    toastr.error("Failed to update meeting.", "Error", {
+                error: function (xhr) {
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.message) || "Failed to update meeting.", "Error", {
                         positionClass: 'toast-bottom-right'
                     });
                 }

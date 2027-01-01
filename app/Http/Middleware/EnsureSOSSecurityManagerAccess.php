@@ -7,16 +7,10 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 /**
- * Gate for the SOS approver/dispatcher actions (approve/reject an SOS,
- * dispatch response teams, mark drill vs real, complete an incident, the
- * manager dashboard). Gated on position_title == 'Security Manager' only —
- * SOSStore() originally also required rank==4 (MGR) when routing the
- * trigger notification, but no real Security Manager record anywhere in
- * the DB actually has rank 4 (the one seeded example is rank 2/HOD), so
- * that condition could never match and silently dropped the notification.
- * Fixed here and in SOSStore() to match on title alone. These endpoints
- * previously had no role check at all beyond "is logged in", so any
- * employee could approve/reject/dispatch someone else's SOS.
+ * Gate for the SOS approver actions (approve/reject an SOS, dispatch response teams, mark drill vs real,
+ * complete an incident, the manager dashboard): the organization's named SOS approvers, the HR head
+ * (rule 2 — handleSOSActionWithTeam lets them act once the alert has escalated) and master admin,
+ * via Common::isSosApprover(). Was the exact position title "Security Manager" (audit C2).
  */
 class EnsureSOSSecurityManagerAccess
 {
@@ -27,17 +21,12 @@ class EnsureSOSSecurityManagerAccess
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
-        if ((int) ($resortAdmin->is_master_admin ?? 0) === 1) {
+        // SOS rules 1-2 (audit C2): the organization's named SOS approvers, or the HR head; master admin too.
+        // Who counts lives in Common::isSosApprover() only, shared with the web side.
+        if (\App\Helpers\Common::isSosApprover($resortAdmin)) {
             return $next($request);
         }
 
-        $employee = $resortAdmin->GetEmployee ?? null;
-        $positionTitle = optional(optional($employee)->position)->position_title;
-
-        if ($employee && $positionTitle === 'Security Manager') {
-            return $next($request);
-        }
-
-        return response()->json(['success' => false, 'message' => 'Forbidden: Security Manager access only'], 403);
+        return response()->json(['success' => false, 'message' => 'Forbidden: SOS approvers only'], 403);
     }
 }

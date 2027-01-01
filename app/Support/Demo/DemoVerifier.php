@@ -213,7 +213,7 @@ class DemoVerifier
         $all = fn (...$results) => collect($results)->first(fn ($r) => $r !== true) ?? true;
         $this->check('Leavers: resignations in every state, settlements, former staff in Pension', function () use ($resortId, $has, $all) {
             $settlements = DB::table('final_settlements as f')->join('employees as e', 'e.id', '=', 'f.employee_id')->where('e.resort_id', $resortId)->distinct()->pluck('f.status')->all();
-            $former = DB::table('employees as e')->where('e.resort_id', $resortId)->where('e.nationality', 'Maldivian')->whereIn('e.status', ['Inactive', 'Terminated'])
+            $former = DB::table('employees as e')->where('e.resort_id', $resortId)->where('e.residency_type', 'local')->whereIn('e.status', ['Inactive', 'Terminated'])
                 ->whereExists(fn ($q) => $q->from('payroll_deductions as d')->join('payroll as p', 'p.id', '=', 'd.payroll_id')
                     ->whereColumn('d.employee_id', 'e.id')->where('p.status', 'locked')->where('d.pension', '>', 0))->count();
             return $all($has('employee_resignation', 'status', ['Pending', 'Approved', 'Withdraw', 'Rejected']),

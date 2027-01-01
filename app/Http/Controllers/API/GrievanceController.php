@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\GrivanceSubmissionModel;
+use App\Services\AnonymousGrievance;
 use App\Models\GrivanceSubmissionWitness;
 use App\Models\Employee;
 use App\Models\GrievanceCategory;
@@ -156,7 +157,8 @@ class GrievanceController extends Controller
             'Grivance_description'                          =>  'required',
             'Grivance_date_time'                            =>  'required|date_format:Y-m-d H:i:s',
             'location'                                      =>  'required',
-            'witness_id'                                    =>  'required',
+            // Audit 2026-12-23 L1 (rule 11): a witness is optional.
+            'witness_id'                                    =>  'nullable|array',
             'Grivance_Eexplination_description'             =>  'required',
             // Neither box checked ("Neutral" — not confidential, not
             // anonymous) is a legitimate third submission type that already
@@ -173,11 +175,21 @@ class GrievanceController extends Controller
             return response()->json(['success' => false,'errors' => $validator->errors()], 400);
         }
 
+        // N6: an anonymous case stores no employee, no login id, no employee folder and no file names.
+        $anonymous = $request->Confidential != 'option1' && $request->Anonymous == 'option2';
+        $attachmentFiles = $request->file('Attachments') ?? $request->file('attachments');
+        if ($anonymous && $attachmentFiles) {
+            $files = Validator::make(['files' => (array) $attachmentFiles], ['files.*' => 'file|mimes:png,jpg,jpeg,gif,webp,heic,heif,pdf|max:5120']);
+            if ($files->fails()) {
+                return response()->json(['success' => false, 'errors' => $files->errors()], 400);
+            }
+        }
+
         // Any employee id — from any resort — could be stored as a witness
         // with zero validation. Combined with the (now fixed)
         // GetEmployeeDetails lookup above, this was the full leak chain:
         // preview a cross-resort employee, then submit them as a witness.
-        $witnessIds = (array) $request->witness_id;
+        $witnessIds = array_values(array_filter((array) $request->witness_id));
         $validWitnessCount = Employee::whereIn('id', $witnessIds)->where('resort_id', $this->resort_id)->count();
         if ($validWitnessCount !== count(array_unique($witnessIds))) {
             return response()->json(['success' => false, 'message' => 'One or more witnesses are invalid.'], 422);
@@ -206,7 +218,7 @@ class GrievanceController extends Controller
                 // client-supplied — a stale/wrong Employee_id in the request
                 // body previously attributed the grievance to someone else
                 // (e.g. GR-0003 recorded as Priya Sharma when Rani Khan filed it).
-                'Employee_id'                                   =>  $this->user->GetEmployee->id,
+                'Employee_id'                                   =>  $anonymous ? null : $this->user->GetEmployee->id,
                 'status'                                        =>  'pending',
                 'date'                                          =>  date('Y-m-d',strtotime($request->date)),
                 'Grivance_description'                          =>  $request->Grivance_description,
@@ -225,8 +237,12 @@ class GrievanceController extends Controller
             // real mobile submission (grievance-store still returned success
             // with nothing to error on), which is why an uploaded file never
             // came back in the detail GET despite the store call succeeding.
-            $attachmentFiles = $request->file('Attachments') ?? $request->file('attachments');
-            if ($attachmentFiles) {
+            $caseCode = $anonymous ? AnonymousGrievance::issueCode($GrivanceSubmission) : null;
+            if ($anonymous && $attachmentFiles) {
+                $folder = config('settings.GrivanceAttachments') . '/' . $this->user->resort->resort_id . '/' . $GrivanceSubmission->Grivance_id;
+                GrivanceSubmissionModel::where('id', $GrivanceSubmission->id)->toBase()
+                    ->update(['Attachements' => AnonymousGrievance::storeFiles((array) $attachmentFiles, $folder)]);
+            } elseif ($attachmentFiles) {
 
                 foreach ($attachmentFiles as $file) {
 
@@ -247,7 +263,7 @@ class GrievanceController extends Controller
                                         ->update(['Attachements' => json_encode($imagePaths)]);
             }
 
-            foreach($request->witness_id as $v)
+            foreach($witnessIds as $v)
             {
                 GrivanceSubmissionWitness::create(["Witness_id" => $v,"G_S_Parent_id" => $GrivanceSubmission->id,'Wintness_Status'=>'Active']);
             }
@@ -277,6 +293,9 @@ class GrievanceController extends Controller
             DB::commit();
             $response['status']                             =   true;
             $response['message']                            =   'Grievance Created Successfully';
+            if ($caseCode) {
+                $response['case_code'] = $caseCode;   // shown once; only its hash is stored
+            }
             return response()->json($response);
 
         } catch (\Exception $e) {
@@ -286,6 +305,18 @@ class GrievanceController extends Controller
             \Log::emergency("Message: " . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /** POST resort/grievance/anonymous-status {code}: the status of an anonymous case, for whoever holds its code. */
+    public function anonymousStatus(Request $request)
+    {
+        if (!$this->user) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $status = AnonymousGrievance::status((int) $this->resort_id, $request->input('code'));
+        return $status
+            ? response()->json(['success' => true, 'data' => $status])
+            : response()->json(['success' => false, 'message' => 'No anonymous grievance was found for this code.'], 404);
     }
 
     /**
@@ -817,9 +848,13 @@ class GrievanceController extends Controller
             // check explicitly rather than rely on that always holding.
             $grievanceInResort = GrivanceSubmissionModel::where('id', $request->grievance_id)
                 ->where('resort_id', $this->resort_id)
-                ->exists();
+                ->first(['id', 'status']);
             if (!$grievanceInResort) {
                 return response()->json(['success' => false, 'message' => 'Grievance not found.'], 404);
+            }
+            // Audit 2026-12-23 H10 (rule 8): no statements once the case is closed.
+            if (in_array($grievanceInResort->status, ['resolved', 'rejected'], true)) {
+                return response()->json(['success' => false, 'message' => 'This grievance is closed. Statements can no longer be submitted.'], 422);
             }
 
             $witness = GrivanceSubmissionWitness::where('G_S_Parent_id', $request->grievance_id)
@@ -828,6 +863,10 @@ class GrievanceController extends Controller
 
             if (!$witness) {
                 return response()->json(['success' => false, 'message' => 'You are not registered as a witness for this grievance.'], 200);
+            }
+            // H10 (rule 8): a submitted statement is locked — it can't be rewritten.
+            if ($witness->status === 'Submitted') {
+                return response()->json(['success' => false, 'message' => 'You have already submitted your statement for this grievance. It cannot be changed.'], 422);
             }
 
             $filenames = [];

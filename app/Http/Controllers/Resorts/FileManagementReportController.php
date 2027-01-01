@@ -14,8 +14,8 @@ use Illuminate\Support\Facades\DB;
  * { columns, rows } for the shared ReportFilterData partial; reuses the
  * PredefinedReportActions trait (export + WAI insights + totals row).
  *
- * The schema has no file-sharing or e-signature tables, so "Shared Files" and
- * "Unsigned Documents" are shown as 0 / empty rather than fabricated.
+ * FM H7: documents are the files in File Management (child_file_management) owned by the employee whose root
+ * folder they sit under; sharing comes from file_shares. "Unsigned Documents" has no source here and shows N/A.
  */
 class FileManagementReportController extends Controller
 {
@@ -46,7 +46,7 @@ class FileManagementReportController extends Controller
             'recent_uploads'       => ['name' => 'Recently Uploaded Documents Report', 'description' => 'Documents uploaded in the period.', 'filters' => ['duration'], 'handler' => 'recentUploads'],
             'recent_modified'      => ['name' => 'Recently Modified Documents Report', 'description' => 'Documents modified in the period.', 'filters' => ['duration'], 'handler' => 'recentModified'],
             'modification_history' => ['name' => 'File Modification History Report', 'description' => 'Version history for stored files.', 'filters' => ['document_name'], 'handler' => 'modificationHistory'],
-            'sharing_activity'     => ['name' => 'File Sharing Activity Report', 'description' => 'File sharing events (no sharing data in the system).', 'filters' => ['duration'], 'handler' => 'sharingActivity'],
+            'sharing_activity'     => ['name' => 'File Sharing Activity Report', 'description' => 'Files and folders shared, by whom and with whom.', 'filters' => ['duration'], 'handler' => 'sharingActivity'],
             'storage_utilization'  => ['name' => 'Storage Utilization Report', 'description' => 'Files and storage used per department.', 'filters' => ['department'], 'handler' => 'storageUtilization'],
             'doc_summary'          => ['name' => 'Employee Document Summary', 'description' => 'Per-employee document totals.', 'filters' => ['employee'], 'handler' => 'docSummary'],
         ];
@@ -145,23 +145,42 @@ class FileManagementReportController extends Controller
                  ->when($f['to_date'] ?? null, fn($x) => $x->whereDate($col, '<=', $f['to_date']));
     }
 
-    /** Employee-documents base, dept-scoped. */
+    /**
+     * FM H7: File Management documents, each tied to the employee whose root folder (categorized, top level, named
+     * after their Emp_id) it sits under, dept-scoped. Alias `ed` = the file row.
+     * ponytail: walks at most four folder levels up in SQL; deeper trees are not counted until a root id is stored.
+     */
     private function docBase(array $f)
     {
+        $rid = $this->resort->resort_id;
         $scoped = Common::getScopedDepartmentIds();
-        return DB::table('employees_documents as ed')
-            ->join('employees as e', 'e.id', '=', 'ed.employee_id')
+        $root = DB::raw("CASE WHEN p.UnderON = 0 THEN p.Folder_Name WHEN g.UnderON = 0 THEN g.Folder_Name WHEN gg.UnderON = 0 THEN gg.Folder_Name ELSE g3.Folder_Name END");
+        return DB::table('child_file_management as ed')
+            ->join('filemangement_systems as p', 'p.id', '=', 'ed.Parent_File_ID')
+            ->leftJoin('filemangement_systems as g', 'g.id', '=', 'p.UnderON')
+            ->leftJoin('filemangement_systems as gg', 'gg.id', '=', 'g.UnderON')
+            ->leftJoin('filemangement_systems as g3', 'g3.id', '=', 'gg.UnderON')
+            ->join('employees as e', function ($j) use ($rid, $root) {
+                $j->on('e.Emp_id', '=', $root)->where('e.resort_id', '=', $rid);
+            })
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
-            ->where('ed.resort_id', $this->resort->resort_id)
+            ->where('ed.resort_id', $rid)
+            ->where('p.Folder_Type', 'categorized')
+            ->whereNull('e.deleted_at')
+            // FM rule 2: system folders (grievance, incident, chat attachments...) are the HR head's alone.
+            ->when(!Common::isFileManagementPrivileged(), fn($q) => $q->where('p.is_system_generated', 0)
+                ->where(fn($w) => $w->whereNull('g.id')->orWhere('g.is_system_generated', 0)))
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when($f['employee'] ?? null, fn($q) => $q->where('e.id', $f['employee']));
     }
 
-    private function fileSize($mb): string
+    /** File_Size is stored in KB (FM M9: was printed as MB). */
+    private function fileSize($kb): string
     {
-        return number_format((float) $mb, 2) . ' MB';
+        $kb = (float) $kb;
+        return $kb >= 1024 ? number_format($kb / 1024, 2) . ' MB' : number_format($kb, 2) . ' KB';
     }
 
     /* --------------------------------------------------------------- reports */
@@ -173,7 +192,17 @@ class FileManagementReportController extends Controller
         $base = $this->docBase($f);
         $this->applyDuration($base, $f, 'ed.created_at');
         $totalDocs = (clone $base)->count();
-        $folders = DB::table('filemangement_systems')->where('resort_id', $rid)->where('Folder_Type', 'categorized')
+        // FM H7: one folder per employee (their root), not every sub-folder.
+        $scoped = Common::getScopedDepartmentIds();
+        $folders = DB::table('filemangement_systems as fs')
+            ->join('employees as e', function ($j) use ($rid) {
+                $j->on('e.Emp_id', '=', 'fs.Folder_Name')->where('e.resort_id', '=', $rid);
+            })
+            ->where('fs.resort_id', $rid)->where('fs.Folder_Type', 'categorized')->where('fs.UnderON', 0)
+            ->whereNull('e.deleted_at')
+            ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
+            ->when(true, fn($q) => $this->applyDuration($q, $f, 'fs.created_at'))->count();
+        $shared = DB::table('file_shares')->where('resort_id', $rid)
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'created_at'))->count();
         $recent = (clone $base)->where('ed.created_at', '>=', Carbon::today()->subDays(30))->count();
         return [
@@ -182,7 +211,7 @@ class FileManagementReportController extends Controller
                 'Total Documents'       => $totalDocs,
                 'Total Employee Folders' => $folders,
                 'Unsigned Documents'    => 'N/A',
-                'Shared Files'          => 'N/A',
+                'Shared Files'          => $shared,
                 'Recent Uploads (30d)'  => $recent,
             ]],
         ];
@@ -195,19 +224,19 @@ class FileManagementReportController extends Controller
         $rows = $this->docBase($f)
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.created_at'))
             ->orderBy('ra.first_name')->orderByDesc('ed.created_at')
-            ->get(['e.Emp_id', $this->nameExpr(), 'ed.id as doc_id', 'ed.document_title', 'ed.document_category', 'ed.created_at'])
+            ->get(['e.Emp_id', $this->nameExpr(), 'ed.id as doc_id', DB::raw('COALESCE(NULLIF(ed.NewFileName, \'\'), ed.File_Name) as document_title'), 'p.Folder_Name as document_category', 'ed.created_at'])
             ->map(function ($r) use ($rid) {
                 $ver = DB::table('file_versions')->where('resort_id', $rid)->where('file_id', $r->doc_id)->max('version_number');
                 return [
                     'Employee ID'       => $r->Emp_id,
                     'Employee Name'     => trim($r->employee_name) ?: 'N/A',
                     'Document Name'     => $r->document_title ?? 'N/A',
-                    'Document Category' => $r->document_category ?? 'N/A',
+                    'Folder'            => $r->document_category ?? 'N/A',
                     'Upload Date'       => $r->created_at ? Carbon::parse($r->created_at)->format('d M Y') : 'N/A',
                     'Current Version'   => $ver ? 'v' . $ver : 'v1',
                 ];
             })->all();
-        return ['columns' => ['Employee ID', 'Employee Name', 'Document Name', 'Document Category', 'Upload Date', 'Current Version'], 'rows' => $rows];
+        return ['columns' => ['Employee ID', 'Employee Name', 'Document Name', 'Folder', 'Upload Date', 'Current Version'], 'rows' => $rows];
     }
 
     /** #3 Employee Folder Report. */
@@ -224,14 +253,16 @@ class FileManagementReportController extends Controller
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
             ->when($f['department'], fn($q) => $q->where('e.Dept_id', $f['department']))
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'fs.created_at'))
-            ->leftJoin('child_file_management as c', 'c.Parent_File_ID', '=', 'fs.id')
-            ->groupBy('fs.id', 'fs.Folder_Name', 'fs.updated_at', 'ra.first_name', 'ra.last_name')
+            ->whereNull('e.deleted_at')
             ->orderBy('ra.first_name')
-            ->get([$this->nameExpr(), 'fs.Folder_Name', 'fs.updated_at', DB::raw('COUNT(c.id) as doc_count')])
-            ->map(fn($r) => [
+            ->get([$this->nameExpr(), 'e.id as emp_id', 'fs.Folder_Name', 'fs.updated_at']);
+        // FM H7: documents anywhere in the employee's tree, not only directly in the root folder.
+        $counts = $this->docBase(['department' => $f['department'] ?? null])->groupBy('e.id')
+            ->selectRaw('e.id as eid, COUNT(ed.id) as n')->pluck('n', 'eid');
+        $rows = $rows->map(fn($r) => [
                 'Employee Name'     => trim($r->employee_name) ?: 'N/A',
                 'Folder Name'       => $r->Folder_Name,
-                'Total Documents'   => (int) $r->doc_count,
+                'Total Documents'   => (int) ($counts[$r->emp_id] ?? 0),
                 'Last Updated Date' => $r->updated_at ? Carbon::parse($r->updated_at)->format('d M Y') : 'N/A',
             ])->all();
         return ['columns' => ['Employee Name', 'Folder Name', 'Total Documents', 'Last Updated Date'], 'rows' => $rows];
@@ -240,17 +271,22 @@ class FileManagementReportController extends Controller
     /** #4 Employee Document Inventory. */
     public function docInventory(array $f): array
     {
+        $titlesByEmp = $this->docBase($f)
+            ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.created_at'))
+            ->groupBy('e.id')
+            ->selectRaw("e.id as eid, GROUP_CONCAT(LOWER(CONCAT(COALESCE(NULLIF(ed.NewFileName, ''), ed.File_Name, ''), ' ', COALESCE(p.Folder_Name, ''))) SEPARATOR '|') as titles")
+            ->pluck('titles', 'eid');
+        // Every employee is listed, also those with no documents yet (the point of an inventory: who is missing what).
         $scoped = Common::getScopedDepartmentIds();
         $records = DB::table('employees as e')
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
-            ->leftJoin('employees_documents as ed', 'ed.employee_id', '=', 'e.id')
-            ->where('e.resort_id', $this->resort->resort_id)
+            ->where('e.resort_id', $this->resort->resort_id)->whereNull('e.deleted_at')
             ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
-            ->when($f['employee'], fn($q) => $q->where('e.id', $f['employee']))
-            ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.created_at'))
-            ->groupBy('e.id', 'ra.first_name', 'ra.last_name')
+            ->when($f['department'] ?? null, fn($q) => $q->where('e.Dept_id', $f['department']))
+            ->when($f['employee'] ?? null, fn($q) => $q->where('e.id', $f['employee']))
             ->orderBy('ra.first_name')
-            ->get([$this->nameExpr(), DB::raw("GROUP_CONCAT(LOWER(COALESCE(ed.document_title,'')) SEPARATOR '|') as titles")]);
+            ->get([$this->nameExpr(), 'e.id'])
+            ->each(fn($r) => $r->titles = $titlesByEmp[$r->id] ?? '');
 
         $has = fn($titles, $kw) => stripos((string) $titles, $kw) !== false ? 'Yes' : 'No';
         $known = ['contract', 'passport', 'visa', 'qualif', 'cv', 'experience', 'resignation'];
@@ -281,10 +317,10 @@ class FileManagementReportController extends Controller
     public function recentUploads(array $f): array
     {
         $rows = $this->docBase($f)
-            ->leftJoin('resort_admins as up', 'up.id', '=', 'ed.created_by')
+            ->leftJoin('resort_admins as up', 'up.id', '=', 'ed.File_Upload_By')
             ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.created_at'))
             ->orderByDesc('ed.created_at')->limit(1000)
-            ->get(['ed.document_title', $this->nameExpr(), 'ed.created_at',
+            ->get([DB::raw('COALESCE(NULLIF(ed.NewFileName, \'\'), ed.File_Name) as document_title'), $this->nameExpr(), 'ed.created_at',
                 DB::raw("TRIM(CONCAT(COALESCE(up.first_name,''),' ',COALESCE(up.last_name,''))) as uploaded_by")])
             ->map(fn($r) => [
                 'Document Name' => $r->document_title ?? 'N/A',
@@ -295,22 +331,24 @@ class FileManagementReportController extends Controller
         return ['columns' => ['Document Name', 'Employee Name', 'Uploaded By', 'Upload Date'], 'rows' => $rows];
     }
 
-    /** #6 Recently Modified Documents. */
+    /** #6 Recently Modified Documents — FM H7: from the audit log (renames, deletions, new versions) of employee files. */
     public function recentModified(array $f): array
     {
         $rows = $this->docBase($f)
-            ->leftJoin('resort_admins as mb', 'mb.id', '=', 'ed.modified_by')
-            ->whereColumn('ed.updated_at', '<>', 'ed.created_at')
-            ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.updated_at'))
-            ->orderByDesc('ed.updated_at')->limit(1000)
-            ->get(['ed.document_title', 'ed.updated_at',
+            ->join('audit_logs as al', 'al.file_id', '=', 'ed.id')
+            ->leftJoin('resort_admins as mb', 'mb.id', '=', 'al.created_by')
+            ->whereNotIn('al.TypeofAction', ['Create', 'Download', 'Share Link'])
+            ->when(true, fn($q) => $this->applyDuration($q, $f, 'al.created_at'))
+            ->orderByDesc('al.created_at')->limit(1000)
+            ->get([DB::raw('COALESCE(NULLIF(ed.NewFileName, \'\'), ed.File_Name) as document_title'), 'al.TypeofAction', 'al.created_at',
                 DB::raw("TRIM(CONCAT(COALESCE(mb.first_name,''),' ',COALESCE(mb.last_name,''))) as modified_by")])
             ->map(fn($r) => [
                 'Document Name'     => $r->document_title ?? 'N/A',
+                'Change'            => $r->TypeofAction,
                 'Modified By'       => trim($r->modified_by) ?: 'N/A',
-                'Modification Date' => $r->updated_at ? Carbon::parse($r->updated_at)->format('d M Y H:i') : 'N/A',
+                'Modification Date' => $r->created_at ? Carbon::parse($r->created_at)->format('d M Y H:i') : 'N/A',
             ])->all();
-        return ['columns' => ['Document Name', 'Modified By', 'Modification Date'], 'rows' => $rows];
+        return ['columns' => ['Document Name', 'Change', 'Modified By', 'Modification Date'], 'rows' => $rows];
     }
 
     /** #7 File Modification History. */
@@ -334,30 +372,53 @@ class FileManagementReportController extends Controller
         return ['columns' => ['File Name', 'Version', 'Modified By', 'Modification Date'], 'rows' => $rows];
     }
 
-    /** #8 File Sharing Activity — no sharing data exists in the schema. */
+    /** #8 File Sharing Activity — FM H7: from file_shares and its recipient tables. */
     public function sharingActivity(array $f): array
     {
-        return ['columns' => ['File Name', 'Shared By', 'Recipient', 'Share Date'], 'rows' => []];
+        $rid = $this->resort->resort_id;
+        $shares = DB::table('file_shares as s')
+            ->leftJoin('resort_admins as sb', 'sb.id', '=', 's.shared_by')
+            ->leftJoin('child_file_management as c', function ($j) use ($rid) {
+                $j->on('c.id', '=', 's.shareable_id')->where('s.shareable_type', '=', 'file')->where('c.resort_id', '=', $rid);
+            })
+            ->leftJoin('filemangement_systems as fo', function ($j) use ($rid) {
+                $j->on('fo.id', '=', 's.shareable_id')->where('s.shareable_type', '=', 'folder')->where('fo.resort_id', '=', $rid);
+            })
+            ->where('s.resort_id', $rid)
+            ->when(true, fn($q) => $this->applyDuration($q, $f, 's.created_at'))
+            ->orderByDesc('s.created_at')->limit(1000)
+            ->get(['s.id', 's.scope_type', 's.shareable_type', 's.created_at',
+                DB::raw('COALESCE(NULLIF(c.NewFileName, \'\'), c.File_Name, fo.Folder_Name) as item_name'),
+                DB::raw("TRIM(CONCAT(COALESCE(sb.first_name,''),' ',COALESCE(sb.last_name,''))) as shared_by")]);
+        $ids = $shares->pluck('id')->all();
+        $people = DB::table('file_share_employees as p')->join('employees as e', 'e.id', '=', 'p.employee_id')
+            ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->whereIn('p.share_id', $ids ?: [0])
+            ->get(['p.share_id', DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")])
+            ->groupBy('share_id');
+        $depts = DB::table('file_share_departments as p')->join('resort_departments as d', 'd.id', '=', 'p.department_id')
+            ->whereIn('p.share_id', $ids ?: [0])->get(['p.share_id', 'd.name'])->groupBy('share_id');
+        $rows = $shares->map(fn($r) => [
+            'File Name'  => ($r->item_name ?? 'N/A') . ($r->shareable_type === 'folder' ? ' (folder)' : ''),
+            'Shared By'  => $r->shared_by ?: 'N/A',
+            'Recipient'  => match ($r->scope_type) {
+                'organization' => 'Whole organization',
+                'departments'  => collect($depts[$r->id] ?? [])->pluck('name')->implode(', ') ?: 'N/A',
+                default        => collect($people[$r->id] ?? [])->pluck('name')->implode(', ') ?: 'N/A',
+            },
+            'Share Date' => $r->created_at ? Carbon::parse($r->created_at)->format('d M Y H:i') : 'N/A',
+        ])->all();
+        return ['columns' => ['File Name', 'Shared By', 'Recipient', 'Share Date'], 'rows' => $rows];
     }
 
-    /** #9 Storage Utilization (per department). */
+    /** #9 Storage Utilization (per department) — FM H7: every file in the employees' trees, sizes in KB (M9). */
     public function storageUtilization(array $f): array
     {
-        $rid = $this->resort->resort_id;
-        $scoped = Common::getScopedDepartmentIds();
-        $rows = DB::table('child_file_management as c')
-            ->join('filemangement_systems as fs', 'fs.id', '=', 'c.Parent_File_ID')
-            ->join('employees as e', function ($j) use ($rid) {
-                $j->on('e.Emp_id', '=', 'fs.Folder_Name')->where('e.resort_id', '=', $rid);
-            })
-            ->leftJoin('resort_departments as d', 'd.id', '=', 'e.Dept_id')
-            ->where('c.resort_id', $rid)->where('fs.Folder_Type', 'categorized')->where('fs.UnderON', 0) // Verify-3 L3
-            ->when($scoped !== null, fn($q) => $q->whereIn('e.Dept_id', $scoped))
-            ->when($f['department'], fn($q) => $q->where('e.Dept_id', $f['department']))
-            ->when(true, fn($q) => $this->applyDuration($q, $f, 'c.created_at'))
+        $rows = $this->docBase($f)
+            ->when(true, fn($q) => $this->applyDuration($q, $f, 'ed.created_at'))
             ->groupBy('e.Dept_id', 'd.name')
             ->orderBy('d.name')
-            ->get(['d.name as dept', DB::raw('COUNT(c.id) as files'), DB::raw('SUM(c.File_Size) as storage')])
+            ->get(['d.name as dept', DB::raw('COUNT(ed.id) as files'), DB::raw('SUM(ed.File_Size) as storage')])
             ->map(fn($r) => [
                 'Department'   => $r->dept ?? 'N/A',
                 'Total Files'  => (int) $r->files,
@@ -374,7 +435,7 @@ class FileManagementReportController extends Controller
             ->groupBy('e.id', 'ra.first_name', 'ra.last_name')
             ->orderBy('ra.first_name')
             ->get([$this->nameExpr(), DB::raw('COUNT(ed.id) as total'), DB::raw('MAX(ed.updated_at) as last_updated'),
-                DB::raw('MAX(ed.document_title) as latest_doc')])
+                DB::raw('MAX(COALESCE(NULLIF(ed.NewFileName, \'\'), ed.File_Name)) as latest_doc')])
             ->map(fn($r) => [
                 'Employee Name'  => trim($r->employee_name) ?: 'N/A',
                 'Total Documents' => (int) $r->total,

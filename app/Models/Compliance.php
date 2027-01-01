@@ -40,6 +40,7 @@ class Compliance extends Model
         'severity_ai',
         'ai_status',
         'ai_generated_at',
+        'snoozed_until',
     ];
 
     /**
@@ -108,6 +109,47 @@ class Compliance extends Model
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::warning('compliance reminder log failed: ' . $e->getMessage());
         }
+    }
+
+    /**
+     * Close a breach once its record is fixed: every still-Pending row of $breachName whose
+     * "resort_id|employee_id" is not in $stillBreachedKeys (the keys a full re-check just found) becomes
+     * Resolved — same marking as ComplianceController::resolveStaleBreaches(). Manually dismissed rows are left alone.
+     * $resortId limits the sweep to one resort (null = all resorts, for checks that scan every resort).
+     */
+    public static function resolveMissing(string $breachName, array $stillBreachedKeys, ?int $resortId = null): int
+    {
+        $still = array_flip($stillBreachedKeys);
+        $closed = 0;
+        self::where('compliance_breached_name', $breachName)
+            ->where('Dismissal_status', 'Pending')
+            ->whereNotNull('employee_id')
+            ->when($resortId, fn ($q) => $q->where('resort_id', $resortId))
+            ->get()
+            ->each(function (self $row) use ($still, &$closed) {
+                if (!isset($still[$row->resort_id . '|' . $row->employee_id])) {
+                    $row->status = 'Resolved';
+                    $row->Dismissal_status = 'Resolved';
+                    $row->save();
+                    $closed++;
+                }
+            });
+        return $closed;
+    }
+
+    /** Hide rows snoozed until a later time (snoozed_until in the future). */
+    public function scopeNotSnoozed($query)
+    {
+        return $query->where(fn ($q) => $q->whereNull('snoozed_until')->orWhere('snoozed_until', '<=', now()));
+    }
+
+    /** Audit one manual action on a breach (compliance_events): who, when, why. $actedBy = resort_admins.id. */
+    public static function audit(self $row, string $action, ?string $reason, ?int $actedBy, $until = null): void
+    {
+        \Illuminate\Support\Facades\DB::table('compliance_events')->insert([
+            'resort_id' => $row->resort_id, 'compliance_id' => $row->id, 'action' => $action, 'reason' => $reason,
+            'until' => $until, 'acted_by' => $actedBy, 'created_at' => now(),
+        ]);
     }
 
     protected static function booted(): void

@@ -91,7 +91,7 @@ class RunResortDataImport implements ShouldQueue
                     $messages[] = "{$file['name']}: mapping not saved — {$error}";
                 }
             } else {
-                $guess = SheetMapper::guess($rows, $file['name']);
+                $guess = SheetMapper::guess($rows, $file['name'], (int) $import->resort_id);
                 $file = array_merge($file, ['source' => $guess['source'], 'tokens' => $guess['tokens'], 'note' => $guess['error'], 'mapping' => $guess['mapping']]);
                 $messages[] = $guess['mapping']
                     ? "{$file['name']}: recognised as {$guess['mapping']['type']}" . ($guess['source'] === 'cache' ? ' (saved layout, 0 AI tokens).' : " (AI, {$guess['tokens']} tokens).")

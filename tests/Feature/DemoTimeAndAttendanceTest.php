@@ -26,6 +26,10 @@ class DemoTimeAndAttendanceTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // The sample data follows the calendar: early in a month (or year) there are no old open days or this-year fees yet.
+        if (now()->day < 25) {
+            $this->travelTo(now()->subMonthNoOverflow()->setDay(28)->setTime(10, 0));
+        }
         config(['cache.default' => 'array', 'demo.enabled' => true, 'demo.password' => 'Demo#Pass2026', 'demo.resort_code' => 'DEMOTEST99',
             'demo.resort_email' => 'resort@demo.thewisdom.ai', 'demo.prefix' => 'DMT']);
         Demo::refresh();
@@ -90,7 +94,12 @@ class DemoTimeAndAttendanceTest extends TestCase
             ->where('pa.resort_id', $this->resortId)->where('s.ShiftName', 'Morning Shift')->where('pa.Status', 'Present')
             ->where('pa.date', '<', now()->subDays(20)->toDateString())->whereNotNull('pa.CheckingOutTime')
             // an on-time punch (shift starts 04:00; breaks ≤ 60 min) so a 13:30 checkout is always > 8h — a late one leaves no overtime
-            ->where('pa.CheckingTime', '<=', '04:08:59')->first(['pa.*']);
+            ->where('pa.CheckingTime', '<=', '04:08:59')
+            // sprint 3: a day inside a payroll run sent for approval / locked can't be edited — pick an open one
+            ->whereNotExists(fn ($q) => $q->from('payroll as p')->whereColumn('p.resort_id', 'pa.resort_id')
+                ->whereIn('p.status', ['pending_approval', 'approved', 'locked'])
+                ->whereColumn('p.start_date', '<=', 'pa.date')->whereColumn('p.end_date', '>=', 'pa.date'))
+            ->first(['pa.*']);
         $this->assertMatchesRegularExpression('/^\d{2}:\d{2}:\d{2}$/', $day->CheckingTime, 'mobile punches are H:i:s');
         DB::table('employee_overtimes')->where('parent_attendance_id', $day->id)->delete();
         DB::table('parent_attendaces')->where('id', $day->id)
@@ -105,8 +114,10 @@ class DemoTimeAndAttendanceTest extends TestCase
         $row = DB::table('parent_attendaces')->find($day->id);
         $this->assertSame('13:30', $row->CheckingOutTime);
         $this->assertSame(sprintf('%02d:%02d', intdiv($worked, 60), $worked % 60), $row->DayWiseTotalHours);
-        // Overtime is what's worked beyond the 8h shift — not the whole day.
-        $this->assertSame(sprintf('%02d:%02d', intdiv($worked - 480, 60), ($worked - 480) % 60), $row->OverTime);
+        // Overtime is the time on shift beyond the 8h shift — not the whole day. The shift includes the break
+        // (attendance.break_included_in_shift, on by default), so the break doesn't eat the overtime.
+        $overtime = $worked + $breaks - 480;
+        $this->assertSame(sprintf('%02d:%02d', intdiv($overtime, 60), $overtime % 60), $row->OverTime);
         $this->assertSame('Approved', $row->OTStatus);
         $this->assertSame($hr->id, (int) $row->OTApproved_By);
         $this->assertSame('13:30', DB::table('child_attendaces')->where('Parent_attd_id', $day->id)->value('OutTime_out'));
@@ -127,8 +138,8 @@ class DemoTimeAndAttendanceTest extends TestCase
         $this->assertSame($hr->id, (int) $row->OTApproved_By);
 
         $this->post(route('resort.timeandattendance.UpdateOvertimeStatus'), ['entries' => [['id' => $ot->id, 'status' => 'rejected']]])
-            ->assertJson(['success' => true]);
-        $this->assertSame('Rejected', DB::table('parent_attendaces')->where('id', $ot->parent_attendance_id)->value('OTStatus'));
+            ->assertJson(['success' => false]);   // a decided overtime can't be changed
+        $this->assertSame('Approved', DB::table('parent_attendaces')->where('id', $ot->parent_attendance_id)->value('OTStatus'));
     }
 
     public function test_a_new_roster_stores_one_days_hours_not_the_forms_total()

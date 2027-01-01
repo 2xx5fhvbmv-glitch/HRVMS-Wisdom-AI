@@ -59,6 +59,9 @@ class ImportsResolveTest extends TestCase
                 if (!preg_match('/(?<![\w\\\\$])' . preg_quote($short, '/') . '\b/', $body)) {
                     continue;   // imported but never used: dead, harmless
                 }
+                if (!preg_match('/(?<![\w\\\\$])' . preg_quote($short, '/') . '\b(?!\\\\)/', $body)) {
+                    continue;   // namespace import, only used as `Short\Class` (e.g. ExpressionLanguage\Node)
+                }
                 if (!class_exists($class) && !interface_exists($class) && !trait_exists($class) && !enum_exists($class)) {
                     $missing[] = $file->getRelativePathname() . ': ' . $class;
                 }

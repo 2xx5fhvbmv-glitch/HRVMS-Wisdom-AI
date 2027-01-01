@@ -23,6 +23,7 @@ use App\Models\ResortBenifitGrid;
 use App\Models\ResortSiteSettings;
 use App\Models\EmployeeTravelPass;
 use App\Models\EmployeeLeaveStatus;
+use App\Services\Approval\ApprovalChainResolver;
 use App\Models\PublicHoliday;
 use App\Models\ParentAttendace;
 use App\Models\ChildAttendace;
@@ -340,36 +341,18 @@ class LeaveController extends Controller
             return in_array((string) $emp_grade_for_eligibility, $allowed, true);
         })->values();
 
-        // Compute available_days (allocated - used + carry forward) so apply page allows using extended/carry forward leave
-        $leaveCatIds = $leave_categories->pluck('leave_cat_id')->unique()->filter()->values()->all();
-        $lcCarry = $leaveCatIds ? DB::table('leave_categories')->whereIn('id', $leaveCatIds)->get()->keyBy('id') : collect();
-        $lastYearStart = Carbon::now()->subYear()->startOfYear()->format('Y-m-d');
-        $lastYearEnd = Carbon::now()->subYear()->endOfYear()->format('Y-m-d');
-        $lastYearUsedByCat = DB::table('employees_leaves')
-            ->select('leave_category_id', DB::raw('SUM(total_days) as used_days'))
-            ->where('emp_id', $emp_id)
-            ->where('status', 'Approved')
-            ->where(function ($q) use ($lastYearStart, $lastYearEnd) {
-                $q->whereBetween('from_date', [$lastYearStart, $lastYearEnd])
-                    ->orWhereBetween('to_date', [$lastYearStart, $lastYearEnd]);
-            })
-            ->groupBy('leave_category_id')
-            ->get()
-            ->keyBy('leave_category_id');
-        $leave_categories = $leave_categories->map(function ($item) use ($lcCarry, $lastYearUsedByCat) {
-            $allocated = (int) ($item->allocated_days ?? 0);
-            $usedThisYear = (int) ($item->total_leave_days ?? 0);
-            $available = max(0, $allocated - $usedThisYear);
-            $lc = $lcCarry->get($item->leave_cat_id);
-            $carryForwardEnabled = $lc && !empty($lc->carry_forward) && $lc->carry_forward != '0';
-            if ($carryForwardEnabled) {
-                $lastYearUsed = (int) ($lastYearUsedByCat->get($item->leave_cat_id)->used_days ?? 0);
-                $unused = max($allocated - $lastYearUsed, 0);
-                $carryMax = isset($lc->carry_max) && $lc->carry_max !== null && $lc->carry_max !== '' ? (int) $lc->carry_max : null;
-                $carryForward = $carryMax !== null ? min($unused, $carryMax) : $unused;
-                $available += $carryForward;
+        // available_days from the shared balance engine (work-year buckets, last
+        // year's unused days, Pending requests counted) — the same figure store()
+        // checks, so the form never offers days the server then refuses.
+        $sharedBalances = $emp_id ? Common::getEmployeeLeaveBalance($emp_id, $resort_id, null, ['include_pending' => true]) : [];
+        $leave_categories = $leave_categories->map(function ($item) use ($sharedBalances) {
+            $bal = $sharedBalances[$item->leave_cat_id] ?? null;
+            if ($bal) {
+                $item->total_leave_days = $bal['used'];
+                $item->available_days = max(0, $bal['balance']);
+            } else {
+                $item->available_days = max(0, (int) ($item->allocated_days ?? 0) - (int) ($item->total_leave_days ?? 0));
             }
-            $item->available_days = max(0, $available);
             return $item;
         });
 
@@ -388,27 +371,9 @@ class LeaveController extends Controller
         // earlier version returned zero rows because of that, which is
         // why only Fridays were excluded). Pull every active row and
         // normalise in PHP using createFromFormat with explicit fallbacks.
-        $holidayDates = PublicHoliday::where('status', 'active')
-            ->pluck('holiday_date')
-            ->map(function ($d) {
-                $d = trim((string) $d);
-                if ($d === '') return null;
-                foreach (['d-m-Y', 'd/m/Y', 'Y-m-d', 'Y/m/d', 'd-m-y', 'd/m/y'] as $fmt) {
-                    try {
-                        $c = \Carbon\Carbon::createFromFormat($fmt, $d);
-                        if ($c) return $c->format('Y-m-d');
-                    } catch (\Exception $e) {
-                        // try next
-                    }
-                }
-                // Last resort — Carbon::parse for ISO-ish strings.
-                try { return \Carbon\Carbon::parse($d)->format('Y-m-d'); }
-                catch (\Exception $e) { return null; }
-            })
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
+        // Rule 6: the organization's own holiday list wins; the Super-admin list only
+        // fills a year it has none for — same list the server counts with.
+        $holidayDates = array_keys(Common::leaveHolidayDates($resort_id));
         // Paid/unpaid is a per-application override only for Casual/Intern
         // (the same leave category can be paid for one Casual/Intern and
         // unpaid for another) — Permanent always follows the leave
@@ -654,16 +619,12 @@ class LeaveController extends Controller
                     $leaveAllocation = $benefit_grid->allocated_days ?? 0;
                     // Prorate allocation based on joining date
                     $leaveAllocation = Common::prorateLeaveByJoiningDate($leaveAllocation, $leaveRequest->joining_date ?? null, $leaveRequest->leave_category_id);
-                    $leaveRequest->available_balance = $leaveAllocation - $leavesTaken;
+                    $leaveRequest->available_balance = Common::getEmployeeLeaveBalance($leaveRequest->emp_id, $resort_id, $leaveRequest->leave_category_id)[$leaveRequest->leave_category_id]['balance'] ?? ($leaveAllocation - $leavesTaken); // shared engine; old figure for types outside the grid
 
-                    // Can approve: only if current user has a Pending row in the approval chain
+                    // Can approve: only when it is the current user's turn (W1 — same rule as handleLeaveAction)
                     $statusVal = $leaveRequest->status ?? $leaveRequest->leave_status ?? '';
                     $leaveIsPending = strtolower(trim((string)$statusVal)) === 'pending';
-                    $hasPendingRow = \App\Models\EmployeeLeaveStatus::where('leave_request_id', $leaveRequest->id)
-                        ->where('approver_id', $loggedInEmployeeId)
-                        ->where('status', 'Pending')
-                        ->exists();
-                    $leaveRequest->can_approve = (bool)($hasPendingRow && $leaveIsPending);
+                    $leaveRequest->can_approve = $leaveIsPending && Common::canActOnLeaveNow((int) $leaveRequest->id, (int) $loggedInEmployeeId, (int) $resort_id);
 
                     return $leaveRequest;
                 });
@@ -690,14 +651,11 @@ class LeaveController extends Controller
                             })->all();
                     });
 
-                // can_approve: only if current user has a Pending row in the approval chain
-                $finalLeaveIds = $finalLeaveRequests->pluck('id')->toArray();
-                $finalLeaveIdsWithPending = $finalLeaveIds ? EmployeeLeaveStatus::whereIn('leave_request_id', $finalLeaveIds)->where('approver_id', $loggedInEmployeeId)->where('status', 'Pending')->pluck('leave_request_id')->toArray() : [];
-                $finalLeaveRequests->each(function ($request) use ($loggedInEmployeeId, $finalLeaveIdsWithPending) {
-                    $hasPendingRow = in_array($request->id, $finalLeaveIdsWithPending);
+                // can_approve: only when it is the current user's turn (W1 — same rule as handleLeaveAction)
+                $finalLeaveRequests->each(function ($request) use ($loggedInEmployeeId, $resort_id) {
                     $statusVal = $request->status ?? $request->leave_status ?? '';
                     $leaveIsPending = strtolower(trim((string)$statusVal)) === 'pending';
-                    $request->can_approve = (bool)($hasPendingRow && $leaveIsPending);
+                    $request->can_approve = $leaveIsPending && Common::canActOnLeaveNow((int) $request->id, (int) $loggedInEmployeeId, (int) $resort_id);
                 });
 
                 $show_department_filter = $canViewWholeResort;
@@ -907,7 +865,7 @@ class LeaveController extends Controller
                 $leaveAllocation = $benefit_grid->allocated_days ?? 0;
                 // Prorate allocation based on joining date
                 $leaveAllocation = Common::prorateLeaveByJoiningDate($leaveAllocation, $leaveRequest->joining_date ?? null, $leaveRequest->leave_category_id);
-                $leaveRequest->available_balance = $leaveAllocation - $leavesTaken;
+                $leaveRequest->available_balance = Common::getEmployeeLeaveBalance($leaveRequest->emp_id, $resort_id, $leaveRequest->leave_category_id)[$leaveRequest->leave_category_id]['balance'] ?? ($leaveAllocation - $leavesTaken); // shared engine; old figure for types outside the grid
 
                 return $leaveRequest;
             });
@@ -1205,7 +1163,15 @@ class LeaveController extends Controller
         $empJoiningDate = DB::table('employees')->where('id', $leaveDetail->emp_id)->value('joining_date');
 
         // Combine leave balances and usage (carry forward when leave is eligible and not used by employee)
-        $leaveBalances = $benefit_grids->map(function ($grid) use ($leaveUsage, $leaveDetail, $lastYearStart, $lastYearEnd, $empJoiningDate) {
+        // Shared balance engine (work-year buckets, last year's unused days) — same figure the apply check uses.
+        $sharedBalances = Common::getEmployeeLeaveBalance($leaveDetail->emp_id, $resort_id);
+        $leaveBalances = $benefit_grids->map(function ($grid) use ($sharedBalances, $leaveUsage, $leaveDetail, $lastYearStart, $lastYearEnd, $empJoiningDate) {
+            if ($shared = $sharedBalances[$grid->leave_category_id] ?? null) {
+                $grid->used_days = $shared['used'];
+                $grid->allocated_days = $shared['prorated'] + $shared['carry_forward'];
+                $grid->available_days = max(0, $shared['balance']);
+                return $grid;
+            }
             $usageRow = $leaveUsage->get($grid->leave_category_id);
             $usedDays = $usageRow ? (int) $usageRow->used_days : 0;
             $grid->used_days = $usedDays;
@@ -1253,36 +1219,10 @@ class LeaveController extends Controller
             ]);
         }
 
-        // Can approve: (1) applicant's reporting_to, (2) applicant is GM and current user is HR/EXCOM/HOD, (3) current user has a Pending status row, (4) HR/EXCOM can approve any pending leave
-        $reportingToInt = (int)($leaveDetail->applicant_reporting_to ?? $leaveDetail->reporting_to ?? 0);
-        $currentUserRank = trim((string)($employee->rank ?? ''));
-        $applicantRankStr = trim((string)($leaveDetail->rank ?? ''));
-        $isReportingManager = $reportingToInt > 0 && $reportingToInt === (int)$employee->id;
-        $isGMLeaveApprover = ($applicantRankStr === '8') && in_array($currentUserRank, ['1', '2', '3'], true);
-        $rankConfig = config('settings.Position_Rank');
-        $currentUserRankLabel = $rankConfig[$currentUserRank] ?? '';
-        $isHROrExcom = in_array($currentUserRankLabel, ['HR', 'EXCOM', 'GM']);
+        // W1: show Approve/Reject only to whoever handleLeaveAction will let act
+        // now — the first Pending stage's approver, or their delegate today.
         $leaveIsPending = strtolower(trim($leaveDetail->status ?? '')) === 'pending';
-        $currentUserHasPendingStatus = EmployeeLeaveStatus::where('leave_request_id', $decodedId)
-            ->where('status', 'Pending')
-            ->where('approver_id', $employee->id)
-            ->exists();
-
-        // Check if current user is a delegate for any pending approver in the chain
-        $isDelegateForPendingApprover = false;
-        if (!$currentUserHasPendingStatus && !$isHROrExcom) {
-            $pendingApproverIds = EmployeeLeaveStatus::where('leave_request_id', $decodedId)
-                ->where('status', 'Pending')
-                ->pluck('approver_id')->toArray();
-            foreach ($pendingApproverIds as $pId) {
-                if (Common::hasDelegationAuthority($employee->id, $pId, $resort_id)) {
-                    $isDelegateForPendingApprover = true;
-                    break;
-                }
-            }
-        }
-
-        $canApproveThisLeave = (bool)(($isReportingManager || $isGMLeaveApprover || $currentUserHasPendingStatus || $isHROrExcom || $isDelegateForPendingApprover) && $leaveIsPending);
+        $canApproveThisLeave = $leaveIsPending && Common::canActOnLeaveNow((int) $decodedId, (int) $employee->id, (int) $resort_id);
 
         // Fetch departure pass (travel pass) linked to this leave, if any
         $departurePass = EmployeeTravelPass::where('leave_request_id', $decodedId)
@@ -1313,7 +1253,13 @@ class LeaveController extends Controller
         $annualTicket = Common::isHR() && Common::isAnnualLeaveCategory($leaveDetail->leave_category_id)
             ? Common::annualTicketState(Employee::find($leaveDetail->emp_id)) : null;
 
-        return view('resorts.leaves.leave.details', compact('page_title', 'empID', 'available_rank', 'leaveDetail', 'leaveBalances', 'leaveUsage', 'leave_categories', 'employee', 'canApproveThisLeave', 'departurePass', 'localTransportation', 'annualTicket'));
+        // Wave C: deterministic risk signals (+ the stored AI brief) for whoever may decide now or HR; e-ticket reader for HR.
+        $leaveAiOn = Common::moduleEnabled((int) $resort_id, 'leave');
+        $riskCard = $leaveAiOn && $leaveIsPending && ($canApproveThisLeave || Common::isHR())
+            ? \App\Services\Leave\LeaveInsights::riskCard(DB::table('employees_leaves')->where('resort_id', $resort_id)->find($decodedId)) : null;
+        $canReadTicket = $leaveAiOn && Common::isHR();
+
+        return view('resorts.leaves.leave.details', compact('page_title', 'empID', 'available_rank', 'leaveDetail', 'leaveBalances', 'leaveUsage', 'leave_categories', 'employee', 'canApproveThisLeave', 'departurePass', 'localTransportation', 'annualTicket', 'riskCard', 'canReadTicket'));
     }
 
     public function getLeaveHistory(Request $request)
@@ -1534,6 +1480,36 @@ class LeaveController extends Controller
         }
     }
 
+    /**
+     * Client CR 2: the apply form asks this while dates / category are picked, so the employee sees expiring or missing
+     * travel documents BEFORE submitting (the same check runs again on submit). Warns only, never blocks.
+     */
+    public function travelCheck(Request $request)
+    {
+        $employee = $this->resort->GetEmployee ?? null;
+        $resortId = (int) $this->resort->resort_id;
+        if ($request->filled('apply_for_employee_id') && $employee && (int) $request->apply_for_employee_id !== (int) $employee->id) {
+            $target = Employee::where('resort_id', $resortId)->find((int) $request->apply_for_employee_id);
+            $allowed = $target && $this->canApplyLeaveForOthers()
+                && (Common::hasFullDataAccess() || in_array((int) $target->Dept_id, array_map('intval', Common::getScopedDepartmentIds() ?: []), true));
+            $employee = $allowed ? $target : null;
+        }
+        $request->validate([
+            'leave_category_id' => 'required|integer',
+            'from_date' => 'required|date_format:d/m/Y',
+            'to_date' => 'required|date_format:d/m/Y',
+        ]);
+        $category = LeaveCategory::where('resort_id', $resortId)->find((int) $request->leave_category_id);
+        if (!$employee || !$category) {
+            return response()->json(['success' => true, 'travel_warnings' => []]);
+        }
+        $from = Carbon::createFromFormat('d/m/Y', $request->from_date);
+        $to = Carbon::createFromFormat('d/m/Y', $request->to_date);
+        $warnings = $to->lt($from) ? [] : \App\Services\Leave\LeaveTravelGate::check($employee, $from, $to, $category);
+        return response()->json(['success' => true, 'travel_warnings' => $warnings,
+            'text' => $warnings ? \App\Services\Leave\LeaveTravelGate::describe($warnings) : null]);
+    }
+
     public function store(Request $request)
     {
         $resort_id = $this->resort->resort_id;
@@ -1688,7 +1664,7 @@ class LeaveController extends Controller
                 $requestedDayOffQty = (int) $request->day_off_quantity;
                 $primaryFromDate = \Carbon\Carbon::createFromFormat('d/m/Y', $request->from_date[0]);
                 $primaryToDate = \Carbon\Carbon::createFromFormat('d/m/Y', $request->to_date[0]);
-                $primaryWorkingDays = Common::calculateLeaveWorkingDays($primaryFromDate, $primaryToDate);
+                $primaryWorkingDays = Common::calculateLeaveWorkingDays($primaryFromDate, $primaryToDate, $resort_id);
                 $dayOffSplitQty = max(0, min($requestedDayOffQty, (int) $dayOffBalanceBefore, $primaryWorkingDays));
             }
 
@@ -1726,7 +1702,7 @@ class LeaveController extends Controller
                 // total_days and balance debit. Shared with the mobile API
                 // via Common::calculateLeaveWorkingDays() so both platforms
                 // always agree on a given date range.
-                $totalDays = Common::calculateLeaveWorkingDays($fromDate, $toDate);
+                $totalDays = Common::calculateLeaveWorkingDays($fromDate, $toDate, $resort_id);
                 // Day Off opt-in: the days charged to Day Off aren't charged
                 // to this category too — reduce what's persisted/checked
                 // against this category's own balance.
@@ -1753,28 +1729,6 @@ class LeaveController extends Controller
                     ]);
                 }
 
-                // Check if employee is already marked Present on any of the requested leave dates
-                $presentOnDates = ParentAttendace::where('Emp_id', $emp_id)
-                    ->where('resort_id', $resort_id)
-                    ->whereIn('Status', ['Present', 'On-Time', 'Late', 'HalfDay', 'ShortLeave'])
-                    ->whereDate('date', '>=', $fromDate->format('Y-m-d'))
-                    ->whereDate('date', '<=', $toDate->format('Y-m-d'))
-                    ->where(function ($q) {
-                        $q->whereNotNull('CheckingTime')
-                          ->where('CheckingTime', '!=', '')
-                          ->where('CheckingTime', '!=', '00:00:00');
-                    })
-                    ->pluck('date')
-                    ->map(fn($d) => Carbon::parse($d)->format('d/m/Y'))
-                    ->implode(', ');
-
-                if ($presentOnDates) {
-                    return response()->json([
-                        'status' => 'error',
-                        'message' => "Cannot apply leave. Employee is already marked present on: {$presentOnDates}",
-                    ]);
-                }
-
                 // Get the leave category details for the current category ID
                 $leaveCategory = DB::table('leave_categories')->where('id', $categoryId)->first();
                 if (!$leaveCategory) {
@@ -1782,48 +1736,6 @@ class LeaveController extends Controller
                         'status' => 'error',
                         'message' => "Leave category with ID $categoryId does not exist.",
                     ]);
-                }
-
-                // If category has a "number of times" limit, enforce it per period (frequency)
-                $numberOfTimesLimit = $leaveCategory->number_of_times ?? null;
-                if ($numberOfTimesLimit !== null && (int) $numberOfTimesLimit > 0) {
-                    $frequency = $leaveCategory->frequency ?? 'Yearly';
-                    $now = Carbon::now();
-                    switch ($frequency) {
-                        case 'Weekly':
-                            $periodStart = $now->copy()->startOfWeek()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfWeek()->format('Y-m-d');
-                            break;
-                        case 'Monthly':
-                            $periodStart = $now->copy()->startOfMonth()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfMonth()->format('Y-m-d');
-                            break;
-                        case 'Quarterly':
-                            $periodStart = $now->copy()->startOfQuarter()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfQuarter()->format('Y-m-d');
-                            break;
-                        default:
-                            $periodStart = $now->copy()->startOfYear()->format('Y-m-d');
-                            $periodEnd = $now->copy()->endOfYear()->format('Y-m-d');
-                    }
-                    $applicationsInPeriod = DB::table('employees_leaves')
-                        ->where('emp_id', $emp_id)
-                        ->where('leave_category_id', $categoryId)
-                        ->whereIn('status', ['Pending', 'Approved'])
-                        ->where(function ($q) use ($periodStart, $periodEnd) {
-                            $q->whereBetween('from_date', [$periodStart, $periodEnd])
-                                ->orWhereBetween('to_date', [$periodStart, $periodEnd])
-                                ->orWhere(function ($q2) use ($periodStart, $periodEnd) {
-                                    $q2->where('from_date', '<=', $periodStart)->where('to_date', '>=', $periodEnd);
-                                });
-                        })
-                        ->count();
-                    if ($applicationsInPeriod >= (int) $numberOfTimesLimit) {
-                        return response()->json([
-                            'status' => 'error',
-                            'message' => "You have reached the maximum number of applications ({$numberOfTimesLimit}) for {$leaveCategory->leave_type} per {$frequency}. You cannot apply again in this period.",
-                        ], 422);
-                    }
                 }
 
                 // Get the employee grade and leave balances
@@ -1855,62 +1767,15 @@ class LeaveController extends Controller
                     ]);
                 }
 
-                $allocatedDays = $benefit_grid->allocated_days;
-
-                // Prorate allocation based on employee's joining date
-                $employeeRecord = DB::table('employees')->where('id', $emp_id)->first();
-                $joiningDate = $employeeRecord->joining_date ?? null;
-                $allocatedDays = Common::prorateLeaveByJoiningDate($allocatedDays, $joiningDate, $categoryId);
-
-                // Get the total used days for the current leave category within the current year
-                $currentYearStart = Carbon::now()->startOfYear()->format('Y-m-d');
-                $currentYearEnd = Carbon::now()->endOfYear()->format('Y-m-d');
-
-                $leaveUsage = DB::table('employees_leaves')
-                    ->select(DB::raw('SUM(total_days) as used_days'))
-                    ->where('emp_id', $emp_id)
-                    ->where('status', 'Approved')
-                    ->where('leave_category_id', $categoryId)
-                    ->where(function ($query) use ($currentYearStart, $currentYearEnd) {
-                        $query->whereBetween('from_date', [$currentYearStart, $currentYearEnd])
-                            ->orWhereBetween('to_date', [$currentYearStart, $currentYearEnd]);
-                    })
-                    ->groupBy('leave_category_id')
-                    ->first();
-
-                $usedDays = $leaveUsage->used_days ?? 0;
-                $availableDays = $allocatedDays - $usedDays;
-
-                // Add carry forward when leave is eligible and not used by employee (unused from last year)
-                $carryForwardEnabled = !empty($leaveCategory->carry_forward) && $leaveCategory->carry_forward != '0';
-                if ($carryForwardEnabled) {
-                    $lastYearStart = Carbon::now()->subYear()->startOfYear()->format('Y-m-d');
-                    $lastYearEnd = Carbon::now()->subYear()->endOfYear()->format('Y-m-d');
-                    $lastYearUsed = DB::table('employees_leaves')
-                        ->select(DB::raw('SUM(total_days) as used_days'))
-                        ->where('emp_id', $emp_id)
-                        ->where('leave_category_id', $categoryId)
-                        ->where('status', 'Approved')
-                        ->where(function ($query) use ($lastYearStart, $lastYearEnd) {
-                            $query->whereBetween('from_date', [$lastYearStart, $lastYearEnd])
-                                ->orWhereBetween('to_date', [$lastYearStart, $lastYearEnd]);
-                        })
-                        ->value('used_days') ?? 0;
-                    $unused = max($allocatedDays - $lastYearUsed, 0);
-                    $carryMax = isset($leaveCategory->carry_max) && $leaveCategory->carry_max !== null && $leaveCategory->carry_max !== '' ? (int) $leaveCategory->carry_max : null;
-                    $carryForward = $carryMax !== null ? min($unused, $carryMax) : $unused;
-                    $availableDays += $carryForward;
-                }
-
-                // Check if the requested leave exceeds the available days for the category
-                if ($totalDays > $availableDays) {
+                // Annual Leave 6-month rule, "number of times" limit, days already
+                // marked present and the balance (work-year buckets, Pending
+                // counted) — one shared check with the phone (Common::leaveApplyError).
+                if ($applyError = Common::leaveApplyError($applicantEmployeeRecord, $resort_id, $leaveCategory, $fromDate, $toDate, $totalDays)) {
                     return response()->json([
                         'status' => 'error',
-                        'message' => "You cannot apply for more days than your remaining balance in the {$leaveCategory->leave_type} category! Available: $availableDays days.",
-                    ]);
+                        'message' => $applyError,
+                    ], 422);
                 }
-
-                
 
                 $leave = EmployeeLeave::create([
                     'resort_id' => $resort_id,
@@ -1927,6 +1792,7 @@ class LeaveController extends Controller
                     'status' => "Pending",
                     'is_paid_override' => $targetIsCasualOrIntern ? $request->is_paid_override : null,
                 ]);
+                $travelWarnings[$leave->id] = \App\Services\Leave\LeaveTravelGate::attach($leave, $applicantEmployeeRecord, $leaveDetails); // W2: warns, never blocks
 
                 // Save transportation and dates if provided
                 if ($request->has('transportation')) {
@@ -2042,7 +1908,7 @@ class LeaveController extends Controller
                         ->where('Dept_id', $applicantEmployee->Dept_id)
                         ->where('id', '!=', $emp_id)
                         ->whereIn('rank', ['5', '4'])
-                        ->orderByRaw("FIELD(rank, '5', '4')")
+                        ->orderByRaw("FIELD(`rank`, '5', '4')")
                         ->first();
                     if ($deptSupervisorOrManager) {
                         $directReportingManager = $deptSupervisorOrManager;
@@ -2052,34 +1918,20 @@ class LeaveController extends Controller
                 $approvalFlow = collect(); // Store the approval flow dynamically
 
 
-                $findSickLeaveCategory                  =   LeaveCategory::where('leave_type', 'LIKE', '%Sick%')
-                                                                ->where('resort_id',$resort_id)
-                                                                ->first();
-
-                // If the resort has no Sick leave category, this whole block
-                // is irrelevant — leaveCount stays 0 so the > 15 guard below
-                // never trips. Previously this threw "Attempt to read property
-                // 'id' on null" and broke every leave submission.
-                $leaveCount = $findSickLeaveCategory
-                    ? EmployeeLeave::where('emp_id', $emp_id)
-                        ->where('leave_category_id', $findSickLeaveCategory->id)
-                        ->where('total_days', '1')
-                        ->whereYear('from_date', Carbon::now()->year)
-                        ->count()
-                    : 0;
-
-                // Get the clinic staff if the leave type is sick
+                // Sick leave (rules 7-8): a certificate is needed from the 3rd day of a
+                // spell or once the 15 certificate-free days are used — same shared
+                // rule as the phone. With a clinic the clinic step issues it; without
+                // one the employee must attach it.
                 $getClinicStaff                         =   Common::findClinicStaff($resort_id);
-
-                if (stripos($leaveDetails->leave_type, 'sick') !== false && $totalDays > 2) {
+                if (Common::sickLeaveNeedsCertificate($applicantEmployeeRecord, $resort_id, $leaveDetails, $fromDate, $toDate, $totalDays, $leave->id)) {
                     if ($getClinicStaff) {
-                        $approvalFlow->push($getClinicStaff); // Clinic staff approves
-                    }
-                }
-
-                if($leaveCount > 15) {
-                    if ($getClinicStaff) {
-                        $approvalFlow->push($getClinicStaff); // Clinic staff approves
+                        $approvalFlow->push($getClinicStaff); // Clinic staff step
+                    } elseif (!$filePath) {
+                        DB::rollBack();
+                        return response()->json([
+                            'status' => 'error',
+                            'message' => 'A medical certificate is needed for this sick leave (3 days in a row, or more than 15 days without one this year). Please attach it.',
+                        ], 422);
                     }
                 }
 
@@ -2210,6 +2062,23 @@ class LeaveController extends Controller
                     }
                 }
 
+                // Decision 1 / W1: a resort on a configured chain uses its
+                // steps instead of the rank chain above; either way a leave
+                // with no approver (clinic staff aside) goes to the HR head
+                // instead of staying Pending forever.
+                $chainSteps = ApprovalChainResolver::approversFor($applicantEmployeeRecord, 'leave');
+                if ($chainSteps !== null) {
+                    // The clinic stage (sick / maternity) still acts first; the
+                    // configured steps replace only the rank-based approvers.
+                    $clinicStage = $approvalFlow->filter(fn ($a) => (int) $a->rank === 12)->unique('id');
+                    $approvalFlow = $clinicStage->concat(collect($chainSteps)->map(fn ($s) => (object) $s)
+                        ->reject(fn ($s) => $clinicStage->contains('id', $s->id)))->values();
+                }
+                if ($approvalFlow->reject(fn ($a) => (int) $a->rank === 12)->isEmpty()
+                    && ($hrHead = ApprovalChainResolver::hrHead($resort_id, $emp_id))) {
+                    $approvalFlow->push($hrHead);
+                }
+
                 // Log the approvers for the leave request
                 foreach ($approvalFlow as $approver) {
                     EmployeeLeaveStatus::create([
@@ -2259,6 +2128,8 @@ class LeaveController extends Controller
             }
 
             DB::commit();
+            \App\Services\Leave\LeaveTravelGate::notifyHr($travelWarnings ?? []); // W2
+            \App\Services\Leave\LeaveInsights::queueRiskBrief(array_keys($travelWarnings ?? [])); // Wave C: AI brief ready before the approver opens the card
 
             // ── Notifications after leave submission ──
             try {
@@ -2267,8 +2138,9 @@ class LeaveController extends Controller
                 $leaveFromFormatted = Common::formatDate($fromDate);
                 $leaveToFormatted = Common::formatDate($toDate);
 
-                // Notify each approver in the chain
-                foreach ($approvalFlow as $approver) {
+                // Notify each approver in the chain (configured chain: only the
+                // first — handleLeaveAction notifies the next on each approval)
+                foreach ((isset($chainSteps) && $chainSteps !== null) ? $approvalFlow->take(1) : $approvalFlow as $approver) {
                     $approverEmp = Employee::find($approver->id);
                     if ($approverEmp) {
                         Common::notifyEmployees(
@@ -2338,6 +2210,7 @@ class LeaveController extends Controller
                 'day_off_days_taken' => $dayOffSplitQty,
                 'day_off_balance_before' => $dayOffBalanceBefore,
                 'day_off_balance_after' => max(0, $dayOffBalanceBefore - $dayOffSplitQty),
+                'travel_warnings' => array_merge(...array_values($travelWarnings ?? [])), // W2
             ]);
         } catch (\Exception $e) {
             DB::rollBack();
@@ -2655,7 +2528,15 @@ class LeaveController extends Controller
         // Get employee joining date for proration
         $pdfEmpJoiningDate = $employee->joining_date ?? null;
 
-        $leaveBalances = $benefit_grids->map(function ($grid) use ($usedPerCategory, $empIdInt, $lastYearStartPdf, $lastYearEndPdf, $pdfEmpJoiningDate) {
+        // Shared balance engine (work-year buckets, last year's unused days) — same figure the apply check uses.
+        $sharedBalances = Common::getEmployeeLeaveBalance($empIdInt, $resort_id);
+        $leaveBalances = $benefit_grids->map(function ($grid) use ($sharedBalances, $usedPerCategory, $empIdInt, $lastYearStartPdf, $lastYearEndPdf, $pdfEmpJoiningDate) {
+            if ($shared = $sharedBalances[$grid->leave_category_id] ?? null) {
+                $grid->used_days = $shared['used'];
+                $grid->allocated_days = $shared['prorated'] + $shared['carry_forward'];
+                $grid->available_days = max(0, $shared['balance']);
+                return $grid;
+            }
             $usedDays = (int) ($usedPerCategory->get($grid->leave_category_id) ?? 0);
             $grid->used_days = $usedDays;
             // Prorate allocation based on joining date
@@ -2747,6 +2628,9 @@ class LeaveController extends Controller
 
         for ($date = $from->copy(); $date->lte($to); $date->addDay()) {
             $dateStr = $date->format('Y-m-d');
+            if (Common::attendanceLockReason($resortId, $dateStr)) {
+                continue;   // closed payroll cycle: attendance is frozen (sprint 3 cut-off lock); still mark the open days
+            }
 
             $parentAttendance = ParentAttendace::where('resort_id', $resortId)
                 ->where('Emp_id', $empId)
@@ -2850,62 +2734,59 @@ class LeaveController extends Controller
             ], 200);
         }
 
-        // Check if current user has a pending approval row in the chain
-        $currentUserPendingStatus = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
-            ->where('approver_id', $currentApproverId)
-            ->where('status', 'Pending')
-            ->exists();
-
-        // Check if current user is a delegate for any pending approver in this chain
-        $delegateForApproverId = null;
-        if (!$currentUserPendingStatus) {
-            $pendingApproverIds = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
-                ->where('status', 'Pending')
-                ->pluck('approver_id')
-                ->toArray();
-
-            foreach ($pendingApproverIds as $pendingApproverId) {
-                if (Common::hasDelegationAuthority($currentApproverId, $pendingApproverId, $this->resort->resort_id)) {
-                    $delegateForApproverId = $pendingApproverId;
-                    break;
-                }
-            }
+        if (!in_array($action, ['Approved', 'Rejected'], true)) {
+            return response()->json(['status' => 'error', 'message' => 'Invalid action.'], 200);
         }
 
-        $isDelegateApprover = ($delegateForApproverId !== null);
-        $isHROrExcom = false; // Approval is now purely chain-based
+        // W1: approvals run in chain order, like the mobile API — only the
+        // first Pending row (lowest id, the order the rows were created in)
+        // may act: its approver, or someone covering for them today.
+        $currentStep = EmployeeLeaveStatus::where('leave_request_id', $leaveId)
+            ->where('status', 'Pending')
+            ->orderBy('id')
+            ->first();
+        $isDelegateApprover = $currentStep
+            && (int) $currentStep->approver_id !== (int) $currentApproverId
+            && Common::hasDelegationAuthority($currentApproverId, $currentStep->approver_id, $this->resort->resort_id);
+        // A7: HR acts on a clinic step whose clinic staff cannot sign in.
+        $isClinicOverride = $currentStep && !$isDelegateApprover
+            && Common::canOverrideClinicStep($currentStep, (int) $currentApproverId, (int) $this->resort->resort_id);
 
-        // If the current user doesn't have a pending row and is not a delegate — block
-        if (!$currentUserPendingStatus && !$isDelegateApprover) {
+        if (!$currentStep || ((int) $currentStep->approver_id !== (int) $currentApproverId && !$isDelegateApprover && !$isClinicOverride)) {
             $actionname = ($action == "Rejected") ? "reject" : "approve";
+            $inChain = EmployeeLeaveStatus::where('leave_request_id', $leaveId)->where('status', 'Pending')
+                ->where('approver_id', $currentApproverId)->exists();
             return response()->json([
                 'status' => 'error',
-                'message' => "You cannot $actionname this request. You are not in the approval chain or your approval is not pending.",
+                'message' => $inChain
+                    ? "You cannot $actionname this request yet. It must first be actioned by the previous approver."
+                    : "You cannot $actionname this request. You are not in the approval chain or your approval is not pending.",
             ], 403);
         }
 
-        // Approval is chain-based only: user must have a Pending row or be a delegate for one
         $applicant = Employee::find($leave->emp_id);
-        $hasCurrentUserPendingRow = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
-            ->where('approver_id', $currentApproverId)
-            ->where('status', 'Pending')
-            ->exists();
-
-        if (!$applicant || (!$hasCurrentUserPendingRow && !$isDelegateApprover)) {
+        if (!$applicant) {
             return response()->json([
                 'status' => 'error',
                 'message' => 'You are not in the approval chain for this leave request.',
             ], 403);
         }
 
-        // Determine which approver_id to update in the chain
-        $effectiveApproverId = $isDelegateApprover ? $delegateForApproverId : $currentApproverId;
-        $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : '';
+        $delegateComment = $isDelegateApprover ? ' (Acted by delegate)' : ($isClinicOverride ? ' (Acted by HR: clinic staff unavailable)' : '');
 
-        // Update approval chain records — only the effective approver's row
-        EmployeeLeaveStatus::where('leave_request_id', $leave->id)
-            ->where('approver_id', $effectiveApproverId)
-            ->where('status', 'Pending')
+        $usesSteps = ApprovalChainResolver::usesSteps((int) $leave->resort_id, 'leave');
+
+        // H5: the balance is re-checked when this approval would finish the leave.
+        if ($action === 'Approved') {
+            $finalizes = (!$usesSteps && in_array((int) $currentStep->approver_rank, [3, 8], true))
+                || !EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->where('id', '!=', $currentStep->id)->exists();
+            if ($finalizes && ($balanceError = Common::leaveFinalBalanceError($leave))) {
+                return response()->json(['status' => 'error', 'message' => $balanceError], 200);
+            }
+        }
+
+        // Update approval chain records — only the current step's row
+        EmployeeLeaveStatus::where('id', $currentStep->id)
             ->update([
                 'status'     => $action,
                 'comments'   => ($comments ?? '') . $delegateComment,
@@ -2914,6 +2795,12 @@ class LeaveController extends Controller
 
         if ($action == 'Approved') {
             $pendingCount = EmployeeLeaveStatus::where('leave_request_id', $leave->id)->where('status', 'Pending')->count();
+            // HR/GM shortcut-approve, legacy chain only — same as the API: an
+            // HR (rank 3) or GM (rank 8) stage approving finalizes the leave;
+            // later stages are left as they are. A configured chain runs every step.
+            if (!$usesSteps && in_array((int) $currentStep->approver_rank, [3, 8], true)) {
+                $pendingCount = 0;
+            }
             if ($pendingCount === 0) {
                 $leave->status = 'Approved';
                 $leave->save();
@@ -2978,14 +2865,58 @@ class LeaveController extends Controller
                         'Leave',
                         $leave->id
                     );
+
+                    // Configured chain: the next approver was not told at
+                    // submit (legacy chains notify every approver then).
+                    if ($usesSteps) {
+                        $nextApproverId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                            ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+                        if ($nextApproverId) {
+                            Common::notifyEmployees(
+                                $leave->resort_id,
+                                [(int) $nextApproverId],
+                                'Leave Approval Required',
+                                $applicantName . ' has applied for leave from ' . $leaveFrom . ' to ' . $leaveTo . '. Please review.',
+                                'Leave',
+                                $leave->id
+                            );
+                        }
+                    }
                 }
             } catch (\Exception $notifEx) {
                 \Log::warning('Leave approval notification error: ' . $notifEx->getMessage());
             }
 
+            \App\Services\Leave\LeaveTravelGate::onApproved($leave->fresh()); // W2: renewal task once fully approved
+
             return response()->json([
                 'status'  => 'success',
                 'message' => $pendingCount === 0 ? 'Leave approved successfully.' : 'Leave approved at your level. Awaiting next approval.',
+            ], 200);
+        } elseif ($action === 'Rejected' && (int) $currentStep->approver_rank === 12) {
+            // Clinic staff stage (rank 12) can comment but never rejects the
+            // leave — same as the API: its row is marked, the chain moves on.
+            if ($usesSteps) {
+                try {
+                    $nextApproverId = EmployeeLeaveStatus::where('leave_request_id', $leave->id)
+                        ->where('status', 'Pending')->orderBy('id')->value('approver_id');
+                    if ($nextApproverId) {
+                        Common::notifyEmployees(
+                            $leave->resort_id,
+                            [(int) $nextApproverId],
+                            'Leave Approval Required',
+                            'A leave request is awaiting your approval.',
+                            'Leave',
+                            $leave->id
+                        );
+                    }
+                } catch (\Exception $notifEx) {
+                    \Log::warning('Leave clinic-review notification error: ' . $notifEx->getMessage());
+                }
+            }
+            return response()->json([
+                'status'  => 'success',
+                'message' => 'Clinic review recorded. The leave moves to the next approver.',
             ], 200);
         } elseif ($action === 'Rejected') {
             // Rejection at any level rejects the entire leave
@@ -3144,7 +3075,7 @@ class LeaveController extends Controller
         $travel_partners = TicketAgent::where('resort_id', $this->resort->resort_id)->get();
 
         if ($travel_partners->isEmpty()) {
-            return redirect()->back()->with('error', 'No travel partners found for this resort.');
+            return redirect()->back()->with('error', 'No travel partners found for this organization.');
         }
 
         $leaveId = $request['leaveId'];

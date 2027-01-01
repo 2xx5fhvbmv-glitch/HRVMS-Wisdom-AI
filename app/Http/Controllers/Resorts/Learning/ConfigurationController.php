@@ -105,7 +105,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category.required' => 'The Category field is required.',
-            'category.unique' => 'The Category already exists for this resort.',
+            'category.unique' => 'The Category already exists for this organization.',
             'category.max' => 'The maximum allowed length for the Category Name is 255 characters.',
         ]);
 
@@ -185,7 +185,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'category.required' => 'The Category field is required.',
-            'category.unique' => 'The Category already exists for this resort.',
+            'category.unique' => 'The Category already exists for this organization.',
             'category.max' => 'The maximum allowed length for the Category Name is 255 characters.',
         ]);
 
@@ -238,6 +238,11 @@ class ConfigurationController extends Controller
                 DB::rollBack();
                 return response()->json(['success' => false, 'msg' => 'Category not found.'], 404);
             }
+            // M5 / rule 9: a category used by programs cannot be deleted.
+            if (LearningProgram::where('resort_id', $this->resort->resort_id)->where('learning_category_id', $category->id)->exists()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'msg' => 'This category is used by learning programs and cannot be deleted.', 'message' => 'This category is used by learning programs and cannot be deleted.'], 422);
+            }
             $category->delete();
             DB::commit();
             return response()->json(['success' => true, 'msg' => 'category Deleted successfully.'], 200);
@@ -283,35 +288,57 @@ class ConfigurationController extends Controller
         if (!Common::canManageLearning()) {
             return response()->json(['success' => false, 'message' => 'Only HR and L&D Managers can manage Learning settings.'], 403);
         }
+        $resortId = $this->resort->resort_id;
+        // H5: every id must belong to this organization.
         $validatedData = $request->validate([
             'programs' => 'required|array|min:1',
-            'programs.*.mandatory_program' => 'required|exists:learning_programs,id',
-            'programs.*.mandatory_department' => 'required|exists:resort_departments,id',
-            'programs.*.mandatory_position' => 'required|exists:resort_positions,id',
+            'programs.*.mandatory_program' => ['required', Rule::exists('learning_programs', 'id')->where('resort_id', $resortId)],
+            'programs.*.mandatory_department' => ['required', Rule::exists('resort_departments', 'id')->where('resort_id', $resortId)],
+            'programs.*.mandatory_position' => ['required', Rule::exists('resort_positions', 'id')->where('resort_id', $resortId)],
+            // Rule 7: "remind N days before" the deadline …
             'programs.*.notify_before_days' => 'required|integer|min:1|max:7',
+            // … and "complete within N days" of joining (or of the rule's creation for existing staff).
+            'programs.*.complete_within_days' => 'nullable|integer|min:1|max:365',
         ]);
-    
+
         try {
+            DB::beginTransaction();
             foreach ($validatedData['programs'] as $program) {
+                // M5: a duplicate rule is refused (unique key mandatory_learning_rule_unique backs this).
+                $exists = MandatoryLearningProgram::where('resort_id', $resortId)
+                    ->where('program_id', $program['mandatory_program'])
+                    ->where('department_id', $program['mandatory_department'])
+                    ->where('position_id', $program['mandatory_position'])
+                    ->exists();
+                if ($exists) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'This mandatory rule already exists for that program, department and position.',
+                    ], 422);
+                }
                 MandatoryLearningProgram::create([
-                    'resort_id' => $this->resort->resort_id,
+                    'resort_id' => $resortId,
                     'program_id' => $program['mandatory_program'],
                     'department_id' => $program['mandatory_department'],
                     'position_id' => $program['mandatory_position'],
                     'notify_before_days' => $program['notify_before_days'],
+                    'complete_within_days' => $program['complete_within_days'] ?? 30,
                 ]);
             }
-    
+            DB::commit();
+
             return response()->json([
                 'success' => true,
                 'message' => 'Mandatory Learning Programs saved successfully.'
             ]);
-    
+
         } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('save_mandatory_program: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to save mandatory programs.',
-                'error' => $e->getMessage()
             ], 500);
         }
     }
@@ -439,24 +466,33 @@ class ConfigurationController extends Controller
         if (!Common::canManageLearning()) {
             return response()->json(['success' => false, 'message' => 'Only HR and L&D Managers can manage Learning settings.'], 403);
         }
+        // H5 / L1: the program must be this organization's, completion days 1-365; no raw DB errors.
+        $resortId = $this->resort->resort_id;
+        $request->validate([
+            'probationary_programs' => ['required', Rule::exists('learning_programs', 'id')->where('resort_id', $resortId)],
+            'completion_days' => 'required|integer|min:1|max:365',
+        ]);
+        if (ProbationaryLearningProgram::where('resort_id', $resortId)->where('program_id', $request->probationary_programs)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This program is already a probation program.'], 422);
+        }
         try {
             ProbationaryLearningProgram::create([
-                'resort_id' => $this->resort->resort_id,
+                'resort_id' => $resortId,
                 'program_id' => $request->probationary_programs,
-                'completion_days' => $request->completion_days,
+                'completion_days' => (int) $request->completion_days,
             ]);
-            
+
             return response()->json([
                 'success' => true,
                 'message' => 'Probationary Learning Programs saved successfully.',
                 'redirect_url'=>route('probationary.learning.get')
             ]);
-    
+
         } catch (\Exception $e) {
+            \Log::error('save_probationary_program: ' . $e->getMessage());
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to save mandatory programs.',
-                'error' => $e->getMessage()
+                'message' => 'Failed to save the probation program.',
             ], 500);
         }
     }

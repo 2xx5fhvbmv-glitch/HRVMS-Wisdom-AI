@@ -106,21 +106,33 @@ class PolicyLibrary
             \Illuminate\Support\Facades\Cache::forget($noneKey);
         }
         $files = ChildFileManagement::where('resort_id', $resortId)->whereIn('Parent_File_ID', $folderIds ?: [0])
-            ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name', 'File_Path', 'File_Upload_By']);
+            ->orderByDesc('id')->get(['id', 'Parent_File_ID', 'File_Name', 'File_Path', 'File_Upload_By', 'policy_status', 'policy_path']);
         // HR uploads only (a same-named upload by anyone else neither becomes a policy nor hides HR's). A re-upload
         // with the same name keeps the old row as a version; the newest HR-uploaded one is the policy.
         $hr = array_flip(self::hrUploaderIds($files->pluck('File_Upload_By')->all()));
         $all = $files;
         $files = $files->filter(fn ($f) => isset($hr[$f->File_Upload_By]))
             ->unique(fn ($f) => $f->Parent_File_ID . '|' . mb_strtolower(trim($f->File_Name)));
+        // M6: what happened to each file, shown to HR under its name in File Management (no events, no "modified" date).
+        $mark = fn ($f, string $status, ?string $path = null) => DB::table('child_file_management')->where('id', $f->id)
+            ->update(['policy_status' => $status] + ($path !== null ? ['policy_path' => $path] : []));
+        foreach ($all->whereNotIn('id', $files->pluck('id')) as $f) {
+            $mark($f, isset($hr[$f->File_Upload_By]) ? 'replaced' : 'not_hr');
+        }
         $indexed = collect(self::http()->get("/policies/{$resortId}")->throw()->json('documents') ?? [])->keyBy('file_id');
 
         $result = ['indexed' => 0, 'removed' => 0, 'failed' => []];
         foreach ($files as $f) {
-            if ($indexed->has($f->id)) {
+            if ($indexed->has($f->id) && ($f->policy_path ?? $f->File_Path) === $f->File_Path) {
+                if ($f->policy_path === null || !in_array($f->policy_status, ['indexed', 'no_text'], true)) {
+                    $mark($f, 'indexed', $f->File_Path);
+                }
                 continue;
             }
             try {
+                if ($indexed->has($f->id)) {   // a new version of the same file: its old text goes first
+                    self::http()->delete("/policies/{$resortId}/{$f->id}")->throw();
+                }
                 $bytes = (string) StorageHelper::disk()->get($f->File_Path);
                 if ($bytes === '') {
                     throw new \RuntimeException('the stored file is missing or empty — re-upload it');
@@ -129,14 +141,24 @@ class PolicyLibrary
                 if (str_ends_with($f->File_Path, '.enc')) {
                     $bytes = Common::decryptFileBytes($bytes);
                 }
-                $chunks = self::http()->attach('file', $bytes, $f->File_Name)
-                    ->post('/policies/index', ['resort_id' => $resortId, 'file_id' => $f->id, 'file_name' => $f->File_Name])
-                    ->throw()->json('chunks');
+                // Already-indexed files are skipped above (by file id), so each policy file is embedded once.
+                $started = microtime(true);
+                $ok = false;
+                try {
+                    $chunks = self::http()->attach('file', $bytes, $f->File_Name)
+                        ->post('/policies/index', ['resort_id' => $resortId, 'file_id' => $f->id, 'file_name' => $f->File_Name])
+                        ->throw()->json('chunks');
+                    $ok = true;
+                } finally {
+                    Common::recordAiServiceUsage($resortId, 'policies_index', $started, $ok);
+                }
                 $result['indexed']++;
+                $mark($f, $chunks ? 'indexed' : 'no_text', $f->File_Path);
                 if (!$chunks) {
                     $result['failed'][] = "{$f->File_Name}: no readable text (a scanned PDF needs a text version)";
                 }
             } catch (\Throwable $e) {
+                $mark($f, 'failed');
                 $result['failed'][] = "{$f->File_Name}: " . $e->getMessage();
                 Log::warning("Company policy not indexed (resort {$resortId}, file {$f->id}): " . $e->getMessage());
             }
@@ -161,7 +183,15 @@ class PolicyLibrary
     /** Passages from the resort's own policies and from the employment-law library, with document and page. */
     public static function search(int $resortId, string $question, int $k = 4): array
     {
-        return self::http()->timeout(30)->post('/policies/search', ['resort_id' => $resortId, 'query' => $question, 'k' => $k])->throw()->json();
+        $started = microtime(true);
+        $ok = false;
+        try {
+            $result = self::http()->timeout(30)->post('/policies/search', ['resort_id' => $resortId, 'query' => $question, 'k' => $k])->throw()->json();
+            $ok = true;
+            return $result;
+        } finally {
+            Common::recordAiServiceUsage($resortId, 'policies_search', $started, $ok);
+        }
     }
 
     private static function http()

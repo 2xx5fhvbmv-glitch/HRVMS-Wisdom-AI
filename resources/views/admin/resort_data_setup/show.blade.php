@@ -1,5 +1,5 @@
 @extends('admin.layouts.app')
-@section('page_tab_title', 'Resort Data Setup')
+@section('page_tab_title', 'Organization Data Setup')
 
 @php
   $files = $import->files ?? [];
@@ -32,9 +32,9 @@
       $todo[] = 'Choose a rank for level(s): ' . implode(', ', $blankLevels) . '.';
   }
   if (in_array('attendance', $types, true)) {
-      if (!$options['shift_id']) { $todo[] = $shifts->isEmpty() ? 'Create a shift in the resort portal (Time & Attendance), then choose it here.' : 'Choose the shift for migrated attendance.'; }
+      if (!$options['shift_id']) { $todo[] = $shifts->isEmpty() ? 'Create a shift in the organization portal (Time & Attendance), then choose it here.' : 'Choose the shift for migrated attendance.'; }
       if ($blankCodes = array_keys(array_filter($options['codes'], fn ($a) => $a === ''))) {
-          $todo[] = ($categories->isEmpty() ? 'Create leave categories in the resort portal (Leave), then map' : 'Map') . ' attendance code(s): ' . implode(', ', $blankCodes) . '.';
+          $todo[] = ($categories->isEmpty() ? 'Create leave categories in the organization portal (Leave), then map' : 'Map') . ' attendance code(s): ' . implode(', ', $blankCodes) . '.';
       }
       if (!$options['period_start']) { $todo[] = 'Set the attendance period start date.'; }
   }
@@ -82,7 +82,7 @@
       <div class="card">
         <div class="card-header d-flex justify-content-between align-items-center flex-wrap">
           <h1 class="mb-0">{{ $resort->resort_name }} — Data Setup</h1>
-          <a href="{{ route('admin.resort_data_setup.index') }}" class="btn btn-secondary btn-sm"><i class="fas fa-arrow-left"></i> All resorts</a>
+          <a href="{{ route('admin.resort_data_setup.index') }}" class="btn btn-secondary btn-sm"><i class="fas fa-arrow-left"></i> All organizations</a>
         </div>
         <div class="card-body">
           <ol class="rds-steps mb-3">
@@ -92,7 +92,7 @@
               </li>
             @endforeach
           </ol>
-          <p class="mb-0">In this resort now: <strong>{{ $existing['divisions'] }}</strong> divisions · <strong>{{ $existing['departments'] }}</strong> departments ·
+          <p class="mb-0">In this organization now: <strong>{{ $existing['divisions'] }}</strong> divisions · <strong>{{ $existing['departments'] }}</strong> departments ·
             <strong>{{ $existing['positions'] }}</strong> positions · <strong>{{ $existing['employees'] }}</strong> employees.
             <span class="text-muted">Records are matched and updated, never duplicated — the same files can be imported again, and an import can be undone.</span></p>
         </div>
@@ -316,7 +316,7 @@
                 <div class="form-group col-md-6">
                   <label>Placeholder login email domain</label>
                   <input type="text" name="email_domain" class="form-control" value="{{ $options['email_domain'] }}" required>
-                  <small class="text-muted">New staff without an email get <code>&lt;Employee ID&gt;&#64;{{ $options['email_domain'] }}</code>. Must be unique to this resort.</small>
+                  <small class="text-muted">New staff without an email get <code>&lt;Employee ID&gt;&#64;{{ $options['email_domain'] }}</code>. Must be unique to this organization.</small>
                 </div>
               </div>
 
@@ -372,7 +372,7 @@
                       @endforeach
                     </select>
                     @if($shifts->isEmpty())
-                      <small class="text-danger">No shifts yet — create one in the resort portal (Time &amp; Attendance) first.</small>
+                      <small class="text-danger">No shifts yet — create one in the organization portal (Time &amp; Attendance) first.</small>
                     @else
                       <small class="text-muted">Present days are stored as 8 hours from the shift start.</small>
                     @endif
@@ -395,7 +395,7 @@
                   @endforeach
                 </div>
                 @if($categories->isEmpty())
-                  <small class="text-danger">No leave categories yet — create them in the resort portal (Leave configuration), then map the leave codes.</small>
+                  <small class="text-danger">No leave categories yet — create them in the organization portal (Leave configuration), then map the leave codes.</small>
                 @else
                   <small class="text-muted">Leave codes become approved leave records (they count against leave balances), matching how payroll reads leave.</small>
                 @endif
@@ -508,10 +508,10 @@
               </div>
               <div class="tab-pane fade" id="tab-missing">
                 @if($missing)
-                  <p class="text-muted mb-2">Active employees in this resort who are not in the staff file. Nothing is done to them — mark leavers in the portal.</p>
+                  <p class="text-muted mb-2">Active employees in this organization who are not in the staff file. Nothing is done to them — mark leavers in the portal.</p>
                   <ul class="mb-0 small" style="columns: 3;">@foreach($missing as $m)<li>{{ $m }}</li>@endforeach</ul>
                 @else
-                  <p class="mb-0 text-muted">Everyone in the resort is in the staff file (or no staff file was imported).</p>
+                  <p class="mb-0 text-muted">Everyone in the organization is in the staff file (or no staff file was imported).</p>
                 @endif
               </div>
               <div class="tab-pane fade" id="tab-warnings">

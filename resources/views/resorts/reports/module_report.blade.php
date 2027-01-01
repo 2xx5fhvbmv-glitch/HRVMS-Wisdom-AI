@@ -78,6 +78,7 @@
                                     </ul>
                                 </div>
                                 <button type="button" class="wai-btn wai-btn-ctx modActionBtn" id="modInsightsBtn" disabled>WAI Insights</button>
+                                <button type="button" class="wai-btn wai-btn-ctx" id="modScheduleBtn">Schedule</button>
                                 <button type="button" class="wai-btn wai-btn-back d-none" id="modBackToData"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>Back to Data</button>
                             </div>
                         </form>
@@ -169,6 +170,13 @@
             });
         });
 
+        // Wave B: open Scheduled reports with this report and its current filters filled in.
+        $('#modScheduleBtn').on('click', function () {
+            var f = currentFilters();
+            if (!f.report) { return; }
+            var q = $.param($.extend({ group: @json(\Illuminate\Support\Str::between($exportRoute, 'resort.report.', '.export')) }, f));
+            window.location = @json(route('resort.report.schedules.index')) + '?' + q;
+        });
         $('#modBackToData').on('click', showData);
         $('#modReportSearch').on('input', function () {
             var q = $(this).val().toLowerCase();

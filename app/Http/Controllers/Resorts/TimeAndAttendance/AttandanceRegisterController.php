@@ -99,7 +99,7 @@ class AttandanceRegisterController extends Controller
     {
         $page_title = 'Attendance — Casual & Intern';
         $ResortDepartment = ResortDepartment::where('status', 'active')->where('resort_id', $this->resort->resort_id)->get();
-        $shifts = ShiftSettings::where('resort_id', $this->resort->resort_id)->get(['id', 'ShiftName', 'StartTime', 'EndTime']);
+        $shifts = ShiftSettings::where('resort_id', $this->resort->resort_id)->whereNull('retired_at')->get(['id', 'ShiftName', 'StartTime', 'EndTime']);
 
         return view('resorts.timeandattendance.attandanceregister.nonpermanent', compact('page_title', 'ResortDepartment', 'shifts'));
     }
@@ -300,6 +300,13 @@ class AttandanceRegisterController extends Controller
         $status = $request->status;
         $date = $request->date ?: Carbon::now()->format('Y-m-d');
         $location = 'Web Attendance Register';
+        // QA M5-H8 (rule 5): same guards as the phone's mark-present — no future day, no closed payroll cycle.
+        if (Carbon::parse($date)->startOfDay()->gt(Carbon::today())) {
+            return response()->json(['success' => false, 'message' => 'Cannot mark attendance for a future date.'], 422);
+        }
+        if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $date)) {
+            return response()->json(['success' => false, 'message' => $lockReason], 422);
+        }
 
         // Same overtime capture as the mobile equivalent
         // (API\TimeAndAttendanceController::hodMarkAttendancePresent) — same
@@ -319,7 +326,7 @@ class AttandanceRegisterController extends Controller
         }
 
         if (!Employee::where('id', $empId)->where('resort_id', $resort_id)->exists()) {
-            return response()->json(['success' => false, 'message' => 'Employee not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Employee not found in this organization.'], 404);
         }
         // N2 (run-4): same gate as nonPermanentAllocateRoster — HR, or HOD/EXCOM
         // of the employee's department; never yourself. Permanent staff stay
@@ -354,7 +361,7 @@ class AttandanceRegisterController extends Controller
                     $defaultShift = ShiftSettings::where('resort_id', $resort_id)->first();
                     if (!$defaultShift) {
                         DB::rollBack();
-                        return response()->json(['success' => false, 'message' => 'No shift configured for this resort — cannot auto-create a roster for this Casual/Intern employee.'], 422);
+                        return response()->json(['success' => false, 'message' => 'No shift configured for this organization — cannot auto-create a roster for this Casual/Intern employee.'], 422);
                     }
 
                     $rosterParentId = DB::table('duty_rosters')->insertGetId([
@@ -397,10 +404,8 @@ class AttandanceRegisterController extends Controller
                     'CheckInCheckOut_Type' => 'Manual',
                 ]);
                 if ($otHours !== null) {
-                    $parentAttendance->OverTime = Common::decimalHoursToTimeString($otHours);
-                    $parentAttendance->OTStatus = 'Approved';
-                    $parentAttendance->OTApproved_By = $this->resort->GetEmployee->id ?? null;
-                    $parentAttendance->save();
+                    // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                    Common::submitManagerOvertime($parentAttendance, $otHours, $this->resort->id);
                 }
                 ChildAttendace::create([
                     'Parent_attd_id' => $parentAttendance->id,
@@ -410,9 +415,15 @@ class AttandanceRegisterController extends Controller
                     'OutTime_Location' => $location,
                 ]);
             } else {
+                // QA M5-M2 (rule 6): a day the employee punched keeps its real times — not marked Present over them.
+                $ownPunch = Common::attendanceIsOwnPunch($parentAttendance);
+                if ($ownPunch && $status === 'Present') {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'The employee already punched in on this day. Correct the times with Edit times instead.'], 422);
+                }
                 $shiftData = ShiftSettings::where('resort_id', $resort_id)->where('id', $parentAttendance->Shift_id)->first();
-                $startTime = $shiftData ? $shiftData->StartTime : ($parentAttendance->CheckingTime ?? '00:00');
-                $endTime = $shiftData ? $shiftData->EndTime : ($parentAttendance->CheckingOutTime ?? '00:00');
+                $startTime = $ownPunch ? $parentAttendance->CheckingTime : ($shiftData ? $shiftData->StartTime : ($parentAttendance->CheckingTime ?? '00:00'));
+                $endTime = $ownPunch ? $parentAttendance->CheckingOutTime : ($shiftData ? $shiftData->EndTime : ($parentAttendance->CheckingOutTime ?? '00:00'));
                 $parentAttendance->CheckingTime = $startTime;
                 $parentAttendance->CheckingOutTime = $endTime;
                 $parentAttendance->Status = $status;
@@ -423,17 +434,23 @@ class AttandanceRegisterController extends Controller
                     $parentAttendance->OverTime = null;
                     $parentAttendance->OTStatus = null;
                     $parentAttendance->OTApproved_By = null;
-                } elseif ($otHours !== null) {
-                    $parentAttendance->OverTime = Common::decimalHoursToTimeString($otHours);
-                    $parentAttendance->OTStatus = 'Approved';
-                    $parentAttendance->OTApproved_By = $this->resort->GetEmployee->id ?? null;
+                    EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('notes', Common::MANAGER_OT_NOTE)->where('status', 'pending')->delete();
+                    // QA M5-C2/M2: the punch's own pending overtime goes too, or it could still be approved and paid.
+                    EmployeeOvertime::where('parent_attendance_id', $parentAttendance->id)->where('status', 'pending')
+                        ->update(['status' => 'rejected', 'rejection_reason' => 'The day was changed to ' . $status . '.']);
                 }
                 $parentAttendance->save();
+                if ($status === 'Present' && $otHours !== null) {
+                    // Wave B: manager-marked OT waits for approval (overtime screens / approval inbox).
+                    Common::submitManagerOvertime($parentAttendance, $otHours, $this->resort->id);
+                }
 
-                ChildAttendace::updateOrCreate(
-                    ['Parent_attd_id' => $parentAttendance->id],
-                    ['InTime_out' => $startTime, 'OutTime_out' => $endTime, 'InTime_Location' => $location, 'OutTime_Location' => $location]
-                );
+                if (!$ownPunch) {   // a punch keeps its own in/out locations
+                    ChildAttendace::updateOrCreate(
+                        ['Parent_attd_id' => $parentAttendance->id],
+                        ['InTime_out' => $startTime, 'OutTime_out' => $endTime, 'InTime_Location' => $location, 'OutTime_Location' => $location]
+                    );
+                }
             }
 
             DB::commit();
@@ -490,7 +507,7 @@ class AttandanceRegisterController extends Controller
 
         $employee = Employee::where('id', $empId)->where('resort_id', $resort_id)->first();
         if (!$employee) {
-            return response()->json(['success' => false, 'message' => 'Employee not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Employee not found in this organization.'], 404);
         }
         // A-06 (decided 2026-09-27): same roster-write gate as
         // DutyRosterController::StoreDutyRoster/UpdateDutyRoster.
@@ -501,9 +518,9 @@ class AttandanceRegisterController extends Controller
             return response()->json(['success' => false, 'message' => 'This action is for Casual/Intern staff only — Permanent rosters are managed via the Duty Roster module.'], 422);
         }
 
-        $shift = ShiftSettings::where('resort_id', $resort_id)->where('id', $request->shift_id)->first();
+        $shift = ShiftSettings::where('resort_id', $resort_id)->where('id', $request->shift_id)->whereNull('retired_at')->first();
         if (!$shift) {
-            return response()->json(['success' => false, 'message' => 'Shift not found in this resort.'], 404);
+            return response()->json(['success' => false, 'message' => 'Shift not found in this organization.'], 404);
         }
 
         $existingEntry = DutyRosterEntry::where('resort_id', $resort_id)
@@ -601,14 +618,18 @@ class AttandanceRegisterController extends Controller
         // Overtime = worked beyond the shift. This used to be measured
         // against DayWiseTotalHours, which a mobile check-in sets to '00:00',
         // so the whole day became overtime.
-        $shift = ShiftSettings::find($ParentAttendace->Shift_id);
+        $shift = ShiftSettings::where('resort_id', $this->resort->resort_id)->find($ParentAttendace->Shift_id);
         $shiftMinutes = $shift ? $toMinutes($shift->TotalHours) : $toMinutes($ParentAttendace->DayWiseTotalHours);
+        // QA M5-H4/M3 (rules 1-2): when the shift's hours include the break, time on shift is compared with it;
+        // extra time under the organization's minimum is not overtime.
+        $taSettings = Common::attendanceSettings($this->resort->resort_id);
+        $onShift = $taSettings['break_included_in_shift'] ? $worked + $breakMinutes : $worked;
 
         $ParentAttendace->CheckingOutTime = $CheckoutTime;
         $ParentAttendace->DayWiseTotalHours = sprintf('%02d:%02d', intdiv($worked, 60), $worked % 60);
         $otDecided = true;
-        if ($shiftMinutes > 0 && $worked > $shiftMinutes) {
-            $ot = $worked - $shiftMinutes;
+        if ($shiftMinutes > 0 && $onShift - $shiftMinutes >= max(1, $taSettings['ot_minimum_minutes'])) {
+            $ot = $onShift - $shiftMinutes;
             $ParentAttendace->OverTime = sprintf('%02d:%02d', intdiv($ot, 60), $ot % 60);
             $ParentAttendace->OTStatus = $action;
             $ParentAttendace->OTApproved_By = $Approved_id;
@@ -856,11 +877,12 @@ class AttandanceRegisterController extends Controller
             // the queue worker (QUEUE_CONNECTION=database, a separate
             // process with no HTTP session), so the job fatal-errored on
             // every real run. Same pattern as ImportLeavesJob below.
-            $check =  ImportAttandanceJob::dispatch($filePath, $this->resort->resort_id);
+            $check =  ImportAttandanceJob::dispatch($filePath, $this->resort->resort_id, $this->resort->GetEmployee->id ?? null);
 
                 $response['success'] = true;
 
-                $response['msg'] ="Attandance Imported successfully";
+                // QA M5-H6: the import runs in the background; the result (saved / skipped rows) arrives as a notification.
+                $response['msg'] ="Attendance file received. You will get a notification with what was imported and skipped.";
                 return response()->json($response);
 
     }

@@ -237,7 +237,7 @@
                                 </table>
 
                                 <small class="text-muted d-block mb-2">
-                                    Note: Service Charge is excluded from Liability Reduction (YTD) — it's a guest-paid pass-through to employees, not a resort cost.
+                                    Note: Service Charge is excluded from Liability Reduction (YTD) — it's a guest-paid pass-through to employees, not an organization cost.
                                 </small>
 
                                 {{-- Final arithmetic --}}
@@ -258,7 +258,7 @@
                                 </div>
 
                                 <small class="text-muted d-block mt-3" style="font-size:11px;">
-                                    Tip: cost-template items like Food Cost and Pension are part of the Total Estimated but are not yet tracked as discrete spend events — they stay in the Remaining balance all year until the resort wires in actual-spend tracking.
+                                    Tip: cost-template items like Food Cost and Pension are part of the Total Estimated but are not yet tracked as discrete spend events — they stay in the Remaining balance all year until the organization wires in actual-spend tracking.
                                 </small>
                             </div>
                             <div class="modal-footer">

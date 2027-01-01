@@ -31,6 +31,10 @@ class ImportAttandance implements  ToModel, WithHeadingRow
     protected $departmentId;
     protected $positionId;
     protected $resortId;
+    // QA M5-H6: what the import did, reported to the uploader by ImportAttandanceJob.
+    public int $saved = 0;
+    public array $skipped = [];
+    private const STATUSES = ['On-Time', 'Late', 'Absent', 'Present', 'DayOff', 'ShortLeave', 'HalfDayLeave', 'FullDayLeave', 'Sick'];
 
     // Was: Auth::guard('resort-admin')->user() — this importer runs inside
     // ImportAttandanceJob on the queue worker (QUEUE_CONNECTION=database),
@@ -108,6 +112,31 @@ class ImportAttandance implements  ToModel, WithHeadingRow
             $check_in_time = $row['check_in_time'];
             $check_out_time = $row['check_out_time'];
 
+        $rowLabel = ($row['employee_id'] ?? '?') . ' on ' . Carbon::parse($date)->format('d M Y');
+        if (!$employee || !$shiftdata) {
+            $this->skipped[] = $rowLabel . ': unknown employee ID or shift name';
+            return null;
+        }
+        // QA M5-H6 (rules 3, 5): a real status, no future day, no closed payroll cycle, never over a real punch.
+        if (!in_array($status, self::STATUSES, true)) {
+            $this->skipped[] = $rowLabel . ': unknown status "' . $status . '"';
+            return null;
+        }
+        if (Carbon::parse($date)->startOfDay()->gt(Carbon::today())) {
+            $this->skipped[] = $rowLabel . ': date is in the future';
+            return null;
+        }
+        if ($lock = Common::attendanceLockReason($this->resortId, $date)) {
+            $this->skipped[] = $rowLabel . ': payroll for this day is closed';
+            return null;
+        }
+        // One attendance row per employee per day (QA M5-C1) — matched on the day, not the shift.
+        $existingDay = ParentAttendace::where('resort_id', $this->resortId)->where('Emp_id', $employee->id)->whereDate('date', $date)->first();
+        if ($existingDay && !empty($existingDay->CheckingTime) && !in_array($existingDay->CheckingTime, ['00:00', '00:00:00'], true)) {
+            $this->skipped[] = $rowLabel . ': the day already has a check-in';
+            return null;
+        }
+
         if(isset($employee) && $shiftdata && $employee->id && $shiftdata->id)
         {
 
@@ -134,28 +163,41 @@ class ImportAttandance implements  ToModel, WithHeadingRow
             $date_obj = Carbon::parse($date);
             $start_date = $date_obj->copy()->startOfMonth()->format('Y-m-d');
             $end_date = $date_obj->copy()->endOfMonth()->format('Y-m-d');
-            $newdate = $date_obj->format('m-d-Y')."-".$date_obj->format('m-d-Y');
-
-            $DutyRoster = DutyRoster::updateOrCreate([
-                    "ShiftDate"=>      $newdate,
-                    "resort_id"=>$this->resortId,
-                    "Shift_id"=>$shiftdata->id,
-                    "Emp_id"=>$employee->id
-                ],[
-                "resort_id"=>$this->resortId,
-                "Shift_id"=>$shiftdata->id,
-                "Emp_id"=>$employee->id,
-                "ShiftDate"=> $date."-".$date,
-                "Year"=>date('Y',strtotime($date)),
-                "DayOfDate"=> $DayOfDate,
+            // QA M5-H6: the same "m/d/Y - m/d/Y" ShiftDate the roster screens write (the lookup used m-d-Y-m-d-Y and
+            // stored Y-m-d-Y-m-d, so every re-import made a new roster). A day already on a roster keeps that roster;
+            // otherwise a one-day roster and its entry are made, so the day isn't counted as a no-show.
+            $newdate = $date_obj->format('m/d/Y') . ' - ' . $date_obj->format('m/d/Y');
+            $existingEntry = \App\Models\DutyRosterEntry::where('resort_id', $this->resortId)->where('Emp_id', $employee->id)->whereDate('date', $date)->first();
+            $DutyRoster = $existingEntry ? DutyRoster::where('resort_id', $this->resortId)->find($existingEntry->roster_id) : null;
+            if (!$DutyRoster) {
+                $DutyRoster = DutyRoster::updateOrCreate([
+                        "ShiftDate"=>      $newdate,
+                        "resort_id"=>$this->resortId,
+                        "Shift_id"=>$shiftdata->id,
+                        "Emp_id"=>$employee->id
+                    ],[
+                    "Year"=>date('Y',strtotime($date)),
+                    "DayOfDate"=> $DayOfDate,
+                    ]);
+            }
+            if (!$existingEntry) {
+                \App\Models\DutyRosterEntry::create([
+                    'roster_id' => $DutyRoster->id,
+                    'resort_id' => $this->resortId,
+                    'Shift_id' => $shiftdata->id,
+                    'Emp_id' => $employee->id,
+                    'date' => $date,
+                    'Status' => $status === 'DayOff' ? 'DayOff' : 'Present',
+                    'DayWiseTotalHours' => $shiftdata->TotalHours,
                 ]);
+            }
             if(isset($DutyRoster))
             {
               $parentAttandance = ParentAttendace::updateOrCreate(
                 [
+                    'resort_id' => $this->resortId,
                     'Emp_id' => $employee->id,
-                    'date' => $date,
-                    'shift_id' => $shiftdata->id],
+                    'date' => $date],
                     [
                     'roster_id'=>$DutyRoster->id,
                     'resort_id'=>$this->resortId,
@@ -183,6 +225,7 @@ class ImportAttandance implements  ToModel, WithHeadingRow
                         ]
                     );
                 }
+                $this->saved++;
             }
         }
 

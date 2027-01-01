@@ -18,6 +18,7 @@ use App\Models\LearningProgram;
 use App\Models\MonthlyCheckingModel;
 use App\Models\MonthlyCheckinReview;
 use App\Models\LearningRequestEmployee;
+use App\Services\Performance\CheckinRules;
 
 use App\Events\ResortNotificationEvent;
 
@@ -43,14 +44,7 @@ class MonthlyCheckingController extends Controller
      */
     private function parseDate($raw)
     {
-        if (empty($raw)) return null;
-        try {
-            return Carbon::createFromFormat('d/m/Y', $raw)->format('Y-m-d');
-        } catch (\Exception $e) {}
-        try {
-            return Carbon::parse($raw)->format('Y-m-d');
-        } catch (\Exception $e) {}
-        return null;
+        return CheckinRules::parseDate($raw);
     }
     public function index(Request $request)
     {
@@ -356,6 +350,10 @@ class MonthlyCheckingController extends Controller
         if (is_array($scopedIds) && !in_array((int) $e->id, $scopedIds, true)) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to schedule a check-in for this employee.'], 403);
         }
+        if ($err = CheckinRules::scheduleError($request->date_discussion, $request->start_time, $request->end_time,
+                $this->resort->resort_id, optional($this->resort->GetEmployee)->id, $e->id, $request->tranining_id)) {
+            return response()->json(['success' => false, 'message' => $err, 'errors' => ['date_discussion' => [$err]]], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -370,7 +368,7 @@ class MonthlyCheckingController extends Controller
                 "Area_of_Improvement" =>$request->Area_of_Improvement,
                 "Time_Line" =>$request->Time_Line,
                 "comment" =>isset($request->comment) ?  $request->comment : null,
-                "tranining_id" =>$request->tranining_id,
+                "tranining_id" =>$request->tranining_id ?: null,
                 "emp_id" =>$e->id,
             ]);
             if(!empty($request->tranining_id) && !empty($request->learning_manager_id))
@@ -573,6 +571,10 @@ class MonthlyCheckingController extends Controller
         if (is_array($scopedIds) && !in_array((int) $e->id, $scopedIds, true)) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to schedule a check-in for this employee.'], 403);
         }
+        if ($err = CheckinRules::scheduleError($request->date_discussion, $request->start_time, $request->end_time,
+                $this->resort->resort_id, optional($this->resort->GetEmployee)->id, $e->id)) {
+            return response()->json(['success' => false, 'message' => $err, 'errors' => ['date_discussion' => [$err]]], 422);
+        }
 
         DB::beginTransaction();
         try {
@@ -675,7 +677,7 @@ class MonthlyCheckingController extends Controller
         }
 
         $authEmpId = optional($this->resort->GetEmployee)->id;
-        if ($authEmpId && $checkin->emp_id != $authEmpId) {
+        if (!$authEmpId || (int) $checkin->emp_id !== (int) $authEmpId) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to approve this request'], 403);
         }
 
@@ -685,6 +687,8 @@ class MonthlyCheckingController extends Controller
 
         $checkin->approval_status = 'approved';
         $checkin->approved_at = now();
+        // One flow (rule 8): the phone reads `status`, the web reads approval_status.
+        $checkin->status = 'Confirm';
         $checkin->save();
 
         $title      = 'Monthly Check-In Approved';
@@ -727,7 +731,7 @@ class MonthlyCheckingController extends Controller
         }
 
         $authEmpId = optional($this->resort->GetEmployee)->id;
-        if ($authEmpId && $checkin->emp_id != $authEmpId) {
+        if (!$authEmpId || (int) $checkin->emp_id !== (int) $authEmpId) {
             return response()->json(['success' => false, 'message' => 'You are not authorized to reject this request'], 403);
         }
 
@@ -799,6 +803,14 @@ class MonthlyCheckingController extends Controller
         }
         if ($checkin->finalized_at) {
             return response()->json(['success' => false, 'message' => 'Check-in already submitted.'], 422);
+        }
+        $startsAt = CheckinRules::at($checkin->date_discussion ? Carbon::parse($checkin->date_discussion)->format('Y-m-d') : null, $checkin->start_time);
+        if (!$startsAt || $startsAt->isFuture()) {
+            return response()->json(['success' => false, 'message' => 'A check-in can be finalized only once the meeting has started.'], 422);
+        }
+        if (!empty($request->tranining_id)
+            && !LearningProgram::where('id', $request->tranining_id)->where('resort_id', $this->resort->resort_id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'That training does not exist.'], 422);
         }
 
         DB::beginTransaction();

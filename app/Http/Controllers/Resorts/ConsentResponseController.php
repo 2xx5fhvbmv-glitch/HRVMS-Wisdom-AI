@@ -56,6 +56,12 @@ class ConsentResponseController extends Controller
                 ->with('info', 'You have already approved this consent request.');
         }
 
+        // TA audit C1 (rule 5): a refusal is final; the same link cannot undo it.
+        if ($applicant->consent_status === 'rejected' || $applicant->data_purged_at) {
+            return redirect()->route('resort.consent.show', $token)
+                ->with('error', 'You have already refused this consent request, so your data is being removed. Please contact HR if you want to apply again.');
+        }
+
         $applicant->update([
             'consent_status' => 'approved',
             'consent_responded_at' => Carbon::now(),
@@ -109,8 +115,9 @@ class ConsentResponseController extends Controller
 
         $this->notifyHrOfConsentResponse($applicant, 'rejected');
 
+        // The daily applicants:purge-data job removes the files and personal fields (TA audit C1).
         return redirect()->route('resort.consent.show', $token)
-            ->with('success', 'Your data will be removed as per your request.');
+            ->with('success', 'Your data will be removed within one day, as per your request.');
     }
 
     /**

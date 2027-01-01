@@ -298,6 +298,9 @@ class AccommodationConfigTest extends TestCase
             'CleaningSchedule' => 'Daily', 'Occupancytheresold' => 90, 'items' => [$item => 2]])->assertOk();
         $bed = DB::table('assing_accommodations')->where('available_a_id', $room)->value('id');
         DB::table('assing_accommodations')->where('id', $bed)->update(['emp_id' => DB::table('employees')->where('resort_id', $rid)->value('id')]);
+        // Rule 6: a room with someone in it can't be deleted; once empty it can.
+        $this->deleteJson(route('resort.accommodation.AvailableAccommodationDestroy', $room))->assertStatus(422);
+        DB::table('assing_accommodations')->where('id', $bed)->update(['emp_id' => 0]);
         $t3 = $this->deleteJson(route('resort.accommodation.AvailableAccommodationDestroy', $room))->assertOk()->json('trash_id');
         $this->assertEquals(0, DB::table('inventory_modules')->where('id', $item)->value('Occupied'));
 

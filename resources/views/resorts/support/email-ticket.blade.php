@@ -34,6 +34,10 @@
                 <div class="billingInvoiceChart-block">
                     <div>
                         <div>
+                            {{-- Older tickets kept their files only on the ticket, not on a first message. --}}
+                            @if($support->attachments && !$supportEmails->contains('attachments', $support->attachments))
+                                <div class="attachments mb-3">Attachments: @include('partials._support_files', ['files' => $support->attachments, 'ticketId' => $support->id, 'route' => 'resort.supports.file'])</div>
+                            @endif
                             @foreach($supportEmails as $message)
                                 @php
                                     $isCurrentUser = ($message->sender_id == $loggedInEmployee); // Assuming auth user ID is available
@@ -48,26 +52,11 @@
                                     <div class="msg">
                                         <div class="time">{{ \Carbon\Carbon::flexible($message->created_at)->format('d-M-Y h:i A') }}</div>
                                         <div class="content">
-                                            <p>{!! nl2br(e(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5))) !!}</p>
+                                            {{-- Support M1 / rule 7: the support team's reply keeps safe formatting; an employee's text is escaped once. --}}
+                                            <div>{!! $message->sender === 'admin' ? \App\Models\Support::sanitizeReplyHtml(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5)) : nl2br(e(html_entity_decode($message->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
                                             
                                             @if(!empty($message->attachments))
-                                                <ul>
-                                                    @foreach(json_decode($message->attachments, true) as $attachment)
-
-                                                        @if(isset($attachment['Filename']) && isset($attachment['Child_id']))
-                                                            <li>
-
-
-
-                                                                    <a href="javascript:void(0)" class="download-link" data-id="{{base64_encode($attachment['Child_id'])}}">
-                                                                       {{$attachment['Filename']}}
-                                                                    </a>
-                                                                
-                                                            
-                                                            </li>
-                                                        @endif
-                                                    @endforeach
-                                                </ul>
+                                                <div class="attachments">@include('partials._support_files', ['files' => $message->attachments, 'ticketId' => $support->id, 'route' => 'resort.supports.file'])</div>
                                             @endif
                                         </div>
                                     </div>
@@ -79,69 +68,8 @@
             </div>
         </div>
     </div>
-    @include('partials._file_view_modal')
 @include('resorts._emotional_buttons_v2_styles')
 @endsection
 
 @section('import-css')
-@endsection
-
-@section('import-scripts')
-
-<script>
-$(document).ready(function() {
-    $(document).on("click", ".download-link", function(e) {
-        e.preventDefault();
-        var childId = $(this).data('id');
-        var $downloadLink = $(this);
-
-        // First, set a loading message
-        $("#ViewModeOfFiles").html('<div class="text-center"><p>A file link is being generated. Please wait...</p><div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div></div>');
-        
-        // Show the modal with the loading message
-        $("#bdVisa-iframeModel-modal-lg").modal('show');
-        
-        $.ajax({
-            url: "{{ route('resort.visa.XpactEmpFileDownload', '__id__') }}".replace('__id__', childId),
-            type: 'GET',
-            data: { child_id: childId, "_token":"{{csrf_token()}}"},
-            success: function(response) 
-            {
-                let fileUrl = response.NewURLshow;
-                $(".downloadLink").attr("href", fileUrl);
-                
-                let mimeType = response.mimeType.toLowerCase();
-                let iframeTypes = [
-                                    'video/mp4', 'video/quicktime', 'video/x-msvideo', // Videos
-                                    'application/pdf', 'text/plain',                   // PDF & Text
-                                    'application/msword', 'application/vnd.ms-excel'   // Word & Excel
-                                ];
-                let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
-        
-                // Clear the loading message and show the actual content
-                if (imageTypes.includes(mimeType)) 
-                {
-                    $("#ViewModeOfFiles").html(`
-                        <img src="${fileUrl}" class="popupimgFileModule" onclick="showImage('${fileUrl}')" alt="Image Preview">`);
-                } 
-                // If file type is supported for iframe display
-                else if (iframeTypes.includes(mimeType)) {
-                    $("#ViewModeOfFiles").html(`
-                        <iframe style="width: 100%; height: 100%;" src="${fileUrl}" allowfullscreen></iframe>
-                    `);
-                } 
-                else {
-                    $("#bdVisa-iframeModel-modal-lg").modal('hide');
-                    // window.location.href = fileUrl; // Triggers download automatically
-                }
-            },
-            error: function(xhr, status, error) 
-            {
-                $("#bdVisa-iframeModel-modal-lg").modal('hide');
-                toastr.error("An error occurred while downloading the file.", "Error", { positionClass: 'toast-bottom-right' });
-            }
-        });
-    });
-});
-</script>
 @endsection

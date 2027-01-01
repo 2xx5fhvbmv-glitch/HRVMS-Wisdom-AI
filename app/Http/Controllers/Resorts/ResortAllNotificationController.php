@@ -38,7 +38,7 @@ class ResortAllNotificationController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
         if (!Common::hasFullDataAccess()) {
-            return response()->json(['success' => false, 'message' => 'Only HR or the GM can send a resort-wide test push.'], 403);
+            return response()->json(['success' => false, 'message' => 'Only HR or the GM can send an organization-wide test push.'], 403);
         }
 
         return response()->json(Common::sendTestPushToResort($resort->resort_id));
@@ -86,16 +86,23 @@ class ResortAllNotificationController extends Controller
         // dropped from the pending-response list (cause: 25 depts → only 6
         // child rows), and separately only rank 2 was ever queried at all —
         // department heads with rank 1 (EXCOM) never got notified.
+        // WFP audit M4 (rule 8): only ACTIVE heads (inactive/onboarding heads used to get the request).
         $hodsByDept = Employee::where('resort_id', $resort_id)
             ->whereIn('Rank', [1, 2])
+            ->where('status', 'Active')
             ->whereIn('Dept_id', $DepartmentIds)
             ->get(['Admin_Parent_id','id','Rank','Dept_id','Position_id'])
             ->groupBy('Dept_id');
 
-        // HR users (rank 3) — should also be alerted that a manning request
-        // went out, but they don't generate per-department response rows.
+        // HR is told through the HR department's HOD and ExCom only (was: rank 3, which most organizations don't
+        // have, so HR heard nothing). One notice per person: a head already reached above is not told twice.
+        $notifiedIds = $hodsByDept->flatten()->pluck('id')->all();
+        $hrDeptIds = collect($DepartmentIds)->filter(fn ($id) => Common::isHRDepartment($id, $resort_id))->all();
         $hrEmployees = Employee::where('resort_id', $resort_id)
-            ->where('Rank', 3)
+            ->whereIn('Rank', [1, 2])
+            ->where('status', 'Active')
+            ->whereIn('Dept_id', $hrDeptIds)
+            ->whereNotIn('id', $notifiedIds)
             ->get(['Admin_Parent_id','id','Rank','Dept_id','Position_id']);
 
         DB::beginTransaction();
@@ -431,6 +438,22 @@ class ResortAllNotificationController extends Controller
                                     ->where('status', 'submitted')
                                     ->get();
 
+            // WFP audit C2 (rule 2): strict stage order, per budget row — HR sends only from the start, Finance only
+            // what HR sent, the GM only what Finance sent; an approved budget is never moved. Rows at another stage
+            // are left where they are (one department ahead is not dragged back). Was: role decided the new stage,
+            // the current one was never read (Finance skipped HR; HR un-approved a GM approval).
+            $fromStage = ['HR' => [null, ''], 'Finance' => ['Finance'], 'GM' => ['GM']][$employeeRankPosition['position']];
+            $currentStages = $budgets->pluck('budget_process_status')->map(fn ($st) => $st ?: 'not yet sent')->unique()->implode(', ');
+            $budgets = $budgets->filter(fn ($b) => in_array($b->budget_process_status, $fromStage, true))->values();
+            if ($budgets->isEmpty()) {
+                DB::rollBack();
+                $need = ['HR' => 'not yet sent', 'Finance' => 'sent to Finance by HR', 'GM' => 'sent to the GM by Finance'][$employeeRankPosition['position']];
+                return response()->json([
+                    'success' => false,
+                    'msg' => "Nothing to send: you can send a budget only when it is {$need}. Current stage: {$currentStages}.",
+                ]);
+            }
+
                 foreach ($budgets as $key => $budget) {
                     // $budgetProcessStatus is only ever set for the HR/
                     // Finance branches above — GM has no "forward to next
@@ -541,7 +564,16 @@ class ResortAllNotificationController extends Controller
             ->where('resort_id', $resort_id)
             ->first();
         if (!$manningResponse || (int) $manningResponse->dept_id !== (int) $Department_id) {
-            return response()->json(['success' => false, 'msg' => 'Budget not found for this resort.'], 404);
+            return response()->json(['success' => false, 'msg' => 'Budget not found for this organization.'], 404);
+        }
+        // WFP audit H2 / C1 (rules 1 and 3): an approved budget is locked — only the GM can reopen it (this action
+        // by the GM, with a reason, recorded below). HR and Finance cannot send an approved budget back.
+        $isReopen = in_array($manningResponse->budget_process_status, Common::BUDGET_APPROVED_STAGES, true);
+        if ($isReopen && $employeeRankPosition['position'] !== 'GM') {
+            return response()->json(['success' => false, 'msg' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+        }
+        if ($isReopen && trim((string) $revise_Comment) === '') {
+            return response()->json(['success' => false, 'msg' => 'Please give a reason for reopening the approved budget.'], 422);
         }
         // WP5 — was config('settings.Notifications')[4|5|9], a flat array
         // of stringified numbers ("5", "6", "10"...) never meant to be an
@@ -578,19 +610,19 @@ class ResortAllNotificationController extends Controller
             // tab switch, and getCategoriesWithData() (status='draft' only)
             // never surfaced it for the multi-category resubmit either.
             // Flip it back to draft so the HOD can actually edit + resubmit.
-            $manningResponse->update(['status' => 'draft']);
+            // WFP audit H2 (rule 3): a revision clears the stage, so the resubmitted plan goes HR -> Finance -> GM again.
+            $manningResponse->update(['status' => 'draft', 'budget_process_status' => null]);
 
-            if($employeeRankPosition['position'] != 'GM') {
-                $BudgetStatus =BudgetStatus::create([
-                    'message_id'=>$Message_id,
-                    'Department_id'=>$Department_id,
-                    'Budget_id'=>$Budget_id,
-                    'resort_id'=>$resort_id,
-                    'comments'=>$typeofCommet,
-                    'OtherComments'=>$revise_Comment,
-                    'status'=>'Rejected',
-                ]);
-            }
+            // Every revision is in the history, the GM's (and a GM reopen) included.
+            $BudgetStatus =BudgetStatus::create([
+                'message_id'=>$Message_id,
+                'Department_id'=>$Department_id,
+                'Budget_id'=>$Budget_id,
+                'resort_id'=>$resort_id,
+                'comments'=>$isReopen ? 'Approved budget reopened by the GM' : $typeofCommet,
+                'OtherComments'=>$revise_Comment,
+                'status'=>'Rejected',
+            ]);
 
             // Was commented out — budget sent back for revision, the
             // department head who actually needs to act on it was never
@@ -620,6 +652,19 @@ class ResortAllNotificationController extends Controller
                 );
             } catch (\Exception $notifErr) {
                 \Log::warning('ReviseBudget notification failed for department ' . $Department_id . ': ' . $notifErr->getMessage());
+            }
+
+            // WFP audit C1/N1 (rule 1): a GM reopen of an approved budget is told to HR and Finance (with the reason).
+            if ($isReopen) {
+                try {
+                    Common::notifyEmployees($resort_id,
+                        Common::budgetStageRecipients($resort_id, 'approved', [(int) $Department_id], $resort->getEmployee->id ?? null),
+                        'Approved Budget Reopened',
+                        ($manningResponse->employment_type ?? 'Permanent') . " budget {$manningResponse->year} was reopened by the GM: {$revise_Comment}",
+                        'WorkForce Planning', $Budget_id, 'budget');
+                } catch (\Exception $notifErr) {
+                    \Log::warning('Budget reopen notification failed: ' . $notifErr->getMessage());
+                }
             }
 
             DB::commit();

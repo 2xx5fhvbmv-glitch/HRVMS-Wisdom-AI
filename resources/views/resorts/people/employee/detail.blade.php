@@ -140,18 +140,18 @@ if (!function_exists('safeParseDate')) {
                                                 <select class="form-select form-select-sm location-select dd-native-select" id="location-select" style="display:inline-block;width:auto;">
                                                     <option value="">-</option>
                                                     <option value="Malé" {{ $loc === 'Malé' ? 'selected' : '' }}>Malé</option>
-                                                    <option value="Resorts" {{ $loc === 'Resorts' ? 'selected' : '' }}>Resorts</option>
+                                                    <option value="Resorts" {{ $loc === 'Resorts' ? 'selected' : '' }}>On-site</option>
                                                 </select>
                                                 <div class="dd" data-target="#location-select" style="display:inline-block;width:auto;min-width:100px;vertical-align:middle;">
                                                     <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                        <span class="dd-lbl">{{ $loc === 'Malé' ? 'Malé' : ($loc === 'Resorts' ? 'Resorts' : '-') }}</span>
+                                                        <span class="dd-lbl">{{ $loc === 'Malé' ? 'Malé' : ($loc === 'Resorts' ? 'On-site' : '-') }}</span>
                                                         <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                     </button>
                                                     <div class="dd-panel" role="listbox" aria-label="Location">
                                                         <div class="dd-scroll">
                                                             <div class="dd-item{{ ($loc === 'Malé' || $loc === 'Resorts') ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">-</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                             <div class="dd-item{{ $loc === 'Malé' ? ' active' : '' }}" role="option" data-value="Malé"><span class="dd-nm">Malé</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                            <div class="dd-item{{ $loc === 'Resorts' ? ' active' : '' }}" role="option" data-value="Resorts"><span class="dd-nm">Resorts</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                            <div class="dd-item{{ $loc === 'Resorts' ? ' active' : '' }}" role="option" data-value="Resorts"><span class="dd-nm">On-site</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -467,18 +467,18 @@ if (!function_exists('safeParseDate')) {
                                                                     <select name="religion" id="detail-religion" class="form-select dd-native-select edit-mode d-none" required>
                                                                         <option value="">Select Religion</option>
                                                                         <option {{$employee->religion == 1 ? "Selected" : ""}} value="1">Muslim</option>
-                                                                        <option {{$employee->religion == 0 ? "Selected" : ""}} value="0">Non-Muslim</option>
+                                                                        <option {{(string) $employee->religion === '0' ? "Selected" : ""}} value="0">Non-Muslim</option>
                                                                     </select>
                                                                     <div class="dd edit-mode d-none" data-target="#detail-religion">
                                                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                                            <span class="dd-lbl">{{ $employee->religion == '1' ? 'Muslim' : ($employee->religion == '0' ? 'Non-Muslim' : 'Select Religion') }}</span>
+                                                                            <span class="dd-lbl">{{ $employee->religion == '1' ? 'Muslim' : ((string) $employee->religion === '0' ? 'Non-Muslim' : 'Select Religion') }}</span>
                                                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                                         </button>
                                                                         <div class="dd-panel" role="listbox" aria-label="Religion">
                                                                             <div class="dd-scroll">
                                                                                 <div class="dd-item{{ ($employee->religion === null || $employee->religion === '') ? ' active' : '' }}" role="option" data-value=""><span class="dd-nm">Select Religion</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                                                 <div class="dd-item{{ $employee->religion == 1 ? ' active' : '' }}" role="option" data-value="1"><span class="dd-nm">Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                                                <div class="dd-item{{ $employee->religion == 0 ? ' active' : '' }}" role="option" data-value="0"><span class="dd-nm">Non-Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                                                <div class="dd-item{{ (string) $employee->religion === '0' ? ' active' : '' }}" role="option" data-value="0"><span class="dd-nm">Non-Muslim</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                                             </div>
                                                                         </div>
                                                                     </div>
@@ -719,6 +719,17 @@ if (!function_exists('safeParseDate')) {
                                                         </tbody>
                                                     </table>
                                                 </div>
+                                                {{-- Several emergency contacts: the table above is the primary one; these are the others. --}}
+                                                <div id="otherEmgContacts" class="mt-2" data-url="{{ route('people.employee.emergency-contacts', ['employeeId' => $employee->id]) }}">
+                                                    <h6 class="mb-1">Other emergency contacts</h6>
+                                                    <ul class="list-unstyled mb-2" id="otherEmgList"><li class="text-muted">Loading…</li></ul>
+                                                    <div class="row g-1">
+                                                        <div class="col-md-4"><input type="text" class="form-control form-control-sm" id="newEmgName" placeholder="Name" aria-label="Contact name"></div>
+                                                        <div class="col-md-3"><input type="text" class="form-control form-control-sm" id="newEmgPhone" placeholder="+960 7654321" aria-label="Contact phone"></div>
+                                                        <div class="col-md-3"><input type="text" class="form-control form-control-sm" id="newEmgRel" placeholder="Relation" aria-label="Relation"></div>
+                                                        <div class="col-md-2"><button type="button" class="btn btn-themeBlue btn-sm w-100" id="addEmgContact">Add</button></div>
+                                                    </div>
+                                                </div>
                                             </div>
                                         </div>
                                     </div>
@@ -869,6 +880,7 @@ if (!function_exists('safeParseDate')) {
                                         <h3>Recent Activities</h3>
                                     </div>
                                     @include('resorts.people.employee._partials.recent-activities')
+                                    @include('resorts.people.employee._partials.travel-tickets')
                                 </div>
 
                                 <div class="tab-pane fade" id="tabPane2" role="tabpanel" aria-labelledby="#tab2"
@@ -1441,7 +1453,7 @@ if (!function_exists('safeParseDate')) {
                                                                     </div>
                                                                 </td>
                                                             </tr>
-                                                            @if($employee->nationality == 'Maldivian')
+                                                            @if(\App\Helpers\Common::isLocal($employee))
                                                                 <tr>
                                                                     <th>Pension:</th>
                                                                     <td>
@@ -1868,7 +1880,7 @@ if (!function_exists('safeParseDate')) {
                                                                             <th>Document Upload / Certificate Attachment</th>
                                                                             <td>
                                                                                 @if($education->certification)
-                                                                                    <a href="{{ URL::asset($education->certification) }}" target="_blank"><i class="fa fa-file"></i></a>
+                                                                                    <a href="{{ Common::GetApplicantAWSFile($education->certification)['NewURLshow'] ?? '#' }}" target="_blank"><i class="fa fa-file"></i></a>
                                                                                 @else
                                                                                     <input type="file" name="certification" class="form-control edit-mode d-none">
                                                                                 @endif
@@ -2179,7 +2191,7 @@ if (!function_exists('safeParseDate')) {
                                             </div>
                                         </div>
                                         @if($transportationOptions->isEmpty())
-                                            <p class="text-muted">No transportation options configured for this resort yet. Set them up under Leave Config &gt; Transportation Options.</p>
+                                            <p class="text-muted">No transportation options configured for this organization yet. Set them up under Leave Config &gt; Transportation Options.</p>
                                         @else
                                             <form id="travelQuotaForm">
                                                 @csrf
@@ -3199,6 +3211,34 @@ if (!function_exists('safeParseDate')) {
                 }
             });
         });
+
+        // Several emergency contacts (rows after the primary one).
+        (function () {
+            var box = $('#otherEmgContacts'), url = box.data('url'), token = $('meta[name="csrf-token"]').attr('content');
+            if (!box.length) return;
+            function load() {
+                $.get(url).done(function (res) {
+                    var list = $('#otherEmgList').empty(), others = (res.data || []).filter(function (c) { return Number(c.sort_order) > 0; });
+                    if (!others.length) { list.append($('<li class="text-muted">').text('None.')); return; }
+                    others.forEach(function (c) {
+                        var li = $('<li class="d-flex justify-content-between align-items-center mb-1">');
+                        li.append($('<span>').text([c.first_name, c.last_name].filter(Boolean).join(' ') + ' · ' + (c.phone || '') + (c.relationship ? ' · ' + c.relationship : '')));
+                        li.append($('<button type="button" class="btn btn-link btn-sm text-danger p-0">').text('Remove').on('click', function () {
+                            $.ajax({ url: url + '/' + c.id, method: 'DELETE', data: { _token: token } }).done(load)
+                                .fail(function (x) { toastr.error((x.responseJSON && x.responseJSON.message) || 'Could not remove.'); });
+                        }));
+                        list.append(li);
+                    });
+                });
+            }
+            $('#addEmgContact').on('click', function () {
+                var name = $('#newEmgName').val().trim().split(/\s+/);
+                $.post(url, { _token: token, first_name: name.shift(), last_name: name.join(' '), phone: $('#newEmgPhone').val(), relationship: $('#newEmgRel').val() })
+                    .done(function () { $('#newEmgName, #newEmgPhone, #newEmgRel').val(''); load(); })
+                    .fail(function (x) { toastr.error((x.responseJSON && x.responseJSON.message) || 'Could not add the contact.'); });
+            });
+            load();
+        })();
 
         $('#btn-emergnecy-contact-save').on('click', function () {
             let formData = {

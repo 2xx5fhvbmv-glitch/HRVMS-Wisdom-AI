@@ -17,6 +17,7 @@ class FileVersion extends Model
         'file_id',
         'version_number',
         'file_path',
+        'file_size',
         'uploaded_by',
         'uploaded_at',
         'created_by',

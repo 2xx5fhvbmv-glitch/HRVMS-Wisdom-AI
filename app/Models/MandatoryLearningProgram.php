@@ -15,7 +15,7 @@ class MandatoryLearningProgram extends Model
 
 
     protected $fillable = [
-        'resort_id','program_id', 'department_id', 'position_id', 'notify_before_days'
+        'resort_id','program_id', 'department_id', 'position_id', 'notify_before_days', 'complete_within_days'
     ];
 
     public static function boot(){

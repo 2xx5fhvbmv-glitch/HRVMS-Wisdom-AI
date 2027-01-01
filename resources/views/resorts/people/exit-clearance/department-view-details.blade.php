@@ -330,6 +330,7 @@
                         <div class="col-auto">
                             <a href="javascript:void(0)" onclick="sendEmploymentCertificate()" class="a-link">Send An Employment Certificate</a>
                         </div>
+                        <div class="col-auto"><a href="javascript:void(0)" onclick="draftExitLetter()" class="a-link">Draft Letter with WAI</a></div>
                         <div class="col-auto">
                             <a href="javascript:void(0)" data-url="{{ route('people.exit-clearance.sendReminder', base64_encode($exit_clearance->id)) }}" class="a-linkTheme" id="send-reminder-btn">Send Reminder To Employee</a>
                         </div>
@@ -489,7 +490,7 @@ $('#send-reminder-btn').on('click', function (e) {
     var $btn = $(this).addClass('disabled');
     $.ajax({
         url: url,
-        type: 'GET',
+        type: 'POST',
         success: function (response) {
             if (response && response.success) {
                 toastr.success(response.message || 'Reminder sent.', 'Success', { positionClass: 'toast-bottom-right' });
@@ -534,4 +535,5 @@ function sendEmploymentCertificate() {
     });
 }
 </script>
+@include('resorts.people.exit-clearance.partials.draft-letter-modal')
 @endsection

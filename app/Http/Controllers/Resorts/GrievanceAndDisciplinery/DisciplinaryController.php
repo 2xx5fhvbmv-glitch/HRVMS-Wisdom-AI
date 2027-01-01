@@ -23,7 +23,8 @@ use App\Models\DisciplinaryWitness;
 use App\Events\ResortNotificationEvent;
 use App\Models\DisciplinaryInvestigationChild;
 use App\Models\DisciplinaryInvestigationParent;
-use App\Models\DisciplinaryEmailmodel;
+use App\Services\CaseDeadlines;
+use App\Services\DisciplinaryApproval;
 use Barryvdh\DomPDF\Facade\Pdf;
 
 class DisciplinaryController extends Controller
@@ -50,11 +51,19 @@ class DisciplinaryController extends Controller
     private function canAccessCase($case): bool
     {
         $employee = optional($this->resort)->GetEmployee;
+        // Audit 2026-12-23 H6 (rule 3): the accused never opens their own case, whatever seat they hold.
+        if ($employee && (int) $case->Employee_id === (int) $employee->id) {
+            return false;
+        }
         if (Common::isDisciplinaryHR($employee) || Common::isDisciplinaryGM($employee)) {
             return true;
         }
         if ($case->created_by && (int) $case->created_by === (int) optional($this->resort)->id) {
             return true;
+        }
+        // N4: until the case is approved the committee has nothing to do with it, only the people who act on it.
+        if ($case->approval_status !== DisciplinaryApproval::APPROVED) {
+            return DisciplinaryApproval::stepFor($case, $this->resort) !== null;
         }
         if ($case->Committee_id && $employee) {
             return DisciplineryCommitteeMembers::where('Parent_committee_id', $case->Committee_id)
@@ -70,7 +79,8 @@ class DisciplinaryController extends Controller
         // Was checking the grievance route name — meant a user who was given
         // explicit permission for "Disciplinary Index" still got 403 because
         // the lookup was against the wrong route. Use the disciplinary route.
-        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex',config('settings.resort_permissions.view')) == false){
+        $waiting = DisciplinaryApproval::waitingFor($this->resort);   // N4: cases this person has to confirm or approve
+        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex',config('settings.resort_permissions.view')) == false && $waiting->isEmpty()){
             return abort(403, 'Unauthorized access');
         }
         $assinged_id = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id:0;
@@ -81,9 +91,16 @@ class DisciplinaryController extends Controller
             $rankKey = $Rank[ $current_rank];
         }
 
-        if($this->resort->is_master_admin != 0){
+        // Audit 2026-12-23 H1: the HR-department head (rank 1/2) mapped to "HOD"/"EXCOM" and saw only the cases
+        // they created or sat on — HR sees every case (same promotion as the grievance list).
+        if($this->resort->is_master_admin != 0 || Common::isDisciplinaryHR($this->resort->GetEmployee ?? null)){
             $rankKey = "HR";
         }
+        // M10: closed (resolved/rejected) cases are listed on request, so a closed case can still be opened.
+        $closed = $request->boolean('closed');
+        $statusScope = fn ($q, $col = 'status') => $closed
+            ? $q->whereIn($col, ['resolved', 'rejected'])
+            : $q->whereNotIn($col, ['resolved', 'rejected']);
 
         $flag_to_show="";
         // Default empty collection so $DisciplinarySubmissionModel is always
@@ -91,7 +108,11 @@ class DisciplinaryController extends Controller
         $DisciplinarySubmissionModel = collect();
         $rankKey = $rankKey ?? null;
 
-        if($rankKey =="HOD" || $rankKey =="EXCOM")
+        if ($request->boolean('waiting'))
+        {
+            $DisciplinarySubmissionModel = $waiting->load(['category', 'offence', 'GetEmployee']);
+        }
+        elseif($rankKey =="HOD" || $rankKey =="EXCOM")
         {
             // Committee members see cases assigned to a committee they
             // belong to (status not resolved/rejected). They also see
@@ -108,26 +129,27 @@ class DisciplinaryController extends Controller
                 ->join('disciplinery_committee_members as t3', 't3.Parent_committee_id', '=', 't2.id')
                 ->where('disciplinary_submits.resort_id', $this->resort->resort_id)
                 ->where('t3.MemberId', $assinged_id)
-                ->whereNotIn('disciplinary_submits.status', ['resolved', 'rejected'])
+                ->tap(fn ($q) => $statusScope($q, 'disciplinary_submits.status'))
                 ->where('disciplinary_submits.Assigned', 'Yes')
                 ->pluck('disciplinary_submits.id');
 
-            $DisciplinarySubmissionModel = disciplinarySubmit::with(['category', 'offence', 'GetEmployee'])
+            $DisciplinarySubmissionModel = disciplinarySubmit::withoutGlobalScope('approved')->with(['category', 'offence', 'GetEmployee'])
                 ->where('disciplinary_submits.resort_id', $this->resort->resort_id)
-                ->whereNotIn('disciplinary_submits.status', ['resolved', 'rejected'])
+                ->tap(fn ($q) => $statusScope($q, 'disciplinary_submits.status'))
                 ->where(function ($q) use ($committeeCaseIds, $loginAdminId) {
                     $q->whereIn('disciplinary_submits.id', $committeeCaseIds)
                       ->orWhere('disciplinary_submits.created_by', $loginAdminId);
                 })
-                ->get(['disciplinary_submits.*']);
+                ->get(['disciplinary_submits.*'])
+                ->filter(fn ($row) => $this->canAccessCase($row))->values();
         }
         else
         {
             // HR / GM see the resort-wide list (cases not yet resolved/rejected). Any other rank (W2-F round 4:
             // was every MGR/SUP/line worker with the page tick) sees only the cases canAccessCase() allows —
             // their committee's cases and the ones they created, the same rule as the case page.
-            $DisciplinarySubmissionModel= disciplinarySubmit::with(['category','offence','GetEmployee'])
-            ->whereNotIn('status',['resolved','rejected'])
+            $DisciplinarySubmissionModel= disciplinarySubmit::withoutGlobalScope('approved')->with(['category','offence','GetEmployee'])
+            ->tap(fn ($q) => $statusScope($q))
             ->where('resort_id',$this->resort->resort_id)
             ->get()
             ->filter(fn ($row) => $this->canAccessCase($row))->values();
@@ -146,72 +168,43 @@ class DisciplinaryController extends Controller
                 $delete_class = 'd-none';
             }
 
-            return datatables()->of($DisciplinarySubmissionModel)
-            ->addColumn('Action', function ($row) use ($rankKey,$edit_class,$delete_class) 
-            {
+            // Audit 2026-12-23 L5: only the displayed fields reach the browser (was every column of every case);
+            // H2: a case with a missing category/offence/employee shows "—" instead of failing the whole list;
+            // L3: no delete button — a filed case is never deleted (rule 9) and it had no handler anyway.
+            $days = CaseDeadlines::days((int) $this->resort->resort_id);
+            $rows = $DisciplinarySubmissionModel->map(function ($row) use ($edit_class, $waiting, $days) {
                 $id = base64_encode($row->id);
-                    $string='';
-                
-                    $string='<a target="_blank" href="'. route('GrievanceAndDisciplinery.Disciplinary.Investigation',$id) .'" class="btn-tableIcon btnIcon-blue me-1 edit-row-btn '.$edit_class.'" data-cat-id="' . e($id) . '">
-                    <i class="fas fa-balance-scale"></i>
-                    </a>';
-                        return '<div  class="d-flex align-items-center">
-                                '.$string.'
-                             
-                                <a href="javascript:void(0)" class="btn-tableIcon eb-icon-critical delete-row-btn '.$delete_class.'" data-cat-id="' . e($id) . '">
-                                    <i class="fa-regular fa-trash-can"></i>
-                                </a>
-                            </div>';
-            })
-            ->addColumn('Disciplinary_Id', function ($row)
-            {
-                return $row->Disciplinary_id;
-            })
-            ->addColumn('Category_name', function ($row) 
-            {
-                return ucfirst($row->category->DisciplinaryCategoryName);
-            })
-           
-            ->addColumn('Offence', function ($row) 
-            {
-                return ucfirst($row->Offence->OffensesName);
-            })
-            ->addColumn('EmployeeName', function ($row)
-            {
-                // PE-04: employee names are self-editable via the mobile
-                // info-update request and were glued into this rawColumn
-                // unescaped.
-                return e($row->GetEmployee->resortAdmin->first_name.' '.$row->GetEmployee->resortAdmin->last_name);
-            })
-            ->addColumn('Status', function ($row)
-            {
-                return ucfirst(str_replace('_', ' ', $row->status));
-            })
-            ->addColumn('CreatedAt', function ($row)
-            {
-                return $row->created_at ? $row->created_at->format('d M Y') : '—';
-            })
-            ->addColumn('ValidUntil', function ($row)
-            {
-                // Expiry_date is the form's "Action Valid Until" field —
-                // surface it so HR can see at a glance how long an action
-                // remains in force. Stored as Y-m-d / d/m/Y depending on
-                // form path; Carbon::parse handles both.
-                if (empty($row->Expiry_date) || $row->Expiry_date === '0000-00-00') {
-                    return '—';
+                $forMe = $waiting->contains('id', $row->id);
+                if ($forMe) $edit_class = '';   // the approver needs no edit tick to open the case
+                $admin = optional(optional($row->GetEmployee)->resortAdmin);
+                $validUntil = '—';
+                if (!empty($row->Expiry_date) && $row->Expiry_date !== '0000-00-00') {
+                    try { $validUntil = Carbon::parse($row->Expiry_date)->format('d M Y'); }
+                    catch (\Exception $e) { $validUntil = $row->Expiry_date; }
                 }
-                try {
-                    return \Carbon\Carbon::parse($row->Expiry_date)->format('d M Y');
-                } catch (\Exception $e) {
-                    return $row->Expiry_date;
-                }
-            })
-            ->rawColumns(['Disciplinary_Id','Category_name','Offence','EmployeeName','Status','CreatedAt','ValidUntil','Action'])
+                return [
+                    'Disciplinary_Id' => $row->Disciplinary_id,
+                    'Category_name'   => ucfirst((string) optional($row->category)->DisciplinaryCategoryName) ?: '—',
+                    'Offence'         => ucfirst((string) optional($row->offence)->OffensesName) ?: '—',
+                    'EmployeeName'    => trim(($admin->first_name ?? '') . ' ' . ($admin->last_name ?? '')) ?: '—',
+                    'Status'          => DisciplinaryApproval::LABELS[$row->approval_status] ?? ucfirst(str_replace('_', ' ', (string) $row->status)),
+                    'WaitingForMe'    => $forMe,
+                    'Overdue'         => $row->approval_status === DisciplinaryApproval::APPROVED && CaseDeadlines::isOverdue($row, $days),
+                    'created_at'      => $row->getRawOriginal('created_at'),
+                    'CreatedAt'       => $row->created_at ? $row->created_at->format('d M Y') : '—',
+                    'Expiry_date'     => $row->Expiry_date,
+                    'ValidUntil'      => $validUntil,
+                    'Action'          => '<div class="d-flex align-items-center"><a target="_blank" href="' . route('GrievanceAndDisciplinery.Disciplinary.Investigation', $id) . '" class="btn-tableIcon btnIcon-blue me-1 edit-row-btn ' . $edit_class . '" data-cat-id="' . e($id) . '"><i class="fas fa-balance-scale"></i></a></div>',
+                ];
+            });
+            return datatables()->of($rows)
+            ->rawColumns(['Action'])
             ->make(true);
         }
         
         $page_title="Disciplinary";
-        return view('resorts.GrievanceAndDisciplinery.diciplinary.index',compact('page_title'));
+        $waitingCount = $waiting->count();
+        return view('resorts.GrievanceAndDisciplinery.diciplinary.index',compact('page_title', 'waitingCount'));
     }
     public function CreateDisciplinary()
     {
@@ -314,7 +307,16 @@ class DisciplinaryController extends Controller
         // below, used to land directly in the public webroot. Restrict to
         // the document/image types a disciplinary case attachment or
         // signed document actually needs.
+        // Audit 2026-12-23 H2/M4: category, offence, action, severity and priority were never required — a case
+        // saved without them, then the code below (and every list after it) failed on the missing relation.
         $fileValidator = \Illuminate\Support\Facades\Validator::make($request->all(), [
+            'Employee_id'             => 'required|string',
+            'Category_id'             => 'required|string',
+            'Offence_id'              => 'required|string',
+            'Action_id'               => 'required|string',
+            'Severity_id'             => 'required|string',
+            'priority_level'          => 'required|in:High,Medium,Low',
+            'incident_description'    => 'nullable|string|max:20000',
             'attachment.*'            => 'nullable|file|mimes:jpeg,png,jpg,heic,heif,pdf,doc,docx|max:10240',
             'upload_signed_document'  => 'nullable|file|mimes:jpeg,png,jpg,heic,heif,pdf,doc,docx|max:10240',
         ]);
@@ -335,6 +337,14 @@ class DisciplinaryController extends Controller
         // case against any employee. Decided: HR full; HOD/EXCOM only
         // against their own department's employees.
         $caller = optional($this->resort)->GetEmployee;
+        // Audit 2026-12-23 H6 (rule 3): nobody raises a case against themselves, and a case against the GM is
+        // the master admin's to raise.
+        if ($caller && (int) $caller->id === (int) $accused->id) {
+            return response()->json(['success' => false, 'message' => 'You cannot raise a disciplinary case against yourself.', 'error' => 'You cannot raise a disciplinary case against yourself.'], 422);
+        }
+        if ((int) Employee::where('id', $accused->id)->value('rank') === 8 && !($this->resort->is_master_admin ?? 0)) {
+            return response()->json(['success' => false, 'message' => 'A case against the GM is raised by the master admin.', 'error' => 'A case against the GM is raised by the master admin.'], 403);
+        }
         if (!Common::isDisciplinaryHR($caller)) {
             $callerRank = (int) optional($caller)->rank;
             $isOwnDeptHodOrExcom = $caller && in_array($callerRank, [1, 2], true)
@@ -363,16 +373,16 @@ class DisciplinaryController extends Controller
         // Employee_id/witness gap already fixed above — a new case could
         // be filed against another resort's committee (which then gets
         // notified below) or reference data.
-        if ($Category_id && !DisciplinaryCategoriesModel::where('id', $Category_id)->where('resort_id', $this->resort->resort_id)->exists()) {
+        if (!DisciplinaryCategoriesModel::where('id', $Category_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid category.'], 422);
         }
-        if ($Offence_id && !OffensesModel::where('id', $Offence_id)->where('resort_id', $this->resort->resort_id)->exists()) {
+        if (!OffensesModel::where('id', $Offence_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid offence.'], 422);
         }
-        if ($Action_id && !ActionStore::where('id', $Action_id)->where('resort_id', $this->resort->resort_id)->exists()) {
+        if (!ActionStore::where('id', $Action_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid action.'], 422);
         }
-        if ($Severity_id && !SeverityStore::where('id', $Severity_id)->where('resort_id', $this->resort->resort_id)->exists()) {
+        if (!SeverityStore::where('id', $Severity_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid severity.'], 422);
         }
         // Form datepicker emits d/m/Y but the column is a DATE — passing
@@ -401,28 +411,23 @@ class DisciplinaryController extends Controller
         if ($committiee_id && !DisciplineryAssignCommittee::where('id', $committiee_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Invalid committee.'], 422);
         }
+        // H6 (rule 3): the accused can never sit on their own case's committee.
+        if ($committiee_id && DisciplineryCommitteeMembers::where('Parent_committee_id', $committiee_id)->where('MemberId', $accused->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'The employee is a member of that committee. Choose another committee.', 'error' => 'The employee is a member of that committee. Choose another committee.'], 422);
+        }
         $Request_For_Statement = ($request->Request_For_Statement == "on")? 'Yes':'No';
         $Attachment  = $request->attachment;
         $upload_signed_document  = $request->upload_signed_document;
         $witnessisapplicable = !empty($request->select_witness) && count((array) $request->select_witness) > 0 ? "Yes" : "No";
         $new_upload_signed_document ='';
-        $emp = Employee::join("resort_admins as t1","t1.id","=","employees.Admin_Parent_id")
-                        ->join("resort_departments as t2","t2.id","=","employees.Dept_id")
-                        ->join("resort_positions as t3","t3.id","=","employees.Position_id")
-                        ->where('employees.resort_id',$this->resort->resort_id)
-                        ->where("employees.id",$Employee_id)
-                        ->first(['t1.email','t1.first_name','t1.last_name','t2.name as DepartmentName','t3.position_title as PositionName']);
-      
-        // Email template lookup is best-effort — the disciplinary record
-        // should save even when no template has been configured for this
-        // action yet. We just skip the notification and surface a warning
-        // in the success response so the user knows.
-        $disciplinary_email = DisciplinaryEmailmodel::where('resort_id', $this->resort->resort_id)
-            ->where('Action_id', $Action_id)
-            ->first();
-        
-        $currentOffence = OffensesModel::where('resort_id',$this->resort->resort_id)->where("id",$Offence_id)->first('OffensesName');
-        $Category = DisciplinaryCategoriesModel::where('resort_id',$this->resort->resort_id)->where("id",$Category_id)->first('DisciplinaryCategoryName');
+        // M4 / C2: the case, its files and witnesses are one write (was separate writes, so a failure part-way
+        // left a half-saved case); the case number is taken under a lock inside it.
+        // N4 (rule 7): the case starts hidden and waits for HR, then the approver. HR raising it is HR's confirmation.
+        $raisedByHr = Common::isDisciplinaryHR($caller);
+        $approval = ['approval_status' => DisciplinaryApproval::firstStatus((int) $this->resort->resort_id, (int) $accused->id, $raisedByHr)]
+            + ($raisedByHr ? ['hr_confirmed_by' => $this->resort->id, 'hr_confirmed_at' => now()] : []);
+        DB::beginTransaction();
+        try {
              $disciplinarySubmit = disciplinarySubmit::create([
                                                             'resort_id'=>$this->resort->resort_id,
                                                             'Disciplinary_id'=>Common::getDisciplinaryID(),
@@ -439,7 +444,7 @@ class DisciplinaryController extends Controller
                                                             'status'=>'In_Review',
                                                             'Priority'=> $priority_level,
                                                             'Assigned'=>'Yes',
-                                                        ]);
+                                                        ] + $approval);
 
 
           $path = config('settings.DisciplinaryAttachments');
@@ -460,7 +465,7 @@ class DisciplinaryController extends Controller
                 $collection[] = $filename;
             }
 
-            disciplinarySubmit::where('Disciplinary_id', $disciplinarySubmit->Disciplinary_id)
+            disciplinarySubmit::withoutGlobalScopes()->where('id', $disciplinarySubmit->id)
                 ->update(['Attachements' => implode(",", $collection)]);
         }
 
@@ -470,25 +475,11 @@ class DisciplinaryController extends Controller
 
             \App\Helpers\StorageHelper::put($Path . '/' . $filename, file_get_contents($upload_signed_document->getRealPath()));
 
-            disciplinarySubmit::where('Disciplinary_id', $disciplinarySubmit->Disciplinary_id)
+            disciplinarySubmit::withoutGlobalScopes()->where('id', $disciplinarySubmit->id)
                 ->update(['upload_signed_document' => $filename]);
         }
 
         
-        $members_ids  = DisciplineryCommitteeMembers::where("Parent_committee_id",$committiee_id)->get();
-
-        // Notify each committee member assigned to this DISCIPLINARY case.
-        // Was using grievance copy ("a grievance case to your committee")
-        // which confused users on the receiving end.
-        $caseId = $disciplinarySubmit->Disciplinary_id ?? '';
-        $msg = 'HR has assigned a disciplinary case' . ($caseId ? ' (' . $caseId . ')' : '') . ' to your committee.';
-        $title = 'Disciplinary Case';
-        $ModuleName = 'Disciplinary';
-        foreach ($members_ids as $g) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                $this->resort->resort_id, 10, $title, $msg, 0, $g->MemberId, $ModuleName
-            )));
-        }
         if($witnessisapplicable =="Yes")
         {
             foreach($witnessIds as $witnessId)
@@ -501,73 +492,38 @@ class DisciplinaryController extends Controller
                                             ]);
             }
         }
-
-
-        
-        $dynamic_data = [
-            "Case_ID"=> $disciplinarySubmit->Disciplinary_id,
-            'candidate_name' => $emp->first_name . ' ' . $emp->last_name,
-            'position_title' => $emp->PositionName,
-            'resort_name' => $this->resort->resort->resort_name,
-            'Department_title' =>  $emp->DepartmentName,
-            'Category_name' =>   $Category->DisciplinaryCategoryName,
-            'Offense' => $currentOffence->OffensesName,
-            'Priority_Level'=> $priority_level,
-            'Date_Submitted' => date('d M Y'),
-            'Case_Description' => $Incident_description,
-        ];
-
-        // Send email only when a template is configured for this action AND
-        // the employee actually has an email on record. Capture the result
-        // (the helper returns true on success, an error string on failure)
-        // so we can surface the reason to the user instead of silently
-        // dropping the mail.
-        $emailWarning = null;
-        if (!$disciplinary_email) {
-            $emailWarning = 'Saved, but no email template is configured for this action. The employee was not notified by email.';
-            \Log::warning('Disciplinary saved without email notification', [
-                'resort_id' => $this->resort->resort_id,
-                'action_id' => $Action_id,
-                'case_id'   => $disciplinarySubmit->Disciplinary_id ?? null,
-            ]);
-        } elseif (empty($emp->email)) {
-            $emailWarning = 'Saved, but the employee has no email on record. The notification was not sent.';
-            \Log::warning('Disciplinary saved without recipient email', [
-                'resort_id' => $this->resort->resort_id,
-                'employee_id' => $Employee_id,
-                'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-            ]);
-        } else {
-            try {
-                $sendResult = Common::sendTemplateEmail('Disciplinary', $disciplinary_email->id, $emp->email, $dynamic_data);
-                // sendTemplateEmail returns true on success, a string on failure.
-                if ($sendResult !== true) {
-                    $emailWarning = 'Saved, but email delivery failed: ' . (is_string($sendResult) ? $sendResult : 'unknown error');
-                    \Log::warning('Disciplinary email helper returned non-true', [
-                        'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                        'result'  => $sendResult,
-                    ]);
-                } else {
-                    \Log::info('Disciplinary email dispatched', [
-                        'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                        'to'      => $emp->email,
-                    ]);
-                }
-            } catch (\Throwable $mailEx) {
-                $emailWarning = 'Saved, but email delivery threw: ' . $mailEx->getMessage();
-                \Log::error('Disciplinary email threw exception', [
-                    'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                    'error'   => $mailEx->getMessage(),
-                ]);
-            }
+            DB::commit();
+        } catch (\Exception $e) {
+            DB::rollBack();
+            \Log::error('Disciplinary case save failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'error' => 'Failed to save the disciplinary case.'], 500);
         }
+
+        // The employee, the committee and the email all wait for the approval (DisciplinaryApproval::decide).
+        DisciplinaryApproval::notifyNext($disciplinarySubmit);
 
         return response()->json([
             'success' => true,
-            'message' => 'Disciplinary Created Successfully',
-            'warning' => $emailWarning,
+            'message' => 'Case saved. ' . ($disciplinarySubmit->approval_status === DisciplinaryApproval::AWAITING_HR
+                ? 'HR confirms it first, then it goes for approval.' : 'It now waits for approval.') . ' The employee is told only after that.',
         ], 200);
 
+    }
+
+    /** N4: confirm (HR), approve or reject (the approver; HR may also reject instead of confirming). */
+    public function Decision(Request $request)
+    {
+        $validator = \Illuminate\Support\Facades\Validator::make($request->all(), [
+            'id'       => 'required|string',
+            'decision' => 'required|in:confirm,approve,reject',
+            'reason'   => 'required_if:decision,reject|nullable|string|max:2000',
+        ], ['reason.required_if' => 'Please give a reason for rejecting the case.']);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        // Who may do what is decided inside, on the locked row.
+        [$ok, $message, $warning] = DisciplinaryApproval::decide((int) base64_decode($request->id), $this->resort, $request->decision, $request->reason);
+        return response()->json(['success' => $ok, 'message' => $message, 'warning' => $warning], $ok ? 200 : 403);
     }
 
 
@@ -575,7 +531,11 @@ class DisciplinaryController extends Controller
     {
         $DisciplinarySubmissionModel= disciplinarySubmit::with(['category','offence','GetEmployee'])
         ->leftjoin('action_stores as t1', 't1.id', '=', 'disciplinary_submits.Action_id')
-        ->whereIn('disciplinary_submits.status',['In_Review','Acknowledged'])
+        // Audit 2026-12-23 M6: "Active offences" = open cases plus closed ones whose action is still valid
+        // (Expiry_date ahead), so a repeat case sees the warning that is still in force.
+        ->where(fn ($q) => $q->whereIn('disciplinary_submits.status', ['In_Review', 'Acknowledged'])
+            ->orWhere(fn ($r) => $r->where('disciplinary_submits.status', 'resolved')
+                ->where('disciplinary_submits.Expiry_date', '>=', now()->toDateString())))
         ->where('disciplinary_submits.Employee_id',base64_decode($request->Employee_id))
         ->where('disciplinary_submits.resort_id',$this->resort->resort_id) //show all and history of all the committe members
         ->get(['t1.ActionName','disciplinary_submits.*']);
@@ -595,12 +555,12 @@ class DisciplinaryController extends Controller
           
             ->addColumn('Category', function ($row) 
             {
-                return ucfirst($row->category->DisciplinaryCategoryName);
+                return ucfirst((string) optional($row->category)->DisciplinaryCategoryName) ?: '—';
             })
            
             ->addColumn('Offense', function ($row) 
             {
-                return ucfirst($row->Offence->OffensesName);
+                return ucfirst((string) optional($row->offence)->OffensesName) ?: '—';
             })
             ->addColumn('Date', function ($row)
             {
@@ -625,7 +585,7 @@ class DisciplinaryController extends Controller
     {
         $id = base64_decode($id);
 
-        $Disciplinary_parent= disciplinarySubmit::leftjoin('action_stores as t8', 't8.id', '=', 'disciplinary_submits.Action_id')
+        $Disciplinary_parent= disciplinarySubmit::withoutGlobalScope('approved')->leftjoin('action_stores as t8', 't8.id', '=', 'disciplinary_submits.Action_id')
                                                     ->join('employees as t1',"t1.id","=","disciplinary_submits.Employee_id")
                                                     ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
                                                     ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
@@ -639,7 +599,8 @@ class DisciplinaryController extends Controller
                                                     ->leftJoin('resort_admins as t11',"t11.id","=","t10.Admin_Parent_id")
                                                     ->where("t1.resort_id",$this->resort->resort_id)
                                                     ->where("disciplinary_submits.id",$id)
-                                                    ->whereIn('disciplinary_submits.status',['In_Review','Acknowledged'])
+                                                    // Audit 2026-12-23 M10: was In_Review/Acknowledged only, so a closed case
+                                                    // could not be opened anywhere; the view shows a closed case read-only.
                                                     ->first(['t8.ActionName','t7.DisciplinaryCategoryName as  CatName','t6.OffensesName','t2.personal_phone','t2.email as employee_email','t2.id as Parentid','t2.first_name','t2.last_name','t2.profile_picture','t1.Emp_id as employee_code','t9.CommitteeName','disciplinary_submits.*','t3.name as DepartmentName','t4.position_title as PositiontName','t11.first_name as SupervisorFirstName','t11.last_name as SupervisorLastName']);
 
         // D-04: only HR, GM (read-only), the case's creator or a member of
@@ -652,7 +613,7 @@ class DisciplinaryController extends Controller
         $page_title ="Disciplinary Investigation";
         $path = config('settings.DisciplinaryAttachments');
         $Path = $path."/".$this->resort->resort->resort_id."/".$Disciplinary_parent->Disciplinary_id;
-        $committee_member_id =  Auth::guard('resort-admin')->user()->GetEmployee->id;
+        $committee_member_id = optional($this->resort->GetEmployee)->id;   // the master admin has no employee record
         $Rank = config('settings.Position_Rank');
         $parent = DisciplinaryInvestigationParent::join("employees as t1","t1.id","=","disciplinary_investigation_parents.Committee_member_id")
                                                     ->join("resort_admins as t2","t2.id","=","t1.Admin_Parent_id")
@@ -675,7 +636,9 @@ class DisciplinaryController extends Controller
             ->orderBy('name')
             ->get();
 
-        return view('resorts.GrievanceAndDisciplinery.diciplinary.investigationreport',compact('parent','child','page_title','Disciplinary_parent','Path','committee_member_id','FollowUpActions'));
+        $approvalStep = DisciplinaryApproval::stepFor($Disciplinary_parent, $this->resort);
+        $approvalLabel = DisciplinaryApproval::LABELS[$Disciplinary_parent->approval_status] ?? null;
+        return view('resorts.GrievanceAndDisciplinery.diciplinary.investigationreport',compact('approvalStep','approvalLabel','parent','child','page_title','Disciplinary_parent','Path','committee_member_id','FollowUpActions'));
     }
     public function RequestForStatement(Request $request)
     {
@@ -693,16 +656,31 @@ class DisciplinaryController extends Controller
         if (!$parent_id) {
             return response()->json(['success' => false, 'message' => 'Disciplinary case not found.'], 404);
         }
+        // Audit 2026-12-23 H5/H10 (rules 2, 8): no statements on a closed case; a witness who already submitted
+        // is never reset to Requested.
+        if (in_array($parent_id->status, ['resolved', 'rejected'], true)) {
+            return response()->json(['success' => false, 'message' => 'This case is closed. Statements can no longer be requested.'], 422);
+        }
         $parent_id->Request_For_Statement = 'Yes';
         $parent_id ->save();
-        $witness = DisciplinaryWitness::where("Disciplinary_id",$parent_id->Disciplinary_id)->update(['Request_For_Statement'=>'Yes','Wintness_Status'=>"Requested"]);
-        $witness = DisciplinaryWitness::where("Disciplinary_id",$parent_id->Disciplinary_id)->get();
+        $pending = fn () => DisciplinaryWitness::where('resort_id', $this->resort->resort_id)
+            ->where("Disciplinary_id",$parent_id->Disciplinary_id)
+            ->where(fn ($q) => $q->whereNull('Wintness_Status')->orWhere('Wintness_Status', '!=', 'Submitted'));
+        $pending()->update(['Request_For_Statement'=>'Yes','Wintness_Status'=>"Requested"]);
+        $witness = $pending()->get();
         foreach($witness as $g)
         {
             $msg = 'Please Give Your Statement for a disciplinary case No.'.$id;
             $title = ' Rrequest To give your Statement For disciplinary';
             $ModuleName = "Grievance And Disciplinery ";
             event(new ResortNotificationEvent(Common::nofitication($this->resort->resort_id, 10,$title,$msg,0,$g->Employee_id,$ModuleName)));
+            // L4: push as well (the bell row is written above, so skip the DB insert) — same as the grievance side.
+            try {
+                Common::sendMobileNotification($this->resort->resort_id, 2, null, null, 'Disciplinary Witness Statement Required',
+                    $msg, $ModuleName, [$g->Employee_id], $parent_id->id, true);
+            } catch (\Exception $e) {
+                \Log::warning('Disciplinary witness push failed: ' . $e->getMessage());
+            }
         }
         return response()->json([
             'success' => true,
@@ -732,11 +710,31 @@ class DisciplinaryController extends Controller
             // before allowing a "resolved" status flip.
             $case = disciplinarySubmit::where('resort_id', $this->resort->resort_id)
                 ->where('Disciplinary_id', $id)
-                ->first(['Committee_id', 'Disciplinary_id']);
+                ->first(['Committee_id', 'Disciplinary_id', 'Employee_id', 'status']);
             if (!$case) {
                 return response()->json(['success' => false, 'message' => 'Disciplinary case not found.'], 404);
             }
+            // Audit 2026-12-23 H5 (rule 2): a closed case is locked.
+            if (in_array($case->status, ['resolved', 'rejected'], true)) {
+                return response()->json(['success' => false, 'message' => 'This case is closed and can no longer be changed.'], 422);
+            }
             $callerEmployeeId = optional($this->resort->GetEmployee)->id;
+            // H6 (rule 3): the accused never posts findings on their own case.
+            if ($callerEmployeeId && (int) $case->Employee_id === (int) $callerEmployeeId) {
+                return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
+            }
+            // M4: required inputs checked before anything is written (was raw SQL errors / a foreach on null after
+            // the entry and the status change had been saved).
+            $inputValidator = \Illuminate\Support\Facades\Validator::make($request->all(), [
+                'invesigation_date'            => 'required|string|max:30',
+                'resolution_date'              => 'required|string|max:30',
+                'STATUS'                       => 'nullable|in:pending,in_review,resolved,rejected',
+                'inves_find_recommendations'   => 'required|array|min:1',
+                'inves_find_recommendations.*' => 'required|string',
+            ]);
+            if ($inputValidator->fails()) {
+                return response()->json(['success' => false, 'errors' => $inputValidator->errors()], 422);
+            }
             $isHr = Common::isDisciplinaryHR($this->resort->GetEmployee ?? null);
             $isCommitteeMember = $isHr || ($callerEmployeeId && $case->Committee_id && DisciplineryCommitteeMembers::where('Parent_committee_id', $case->Committee_id)
                 ->where('MemberId', $callerEmployeeId)
@@ -748,7 +746,7 @@ class DisciplinaryController extends Controller
             // decided rule is "committee chair or HR", but no chair concept
             // exists anywhere in the committee schema (just a flat member
             // list), so until that's added the safe reading is HR only.
-            $wantsToClose = ($request->outcome_type == 'DeliverToHr') || ($request->STATUS == 'resolved');
+            $wantsToClose = ($request->outcome_type == 'DeliverToHr') || in_array($request->STATUS, ['resolved', 'rejected'], true);
             if ($wantsToClose && !$isHr) {
                 return response()->json(['success' => false, 'message' => 'Only HR can close or deliver this case to HR.'], 403);
             }
@@ -765,6 +763,8 @@ class DisciplinaryController extends Controller
             $follow_up_action  = $request->follow_up_action;
             $inves_find_recommendations =  $request->inves_find_recommendations;
 
+            DB::beginTransaction();
+            try {
             $file = $request->investigation_file;
             $Files = array();
             if(isset($file)) {
@@ -821,6 +821,12 @@ class DisciplinaryController extends Controller
                     ->update(["SendtoHr" => "Yes"]);
             }
 
+            if($request->STATUS == "rejected") {
+                disciplinarySubmit::where("resort_id", $this->resort->resort_id)
+                    ->where("Disciplinary_id", $id)
+                    ->update(["status" => "rejected"]);
+            }
+
             if($request->STATUS == "resolved") {
                 disciplinarySubmit::where("resort_id", $this->resort->resort_id)
                     ->where("Disciplinary_id", $id)
@@ -860,12 +866,20 @@ class DisciplinaryController extends Controller
                             // payloads don't (this renders as real HTML
                             // wherever a committee member later views it).
                             'inves_find_recommendations' => \Mews\Purifier\Facades\Purifier::clean($value, 'richtext'),
-                            'follow_up_action' => $request->follow_up_action[$key],
-                            'follow_up_description' => $request->follow_up_description[$key],
-                            'investigation_stage' => $request->investigation_stage[$key],
-                            'resolution_note' => $request->resolution_note[$key],
+                            'follow_up_action' => $request->follow_up_action[$key] ?? null,
+                            'follow_up_description' => $request->follow_up_description[$key] ?? null,
+                            'investigation_stage' => $request->investigation_stage[$key] ?? null,
+                            'resolution_note' => $request->resolution_note[$key] ?? null,
                         ]);
                 }
+            }
+            DB::commit();
+            } catch (\Exception $e) {
+                DB::rollBack();
+                \Log::emergency("File: " . $e->getFile());
+                \Log::emergency("Line: " . $e->getLine());
+                \Log::emergency("Message: " . $e->getMessage());
+                return response()->json(['success' => false, 'error' => 'Failed to save the investigation entry.'], 500);
             }
                            
 
@@ -904,21 +918,11 @@ class DisciplinaryController extends Controller
                 \Log::warning('Disciplinary investigation notify failed: ' . $notifyEx->getMessage());
             }
 
-             DB::beginTransaction();
-        try {DB::commit();
             return response()->json([
                 'success' => true,
                 'message' => 'Disciplinary Committee Feed Back Updated Successfully',
                 'route' => route('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex')
             ], 200);
-        }
-        catch (\Exception $e) {
-            DB::rollBack();
-            \Log::emergency("File: " . $e->getFile());
-            \Log::emergency("Line: " . $e->getLine());
-            \Log::emergency("Message: " . $e->getMessage());
-            return response()->json(['error' => 'Failed to Add Feed Back: ' . $e->getMessage()], 500);
-        }
     }
 
     public function downloadDisciplinaryReportPdf($id)

@@ -2536,7 +2536,7 @@
                 columns: [
                     { data: 'EmployeeName', name: 'EmployeeName', render: function (data, type, row) {
                         return `<div class="tableUser-block">
-                            <div class="img-circle"><img src="${row.profileImg}" alt="user"></div>
+                            <div class="img-circle"><img src="${row.profileImg || '{{ url(config('settings.default_picture')) }}'}" alt="user"></div>
                             <span class="userApplicants-btn" data-id="${row.id}">${row.EmployeeName}</span>
                         </div>`;
                     }},

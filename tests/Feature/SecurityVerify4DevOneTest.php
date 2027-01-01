@@ -439,7 +439,7 @@ class SecurityVerify4DevOneTest extends TestCase
     public function test_w1c_review_grants_module_pages_and_seeder()
     {
         $viewPerm = config('settings.resort_permissions.view');
-        $reviewPages = DB::table('module_pages')->whereIn('internal_route', Common::SELF_SERVICE_PAGE_ROUTES)->pluck('id');
+        $reviewPages = DB::table('module_pages')->whereIn('internal_route', ['Performance.Review.mySelf', 'Performance.Review.myTeam'])->pluck('id');
         $this->assertCount(2, $reviewPages, 'precondition: both review pages exist');
 
         $this->as('hr');

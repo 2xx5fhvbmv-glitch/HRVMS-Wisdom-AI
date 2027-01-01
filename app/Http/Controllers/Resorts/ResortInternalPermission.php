@@ -31,7 +31,7 @@ class ResortInternalPermission extends Controller
         // Who can see every position's permission grid: the same Settings tick UpdateInternalPermissions needs to save it.
         abort_unless(\App\Helpers\Common::checkRouteWisePermission('resort.sitesettings', config('settings.resort_permissions.view')), 403);
         try {
-            $page_title = 'resorts Permission';
+            $page_title = 'Organization Permission';
             $resort_id =$this->resortdata->resort_id;
             $ResortDivision = ResortDivision::where('resort_id',$resort_id)->where('status', 'active')->orderBy("id","desc")->get(['id', 'name']);
             return view('resorts.Permission.index',compact('ResortDivision'));
@@ -158,9 +158,10 @@ class ResortInternalPermission extends Controller
             $position = $request->position;
             $Resort_page_permissions = $request->input('Resort_page_permissions', []);
 
-            if (empty($Resort_page_permissions))
+            // An empty set is allowed (rule: an admin can remove all access) only when the
+            // full page list was on screen; otherwise it is "nothing loaded yet".
+            if (empty($Resort_page_permissions) && !$request->boolean('permissions_loaded'))
             {
-                // Optionally handle the case where no permissions are submitted
                 $response['success'] = false;
                 $response['msg'] = __('Please Select Page give Poisition permission', ['name' => 'Permission']);
                 return response()->json($response);
@@ -209,7 +210,7 @@ class ResortInternalPermission extends Controller
             DB::commit();
             \App\Helpers\Common::forgetAllowedRoutes($resort_id, $position);   // WAI Guide reflects the new ticks at once
             $response['success'] = true;
-            $response['msg'] = __('Resort Internal Page Permission granted successfully', ['name' => 'Permission']);
+            $response['msg'] = __('Organization Internal Page Permission granted successfully', ['name' => 'Permission']);
             return response()->json($response);
         }
         catch (\Exception $e)

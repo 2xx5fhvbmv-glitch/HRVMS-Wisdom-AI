@@ -39,6 +39,7 @@
                 </div>
             </div>
 
+            @include('resorts.people.employee.partials.workforce-health')
             <div class="row g-3 g-xxl-4 card-heigth">
                 <div class="col-lg-3 col-sm-6 @if(App\Helpers\Common::checkRouteWisePermission('people.employees',config('settings.resort_permissions.view')) == false) d-none @endif">
                     <div class="card dashboard-boxcard timeAttend-boxcard">
@@ -167,7 +168,7 @@
                         <div class="row g-2 justify-content-center ">
                             <div class="col-auto">
                                 <div class="doughnut-label">
-                                    <span class="bg-theme"></span>Resort
+                                    <span class="bg-theme"></span>Organization
                                 </div>
                             </div>
                             <div class="col-auto">

@@ -99,38 +99,28 @@ class AccommodationController extends Controller
             $totalOccupiedFemaleBeds                        =   0;
             $totalFemaleBeds                                =   0;
 
-            $buildings                                      =   BuildingModel::where("resort_id", $this->resort_id)->get()->map(function ($building) use (&$totalOccupiedMaleBeds, &$totalMaleBeds, &$totalOccupiedFemaleBeds, &$totalFemaleBeds, $scopedOccupants) {
-                $OccupiedMaleBeds                           =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
+            // Resort-wide bed totals in three grouped queries (was three queries per building), over the same rooms:
+            // those whose BuildingName is one of this resort's buildings.
+            $resortBuildings                                =   BuildingModel::where('resort_id', $this->resort_id)->select('id');
+            $occupiedByGender                               =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
                                                                     ->where('available_accommodation_models.resort_id', $this->resort_id)
-                                                                    ->where("BuildingName", $building->id)
-                                                                    ->where("t1.emp_id", "!=", 0)
-                                                                    ->where("available_accommodation_models.blockFor", 'Male')
+                                                                    ->whereIn('BuildingName', $resortBuildings)
+                                                                    ->where('t1.emp_id', '!=', 0)
+                                                                    ->whereIn('available_accommodation_models.blockFor', ['Male', 'Female'])
                                                                     ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
-                                                                    ->first([DB::raw('COUNT(t1.id) as OccupiedMaleBeds')]);
-
-                $OccupiedMaleBedsNew                        =   $OccupiedMaleBeds->OccupiedMaleBeds ?? 0;
-                $OccupiedFemaleBeds                         =   AvailableAccommodationModel::join('assing_accommodations as t1', 't1.available_a_id', '=', 'available_accommodation_models.id')
-                                                                    ->where('available_accommodation_models.resort_id', $this->resort_id)
-                                                                    ->where("BuildingName", $building->id)
-                                                                    ->where("t1.emp_id", "!=", 0)
-                                                                    ->where("available_accommodation_models.blockFor", 'Female')
-                                                                    ->when($scopedOccupants, fn ($q) => $q->whereIn('t1.emp_id', $scopedOccupants))
-                                                                    ->first([DB::raw('COUNT(t1.id) as OccupiedFemaleBeds')]);
-
-                $OccupiedFemaleBedsNew                      =   $OccupiedFemaleBeds->OccupiedFemaleBeds ?? 0;
-                $Othercounts                                =   AvailableAccommodationModel::where('BuildingName', $building->id)
-                                                                    ->where('resort_id', $this->resort_id)
+                                                                    ->groupBy('available_accommodation_models.blockFor')
+                                                                    ->toBase()->selectRaw('available_accommodation_models.blockFor as g, COUNT(t1.id) as c')->pluck('c', 'g');
+            $capacity                                       =   AvailableAccommodationModel::where('resort_id', $this->resort_id)
+                                                                    ->whereIn('BuildingName', $resortBuildings)
                                                                     ->select(
                                                                         DB::RAW('SUM(CASE WHEN available_accommodation_models.blockFor = \'Female\' THEN available_accommodation_models.Capacity ELSE 0 END) as FemaleAvailableBeds'),
                                                                         DB::RAW('SUM(CASE WHEN available_accommodation_models.blockFor = \'Male\' THEN available_accommodation_models.Capacity ELSE 0 END) as MaleAvailableBeds')
                                                                     )
                                                                     ->first();
-
-                $totalOccupiedMaleBeds                      +=  $OccupiedMaleBedsNew;
-                $totalMaleBeds                              +=  $Othercounts->MaleAvailableBeds ?? 0;
-                $totalOccupiedFemaleBeds                    +=  $OccupiedFemaleBedsNew;
-                $totalFemaleBeds                            +=  $Othercounts->FemaleAvailableBeds ?? 0;
-            });
+            $totalOccupiedMaleBeds                          =   (int) ($occupiedByGender['Male'] ?? 0);
+            $totalOccupiedFemaleBeds                        =   (int) ($occupiedByGender['Female'] ?? 0);
+            $totalMaleBeds                                  =   0 + ($capacity->MaleAvailableBeds ?? 0);
+            $totalFemaleBeds                                =   0 + ($capacity->FemaleAvailableBeds ?? 0);
 
             // Format output as occupied/total
             $bedStatic                                         = [
@@ -614,7 +604,7 @@ class AccommodationController extends Controller
             $inventoryItems                                 =   InventoryModule::where('resort_id', $this->resort_id)->pluck('ItemName', 'id');
 
             $MaintanaceRequest                              =   (clone $baseQuery)
-                                                                    ->whereNotIn('maintanace_requests.Status', ['Closed','ResolvedAwaiting'])
+                                                                    ->whereNotIn('maintanace_requests.Status', ['Closed',\App\Support\MaintenanceStatus::AWAITING])
                                                                     ->orderBy('maintanace_requests.created_at', 'desc')
                                                                     ->get(['maintanace_requests.*','t1.id as Parentid', 't1.first_name', 't1.last_name'])
                                                                     ->map(function ($row) use ($EscalationDay, $inventoryItems) {
@@ -631,7 +621,7 @@ class AccommodationController extends Controller
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join) use ($employee_id) {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("camr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
                                                                     ->get([
@@ -802,7 +792,7 @@ class AccommodationController extends Controller
                 $MaintanaceRequest->EffectedAmenity         =   $InventoryModule ? ucfirst($InventoryModule->ItemName) : '';
             }
 
-            $childMaintCompleteComment                       =   ChildMaintananceRequest::where('maintanance_request_id',$id)->where('rank',6)->where('Status','Resolvedawaiting')
+            $childMaintCompleteComment                       =   ChildMaintananceRequest::where('maintanance_request_id',$id)->where('rank',6)->where('Status',\App\Support\MaintenanceStatus::STEP_AWAITING)
                                                                     ->first();
                                                                    
             if ($childMaintCompleteComment) {
@@ -1029,9 +1019,14 @@ class AccommodationController extends Controller
         if (isset($this->user->GetEmployee) && (int) $emp_id === (int) $this->user->GetEmployee->id) {
             return response()->json(['success' => false, 'message' => 'You cannot assign accommodation to yourself.'], 403);
         }
-
         try {
             DB::beginTransaction();
+            // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+            $rankReason = trim((string) $request->input('rank_reason', ''));
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($assignId, $emp_id, $this->resort_id, $rankReason)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $refusal], 422);
+            }
 
             $anyAssigned                                    =   AssingAccommodation::where('emp_id', $emp_id)->where('resort_id', $this->resort_id)->first();
             if (!$anyAssigned) {
@@ -1044,7 +1039,7 @@ class AccommodationController extends Controller
                     $assignId,
                     null,
                     date('Y-m-d'),
-                    'Initial Assignment'
+                    'Initial Assignment' . ($rankReason !== '' ? ' (rank exception: ' . $rankReason . ')' : '')
                 );
 
                 $Employeelist                           =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
@@ -1073,7 +1068,6 @@ class AccommodationController extends Controller
                         // Process inventory items
                         foreach ($availableAccommodation->availableAccommodationInvItem as $item) {
                             $inventoryItem              =   $item->inventoryModule ? ucfirst($item->inventoryModule->ItemName) : 'Unknown';
-                            $item_id[]                  =   $item->inventoryModule->id;
                             $itemData[]                 =   $inventoryItem;
                         }
                         $data = [
@@ -1094,12 +1088,7 @@ class AccommodationController extends Controller
                             ],
                         ];
                     }
-                    $InventoryModule                    =  InventoryModule::whereIn('id', $item_id)->get();
-
-                    foreach ($InventoryModule as $module) {
-                        $module->Occupied               =   $module->Occupied + 1;
-                        $module->save();
-                    }
+                    // Inventory "In use" = units placed in rooms (rule 7); housing someone never changes it.
                 } else {
                     $data                               =   [];
                 }
@@ -1175,6 +1164,7 @@ class AccommodationController extends Controller
         $assignId                                           =   $request->assign_id;
         $emp_id                                             =   $request->emp_id;
         $reason                                              =   $request->reason ?? 'Moved via mobile';
+        $rankReason                                          =   trim((string) ($request->input('rank_reason') ?: $request->reason));
 
         $newBed = AssingAccommodation::where('id', $assignId)->where('resort_id', $this->resort_id)->first();
         if (!$newBed) {
@@ -1200,9 +1190,13 @@ class AccommodationController extends Controller
         if ($oldBed->id == $newBed->id) {
             return response()->json(['success' => false, 'message' => 'Employee is already assigned to this bed.'], 422);
         }
-
         try {
             DB::beginTransaction();
+            // Inside the transaction: the guard locks the bed row, so two users can't both take it.
+            if ($refusal = \App\Services\BedAssignmentGuard::refusal($newBed->id, $emp_id, $this->resort_id, $rankReason)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $refusal], 422);
+            }
 
             $oldAvailableAccommodationId = $oldBed->available_a_id;
             $oldEffectedDate = $oldBed->effected_date;
@@ -1221,29 +1215,15 @@ class AccommodationController extends Controller
                 $newBed->id,
                 $oldEffectedDate,
                 date('Y-m-d'),
-                $reason
+                $rankReason !== '' ? $rankReason : $reason
             );
 
-            // Inventory occupancy — decrement the room being left,
-            // increment the room being moved into. (MoveToNext() on the web
-            // portal only does the decrement half, and
-            // assignAccommodationToEmp() only does the increment half when
-            // freeing a previous bed — neither alone is correct; this does
-            // both, which is what actually keeps Occupied accurate.)
+            // Inventory "In use" = units placed in rooms (rule 7); moving people never changes it.
             $oldAccommodation = $oldAvailableAccommodationId
                 ? AvailableAccommodationModel::where('id', $oldAvailableAccommodationId)
                     ->where('resort_id', $this->resort_id)
-                    ->with('availableAccommodationInvItem.inventoryModule')
                     ->first()
                 : null;
-            if ($oldAccommodation) {
-                foreach ($oldAccommodation->availableAccommodationInvItem as $item) {
-                    if ($item->inventoryModule) {
-                        $item->inventoryModule->Occupied = max(0, ($item->inventoryModule->Occupied ?? 0) - 1);
-                        $item->inventoryModule->save();
-                    }
-                }
-            }
 
             $Employeelist = Employee::join('resort_admins as t1', 't1.id', '=', 'employees.Admin_Parent_id')
                 ->join('resort_positions as t2', 't2.id', '=', 'employees.Position_id')
@@ -1270,10 +1250,8 @@ class AccommodationController extends Controller
                     ->first();
                 if ($newAccommodation) {
                     $itemData = [];
-                    $item_id = [];
                     foreach ($newAccommodation->availableAccommodationInvItem as $item) {
                         $inventoryItem = $item->inventoryModule ? ucfirst($item->inventoryModule->ItemName) : 'Unknown';
-                        $item_id[] = $item->inventoryModule->id;
                         $itemData[] = $inventoryItem;
                     }
                     $buildingModel = BuildingModel::find($newAccommodation->BuildingName);
@@ -1308,11 +1286,6 @@ class AccommodationController extends Controller
                         ],
                         'previous_accommodation' => $previousAccommodation,
                     ];
-
-                    foreach (InventoryModule::whereIn('id', $item_id)->get() as $module) {
-                        $module->Occupied = ($module->Occupied ?? 0) + 1;
-                        $module->save();
-                    }
                 }
             }
 
@@ -1538,7 +1511,7 @@ class AccommodationController extends Controller
             'building_id'                                       =>    'required',
             'floor'                                             =>    'required',
             'room'                                              =>    'required',
-            'date'                                              =>    'required',
+            'date'                                              =>    'required|date|after_or_equal:today',   // M11: no past dates
             'time'                                              =>    'required',
             'special_instructions'                              =>    'required',
         ]);
@@ -1557,7 +1530,13 @@ class AccommodationController extends Controller
                                                                     ->where("RoomNo", $request->room)
                                                                     ->first();
 
-            $housekeepingSchCheck                           =   HousekeepingSchedules::where('BuildingName', $request->building_id)
+            // M11: a room that doesn't exist in this organization was answered "created successfully" with nothing saved.
+            if (empty($AvailableAccommodationModel)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Room ' . $request->room . ' on floor ' . $request->floor . ' was not found in this building.'], 422);
+            }
+
+            $housekeepingSchCheck                           =   HousekeepingSchedules::where('resort_id', $this->resort_id)->where('BuildingName', $request->building_id)
                                                                     ->where('Floor', $request->floor)
                                                                     ->where('RoomNo', $request->room)
                                                                     ->where('date',  $request->date)
@@ -1565,6 +1544,7 @@ class AccommodationController extends Controller
                                                                     ->first();
 
             if ($housekeepingSchCheck) {
+                DB::rollBack();
                 $response['status']                         =   true;
                 $response['message']                        =   'Room no-' . $request->room . ' Already Schedule.';
                 // $response['data']                           =   $housekeepingSchCheck;
@@ -2472,11 +2452,9 @@ class AccommodationController extends Controller
 
         try {
 
-            $engineeringDepHOD                              =   Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
-                                                                    ->where("t1.resort_id", $this->resort_id)
-                                                                    ->where("employees.rank", 11)
-                                                                    ->select('employees.id','t1.first_name','t1.last_name')
-                                                                    ->first();
+            // Rule 1 (C3): the Engineering department's EXCOM/HOD, found automatically (rank 11 alone matched nobody).
+            $engineeringHeadIds                             =   Common::engineeringHeadIds($this->resort_id);
+            $engineeringDepHOD                              =   $engineeringHeadIds ? Employee::find($engineeringHeadIds[0]) : null;
 
             $requestId                                      =   $request->input('request_id');
             $action                                         =   $request->input('action'); // Approve or Reject
@@ -2493,10 +2471,12 @@ class AccommodationController extends Controller
                 ], 200);
             }
 
-            if ($maintanance->Status !== 'pending') {
+            // Rule 2: approve / reject only from Pending; hold from Pending or Approved (Open).
+            $allowedFrom                                    =   $action === 'On-Hold' ? ['pending', 'Open'] : ['pending'];
+            if (!in_array($maintanance->Status, $allowedFrom, true)) {
                 return response()->json([
                     'status'                                =>  false,
-                    'message'                               =>  'Action can only be performed on Pending requests.',
+                    'message'                               =>  $action === 'On-Hold' ? 'Only a pending or approved request can be put on hold.' : 'Action can only be performed on Pending requests.',
                 ], 200);
             }
 
@@ -2507,18 +2487,19 @@ class AccommodationController extends Controller
             if ($action == 'Approved' && !$engineeringDepHOD) {
                 return response()->json([
                     'status'                                =>  false,
-                    'message'                               =>  'No Engineering Department Head is configured for this resort. Please assign an employee with the Engineering Department Head rank before approving maintenance requests.',
+                    'message'                               =>  'No Engineering head found: the Engineering department needs an active EXCOM or HOD before maintenance requests can be approved.',
                 ], 200);
             }
 
             if ($action == 'Approved') {
-                $maintanance->status                        =   "Open";
+                $maintanance->Status                        =   "Open";
                 $maintanance->Assigned_To                   =   $engineeringDepHOD->id;
             } elseif ($action === 'Rejected') {
-                $maintanance->status                        =   "Rejected";
+                $maintanance->Status                        =   "Rejected";
                 $maintanance->RejactionReason                =   $reason;
             } elseif ($action === 'On-Hold') {
-                $maintanance->status                        =   "On-Hold";
+                $maintanance->status_before_hold            =   $maintanance->Status;   // M8: the hold returns it here
+                $maintanance->Status                        =   "On-Hold";
                 $maintanance->ReasonOnHold                  =   $reason;
                 $maintanance->hold_until                    =   $request->input('hold_until');
                 // Cleared so a fresh hold on a previously-expired request
@@ -2546,7 +2527,7 @@ class AccommodationController extends Controller
                 $hrEmployee                             =   Common::FindResortHR($this->user);
                 $hrEmpCode                              =   $hrEmployee->Emp_id ?? ''; // W2-C round 4: a resort with no active HR head
 
-                // Send Mobile Notification to Engineering Department HOD
+                // Send Mobile Notification to the Engineering head(s), and tell the requester (rule 3)
                 Common::sendMobileNotification(
                     $this->resort_id,
                     2,
@@ -2555,16 +2536,33 @@ class AccommodationController extends Controller
                     'Maintenance Request Assigned',
                     "The Maintenance Request for #{$hrEmpCode} has been Approved and assigned to you.{$maintanance->descriptionIssues}",
                     'Maintenance',
-                    [$engineeringDepHOD->id],
+                    $engineeringHeadIds,
                     $maintanance->id,
                     false,
                     'maintenance-request-assigned',
                 );
+                try {
+                    Common::notifyEmployees($this->resort_id, [(int) $maintanance->Raised_By], 'Maintenance Request Approved',
+                        'Your maintenance request has been approved and sent to Engineering.', 'Accommodation', $maintanance->id);
+                } catch (\Throwable $ne) {
+                    \Log::warning('Maintenance approve notice failed: ' . $ne->getMessage());
+                }
 
                 return response()->json([
                     'status' => true,
                     'message' => "The maintenance request has been successfully {$action} and assigned to the Head of the Engineering Department.",
                 ], 200);
+            }
+
+            // H5: the requester is told of a rejection (with the reason) or a hold.
+            try {
+                Common::notifyEmployees($this->resort_id, [(int) $maintanance->Raised_By],
+                    $action === 'Rejected' ? 'Maintenance Request Rejected' : 'Maintenance Request On Hold',
+                    $action === 'Rejected' ? 'Your maintenance request has been rejected. Reason: ' . $reason
+                        : 'Your maintenance request has been put on hold until ' . $maintanance->hold_until . '. Reason: ' . $reason,
+                    'Accommodation', $maintanance->id);
+            } catch (\Throwable $ne) {
+                \Log::warning('Maintenance decision notice failed: ' . $ne->getMessage());
             }
 
             return response()->json([
@@ -2638,13 +2636,13 @@ class AccommodationController extends Controller
                                                                     ->join("child_maintanance_requests as cmr", function ($join) use ($employee_id) {
                                                                         $join->on("cmr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("cmr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("cmr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("cmr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
                                                                    
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join) use ($employee_id) {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("camr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
 
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
@@ -2799,11 +2797,18 @@ class AccommodationController extends Controller
                 return response()->json(['success' => false, 'message' => 'Maintenance request not found'], 200);
             }
     
-            if ($maintanance->Status === "Assigned") {
+            // Rule 2 (H4): an engineer is assigned only to an approved request (Open), never a closed/rejected one.
+            if ($maintanance->Status !== "Open") {
+                DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => 'This request is already assigned'
+                    'message' => $maintanance->Status === 'Assigned' ? 'This request is already assigned' : 'Only an approved request can be assigned.'
                 ], 200);
+            }
+            // M5: the engineer must be active Engineering staff of this organization.
+            if (!Common::isEngineeringStaff($this->resort_id, $assingEmployeeId)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'The assignee must be an active member of the Engineering department.'], 200);
             }
 
             $maintanance->Status                            =   "Assigned";
@@ -2812,7 +2817,7 @@ class AccommodationController extends Controller
             
             ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->where('Status','pending')
                 ->update([
-                    'Status'                                =>  "Assinged",
+                    'Status'                                =>  \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                     'ApprovedBy'                            =>  $employee_id,
                     'rank'                                  =>  $employee->rank,
                 ]);
@@ -2841,6 +2846,13 @@ class AccommodationController extends Controller
             );
 
             DB::commit(); // Commit Transaction
+
+            try {
+                Common::notifyEmployees($this->resort_id, [(int) $maintanance->Raised_By], 'Maintenance Update',
+                    'Your maintenance request has been assigned to a technician.', 'Accommodation', $maintanance->id);
+            } catch (\Throwable $ne) {
+                \Log::warning('Maintenance assign notice failed: ' . $ne->getMessage());
+            }
 
             $response['status']                             =   true;
             $response['message']                            =   'Task assigned successfully';
@@ -3023,25 +3035,21 @@ class AccommodationController extends Controller
             // every other transition in this chain notifies someone, this
             // one didn't. Same rank-11 lookup engDepartmentStaffMaintenanceReqComplete()
             // uses below to find who to notify next.
-            $findEDHODChildRequest                          =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                    ->where('rank', '11')
-                                                                    ->where('resort_id', $this->resort_id)
-                                                                    ->first();
-            if ($findEDHODChildRequest) {
-                Common::sendMobileNotification(
-                    $this->resort_id,
-                    2,
-                    null,
-                    null,
-                    'Maintenance Request Accepted',
-                    "The Maintenance Request for #{$this->user->GetEmployee->Emp_id} has been Accepted by {$employee->first_name} {$employee->last_name}.{$maintanance->descriptionIssues}",
-                    'Maintenance',
-                    [$findEDHODChildRequest->ApprovedBy],
-                    $maintanance->id,
-                    false,
-                    'maintenance-request-accepted',
-                );
-            }
+            // C4: the Engineering head(s) by rule 1 (web rows carry no rank), and the requester (rule 3).
+            $notifyAccept                                   =   array_values(array_unique(array_merge(Common::engineeringHeadIds($this->resort_id), [(int) $maintanance->Raised_By])));
+            Common::sendMobileNotification(
+                $this->resort_id,
+                2,
+                null,
+                null,
+                'Maintenance Request Accepted',
+                "The Maintenance Request for #{$this->user->GetEmployee->Emp_id} has been Accepted by {$employee->first_name} {$employee->last_name}.{$maintanance->descriptionIssues}",
+                'Maintenance',
+                $notifyAccept,
+                $maintanance->id,
+                false,
+                'maintenance-request-accepted',
+            );
 
             $maintananceReq                                   =   MaintanaceRequest::find($requestId);
             DB::commit(); // Commit Transaction
@@ -3128,7 +3136,7 @@ class AccommodationController extends Controller
 
                 // Check if Maintenance Request is already in progress
                 $existingChildRequest                           =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                    ->where('Status', 'Resolvedawaiting')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_AWAITING)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->first();
                 if ($existingChildRequest) {
@@ -3138,7 +3146,7 @@ class AccommodationController extends Controller
                                                                         ->where('ApprovedBy',$employee_id)
                                                                         ->where('Status', 'pending')
                                                                         ->update([
-                                                                            'Status'    => "Resolvedawaiting",
+                                                                            'Status'    => \App\Support\MaintenanceStatus::STEP_AWAITING,
                                                                             'rank'      => $employee->rank,
                                                                             'comments'  => $request->input('comments', null),
                                                                         ]);
@@ -3147,19 +3155,22 @@ class AccommodationController extends Controller
                     return response()->json(['success' => false, 'message' => 'No pending maintenance request found to update'], 200);
                 }
 
-                $findEDHODChildRequest                           =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('rank', '11')
-                                                                        ->where('resort_id', $this->resort_id)
-                                                                        ->first();
-                if ($findEDHODChildRequest) {
+                // C4: the next person is the Engineering head (rule 1), found the same way for web- and phone-routed
+                // jobs (web child rows carry no rank, so the old rank-11 lookup found nobody and the job died here).
+                $heads                                          =   Common::engineeringHeadIds($this->resort_id);
+                $assignStep                                     =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
+                                                                        ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)->where('resort_id', $this->resort_id)
+                                                                        ->orderByDesc('id')->first();
+                $headId                                         =   ($assignStep && in_array((int) $assignStep->ApprovedBy, $heads, true)) ? (int) $assignStep->ApprovedBy : ($heads[0] ?? null);
+                if ($headId) {
                     ChildApprovedMaintanaceRequests::create([
                         'resort_id'                     => $this->resort_id,
-                        'child_maintanance_request_id'  => $findEDHODChildRequest->id,
+                        'child_maintanance_request_id'  => $assignStep->id ?? ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->orderByDesc('id')->value('id'),
                         'maintanance_request_id'        => $maintanance->id,
-                        'ApprovedBy'                    => $findEDHODChildRequest->ApprovedBy,
-                        'Status'                        => 'Assinged',
+                        'ApprovedBy'                    => $headId,
+                        'Status'                        => \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                         'date'                          => date('Y-m-d'),
-                        'rank'                          => $findEDHODChildRequest->rank,
+                        'rank'                          => Employee::where('id', $headId)->value('rank'),
                     ]);
                     Common::sendMobileNotification(
                         $this->resort_id,
@@ -3169,11 +3180,16 @@ class AccommodationController extends Controller
                         'Maintenance Request Completed',
                         "The Maintenance Request for #{$this->user->GetEmployee->Emp_id} has been Completed and assigned to you.{$request->input('comments', null)}",
                         'Maintenance',
-                        [$findEDHODChildRequest->ApprovedBy],
+                        [$headId],
                        $maintanance->id,
                         false,
                         'maintenance-request-completed',
                         );
+                } else {
+                    // No Engineering head at all: the job goes straight to the requester to confirm, never stalls.
+                    $maintanance->update(['Status' => \App\Support\MaintenanceStatus::AWAITING]);
+                    Common::notifyEmployees($this->resort_id, array_values(array_unique(array_merge([(int) $maintanance->Raised_By], Common::getResortHrEmployeeIds($this->resort_id)))),
+                        'Maintenance Request Completed', 'The repair is done. Please confirm it in the app.', 'Accommodation', $maintanance->id);
                 }
                 
                 
@@ -3214,7 +3230,7 @@ class AccommodationController extends Controller
             $employee_id                                    =   $this->user->GetEmployee->id;
             $requestId                                      =   $request->input('request_id');
             $childApprMaintReqId                            =   $request->input('child_appr_maint_req_id');
-            $maintanance                                    =   MaintanaceRequest::find($requestId);
+            $maintanance                                    =   MaintanaceRequest::where('id', $requestId)->where('resort_id', $this->resort_id)->first();
 
             if (!$maintanance) {
                 return response()->json(['success' => false, 'message' => 'Maintenance request not found'], 200);
@@ -3223,7 +3239,7 @@ class AccommodationController extends Controller
                 // Check if Maintenance Request is already in Approved
                 $existingChildApprRequest                           =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                             ->where('maintanance_request_id', $requestId)
-                                                                            ->where('Status', 'Assinged')
+                                                                            ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                             ->where('resort_id', $this->resort_id)
                                                                             ->first();
                 if (!$existingChildApprRequest) {
@@ -3234,26 +3250,30 @@ class AccommodationController extends Controller
             
                 $updatedRows                                    =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                         ->where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('Status', 'Assinged')
+                                                                        ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                         ->update([
                                                                             'Status'     => "Approved",
                                                                         ]);
-                $maintanance->Status                            = 'Resolvedawaiting';                                   
+                $maintanance->Status                            = \App\Support\MaintenanceStatus::AWAITING;                                   
                 $maintanance->save();
 
+                // C4: the HR person who approved it (the HR head is rank 1/2, not 3), else the organization's HR head.
+                $hrIds                                        =   Common::getResortHrEmployeeIds($this->resort_id);
                 $findHRChildRequest                           =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('rank', '3')
+                                                                        ->whereIn('ApprovedBy', $hrIds ?: [0])
                                                                         ->where('resort_id', $this->resort_id)
+                                                                        ->orderBy('id')
                                                                         ->first();
-                if ($findHRChildRequest) {
+                $hrApproverId                                 =   $findHRChildRequest->ApprovedBy ?? (Common::FindResortHR($this->resort_id)->id ?? ($hrIds[0] ?? null));
+                if ($hrApproverId) {
                     ChildApprovedMaintanaceRequests::create([
                         'resort_id'                     => $this->resort_id,
-                        'child_maintanance_request_id'  => $findHRChildRequest->id,
+                        'child_maintanance_request_id'  => $findHRChildRequest->id ?? ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->orderByDesc('id')->value('id'),
                         'maintanance_request_id'        => $maintanance->id,
-                        'ApprovedBy'                    => $findHRChildRequest->ApprovedBy,
-                        'Status'                        => 'Assinged',
+                        'ApprovedBy'                    => $hrApproverId,
+                        'Status'                        => \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                         'date'                          => date('Y-m-d'),
-                        'rank'                          => $findHRChildRequest->rank,
+                        'rank'                          => Employee::where('id', $hrApproverId)->value('rank'),
                     ]);
 
                     Common::sendMobileNotification(
@@ -3264,7 +3284,7 @@ class AccommodationController extends Controller
                         'Maintenance Request Completed',
                         "The Maintenance Request for #{$this->user->GetEmployee->Emp_id} has been Completed and assigned to you.{$maintanance->descriptionIssues}",
                         'Maintenance',
-                        [$findHRChildRequest->ApprovedBy],
+                        [$hrApproverId],
                         $maintanance->id,
                         false,
                         'maintenance-request-completed',
@@ -3277,6 +3297,13 @@ class AccommodationController extends Controller
                 }
             
             DB::commit(); // Commit Transaction
+
+            try {
+                Common::notifyEmployees($this->resort_id, [(int) $maintanance->Raised_By], 'Maintenance Request Completed',
+                    'The repair is done. Please confirm it in the app.', 'Accommodation', $maintanance->id);
+            } catch (\Throwable $ne) {
+                \Log::warning('Maintenance done notice failed: ' . $ne->getMessage());
+            }
 
             $response['status']                             =   true;
             $response['message']                            =   'Comelete the task successfully and assigned to the HR for the approval.';
@@ -3316,7 +3343,7 @@ class AccommodationController extends Controller
             $employee_id                                    =   $this->user->GetEmployee->id;
             $requestId                                      =   $request->input('request_id');
             $childApprMaintReqId                            =   $request->input('child_appr_maint_req_id');
-            $maintanance                                    =   MaintanaceRequest::find($requestId);
+            $maintanance                                    =   MaintanaceRequest::where('id', $requestId)->where('resort_id', $this->resort_id)->first();
            
             if (!$maintanance) {
                 return response()->json(['success' => false, 'message' => 'Maintenance request not found'], 200);
@@ -3325,7 +3352,7 @@ class AccommodationController extends Controller
                 // Check if Maintenance Request is already in Approved
                 $existingChildApprRequest                   =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                     ->where('maintanance_request_id', $requestId)
-                                                                    ->where('Status', 'Assinged')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->first();
                 if (!$existingChildApprRequest) {
@@ -3334,7 +3361,7 @@ class AccommodationController extends Controller
 
                 $updatedRows                                =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                     ->where('maintanance_request_id', $maintanance->id)
-                                                                    ->where('Status', 'Assinged')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                     ->update([
                                                                         'Status'     => "Approved",
                                                                     ]);

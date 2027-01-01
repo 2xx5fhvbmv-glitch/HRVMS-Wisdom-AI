@@ -15,6 +15,7 @@ use App\Models\SupportChatMessage;
 use App\Models\SupportMessages;
 use App\Models\Resort;
 use App\Helpers\Common;
+use App\Services\Support\TicketFiles;
 use File;
 use DB;
 
@@ -26,9 +27,23 @@ class SupportController extends Controller
         $type = Auth::guard('admin')->user()->type;
         // dd($type);
         $data = new Support;
-        $support_admins = Admin::where('status','active')->where('role_id',4)->get();
+        // H2: assignable people = active admins whose role has the Support module (was hard-coded role_id 4).
+        $support_admins = self::assignableAdmins();
         // dd($admins);
         return view('admin.support.index',compact('data','support_admins'));
+    }
+
+    /** H2 / rule 4: active super admins, plus active admins whose role has View on the Support module. */
+    public static function assignableAdmins()
+    {
+        $roleIds = \App\Models\AdminRoleModulePermission::whereHas('module_permission', fn ($q) => $q
+                ->where('module_id', config('settings.admin_modules.supports'))
+                ->where('permission_id', config('settings.permissions.view')))
+            ->pluck('role_id');
+        return Admin::where('status', 'active')
+            ->where(fn ($q) => $q->where('type', 'super')->orWhereIn('role_id', $roleIds))
+            ->orderBy('first_name')
+            ->get();
     }
 
     public function list()
@@ -42,6 +57,7 @@ class SupportController extends Controller
         $query = Support::with([
             'support_category',
             'createdBy.GetEmployee.position',
+            'assignedAdmin',
         ])->orderBy('created_at', 'DESC');
     
         // If the user is not a super admin, filter tickets assigned to them
@@ -90,7 +106,7 @@ class SupportController extends Controller
                 return $support->ticketID ?? 'N/A';
             })
             ->addColumn('employee_name', function ($support) {
-                $image = Common::getResortUserPicture($support->createdBy);
+                $image = Common::getResortUserPicture(optional($support->createdBy)->id);
                 $name = optional($support->createdBy)->first_name ?
                     ucwords($support->createdBy->first_name . ' ' . $support->createdBy->last_name) : 'N/A';
 
@@ -114,7 +130,8 @@ class SupportController extends Controller
                 return $support->subject;
             })
             ->addColumn('created_at', function ($support) {
-                return \Carbon\Carbon::parse($support->created_at)->format('d M Y');
+                // M4: raw value — the accessor's Site Settings format (e.g. d/m/Y) can't be re-parsed.
+                return \Carbon\Carbon::parse($support->getRawOriginal('created_at'))->format('d M Y');
             })
             ->addColumn('status', function ($support) {
                 $statusClasses = [
@@ -126,30 +143,11 @@ class SupportController extends Controller
                 $class = $statusClasses[$support->status] ?? 'badge-secondary';
                 return '<span class="badge ' . $class . '">' . $support->status . '</span>';
             })
-            ->addColumn('action', function ($support) use ($loginAdmin, $type, $resorts, $currentDay, $currentTime, $unreadByTicket, $unreadEmailByTicket) {
+            ->addColumn('action', function ($support) use ($loginAdmin, $type, $resorts, $unreadByTicket, $unreadEmailByTicket) {
                 $resort = $resorts[$support->resort_id] ?? null;
                 if (!$resort) return '-';
             
-                // Fetch support preferences and SLA
-                // $supportPreferences = explode(",", $resort->support_preference);
-                $is24x7 = $resort->Support_SLA === '24/7 support';
-                
-            
-                // Determine if current time is within business hours
-                $isWithinBusinessHours = false;
-                if ($is24x7) {
-                    $isWithinBusinessHours = true;
-                } else {
-                    $businessHour = $resort->businessHours->firstWhere('day_of_week', $currentDay);
-                    if ($businessHour) {
-                        $isWithinBusinessHours = $currentTime >= $businessHour->start_time && $currentTime <= $businessHour->end_time;
-                    }
-                }
-            
-                // Restrict action if SLA is business hours only and current time is outside business hours
-                if (!$isWithinBusinessHours) {
-                    return '<span class="badge badge-warning">Support available during business hours</span>';
-                }
+                // M3 / rule 6: business hours no longer block support from opening a ticket.
             
                 // Ticket URLs
                 $assign_url = route('admin.supports.assign', base64_encode($support->id));
@@ -157,7 +155,8 @@ class SupportController extends Controller
                 $view_url = route('admin.supports.view', base64_encode($support->id));
             
                 // Ticket assignment status
-                $isAssigned = !empty($support->assigned_to);
+                // H2: a ticket whose assignee doesn't exist (old default admin 1) counts as unassigned.
+                $isAssigned = !empty($support->assigned_to) && $support->assignedAdmin;
                 $isAssignedToMe = $support->assigned_to == $loginAdmin;
             
                 // Action buttons
@@ -192,7 +191,7 @@ class SupportController extends Controller
                                         <i class="fas fa-comments"></i> Chat' . $unreadBadge . '
                                     </a>';
 
-                    if (!empty($support->createdBy->email)) {
+                    if (!empty(optional($support->createdBy)->email)) {
                         $unreadEmailCount = (int) ($unreadEmailByTicket[$support->id] ?? 0);
                         // Same idea as the Chat badge — always rendered,
                         // toggled via .d-none, picked up by the live poller.
@@ -235,13 +234,23 @@ class SupportController extends Controller
     public function assignTicket(Request $request, $id)
     {
         $request->validate([
-            'assigned_to' => 'required|exists:admins,id'
+            'assigned_to' => ['required', 'integer', function ($attr, $value, $fail) {
+                if (!self::assignableAdmins()->contains('id', (int) $value)) {
+                    $fail('Please choose an active support admin.');
+                }
+            }],
         ]);
 
         $support = Support::visibleToAdmin(Auth::guard('admin')->user())->findOrFail(base64_decode($id));
         $support->assigned_to = $request->assigned_to;
-        $support->status = 'In Progress';
+        // M2: assigning starts work on a New ticket only — a Closed ticket is not silently reopened.
+        if ($support->status === 'New') {
+            $support->status = 'In Progress';
+        }
         $support->save();
+
+        // H4 / rule 3: the ticket owner is told.
+        $support->notifyOwner('Support Ticket Assigned', 'Your support ticket ' . $support->ticketID . ' has been assigned to our support team.');
 
         return response()->json(['success' => true, 'message' => 'Ticket assigned successfully!']);
     }
@@ -251,14 +260,21 @@ class SupportController extends Controller
 
         $request->validate([
             'ticket_id' => 'required|integer|exists:support,id',
-            'status' => 'required|in:New,In Progress,Close'
+            'status' => 'required|in:New,In Progress,On Hold,Close' // M2: On Hold exists in the column and the filters
         ]);
 
         
         $ticket = Support::visibleToAdmin(Auth::guard('admin')->user())->findOrFail($request->ticket_id);
 
+        $changed = $ticket->status !== $request->status;
         $ticket->status = $request->status;
         $ticket->save();
+
+        // H4 / rule 3: the ticket owner is told about every status change.
+        if ($changed) {
+            $label = $request->status === 'Close' ? 'Closed' : $request->status;
+            $ticket->notifyOwner('Support Ticket ' . $label, 'Your support ticket ' . $ticket->ticketID . ' is now ' . $label . '.');
+        }
 
         return response()->json(['success' => true, 'message' => 'Status updated successfully!']);
     }
@@ -287,7 +303,7 @@ class SupportController extends Controller
                 'id'           => $r->id,
                 'sender'       => $r->sender,
                 'message'      => $r->message,
-                'attachments'  => $r->attachments ? json_decode($r->attachments, true) : [],
+                'attachments'  => TicketFiles::forView($r->attachments),
                 'created_at'   => $when ? $when->toIso8601String() : null,
                 'time_label'   => $when ? ($when->isToday() ? $when->format('h:i A') : $when->format('d M Y, h:i A')) : '',
             ];
@@ -370,14 +386,21 @@ class SupportController extends Controller
         return view('admin.support.view', compact('support','supportEmails'));
     }
 
+    /** Support rule 8: one file of a ticket, for a super admin or the assigned support person (scopeVisibleToAdmin). */
+    public function file($ticketId, $key)
+    {
+        return TicketFiles::download(Support::visibleToAdmin(Auth::guard('admin')->user())->findOrFail($ticketId), $key);
+    }
+
     public function replyStore(Request $request)
     {
         $request->validate([
             'ticket_id' => 'required|exists:support,id',
             'body' => 'required|string',
             'subject' => 'nullable|string|max:255',
-            'attachment.*' => 'nullable|file|mimes:jpg,jpeg,png,heic,heif,pdf,doc,docx|max:32768', // Allow multiple files
-        ]);
+            'attachment' => 'nullable|array',
+            'attachment.*' => TicketFiles::rules('jpg,jpeg,png,heic,heif,pdf,doc,docx'),
+        ], TicketFiles::MESSAGES);
 
         $ticket = Support::with(['createdBy.GetEmployee','assignedAdmin','support_category'])->visibleToAdmin(Auth::guard('admin')->user())->findOrFail($request->ticket_id);
         // dd($ticket);
@@ -385,38 +408,22 @@ class SupportController extends Controller
         $resort = Resort::findorFail($ticket->resort_id);
         // dd($resort);
 
-        $employee = $ticket->createdBy->GetEmployee;
+        $employee = optional($ticket->createdBy)->GetEmployee;
         
         if (!$employee) 
         {
             return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
         }
-        $uploadedFiles = [];
-
-        if ($request->hasFile('attachment')) {
-            foreach ($request->file('attachment') as $file) {
-                $status =   Common::AWSEmployeeFileUpload($ticket->resort_id, $file, $employee->Emp_id, null, true);
-
-                if ($status['status'] == false) 
-                {
-                    break;
-                }
-                else
-                {
-                    if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id']))
-                    {
-
-                        $filename = $file->getClientOriginalName();
-                        $uploadedFiles[] = ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                    }
-                }
-            }
+        // M1 / rule 7: keep safe formatting (bold, lists, line breaks, links), strip the rest — stored once,
+        // shown formatted in the ticket and the email (no second escape).
+        $body = Support::sanitizeReplyHtml($request->body);
+        if (trim(strip_tags($body)) === '') {
+            return response()->json(['success' => false, 'message' => 'Please write a reply.'], 422);
         }
-        
-        // Store reply in database
+        $uploadedFiles = TicketFiles::store($ticket, $request->file('attachment'), 'attachment');
         $message = SupportMessages::create([
             'ticket_id' => $ticket->id,
-            'message' => e($request->body) ,// Escapes but keeps basic formatting
+            'message' => $body,
             'attachments' => count($uploadedFiles) > 0 ? json_encode($uploadedFiles) : null,
             'sender' => 'admin',
             'sender_id' => Auth::guard('admin')->user()->id,
@@ -424,20 +431,28 @@ class SupportController extends Controller
             'is_read' => 0,
         ]);
 
-        // Determine recipient (To field)
-        $recipientEmail = $ticket->createdBy->email;
+        // H4 / rule 3: the owner is told in-app and by push as well as by email.
+        $ticket->notifyOwner('Support Ticket Reply', 'The support team replied to your ticket ' . $ticket->ticketID . ': ' . $ticket->subject);
+
+        // M7: the reply is already saved — a mail failure is reported, not turned into a server error
+        // (pressing Send again would save it twice).
+        $recipientEmail = optional($ticket->createdBy)->email;
         $replyBy = Auth::guard('admin')->user()->first_name." ".Auth::guard('admin')->user()->last_name;
-        Mail::to($recipientEmail)->send(new SupportReplyEmail(
-            $ticket,                 // Ticket Information
-            $resort,         // Resort Information
-            e($request->body),          // Reply Message
-            $replyBy         // Admin (Reply Sender)
-        ));
-        
+        $emailSent = false;
+        try {
+            if ($recipientEmail) {
+                Mail::to($recipientEmail)->send(new SupportReplyEmail($ticket, $resort, $body, $replyBy, $message->id));
+                $emailSent = true;
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Support admin reply email failed for ticket ' . $ticket->id . ': ' . $e->getMessage());
+        }
+
         return response()->json([
             'success' => true,
-            'message' => 'Reply sent successfully!',
-            'data' => $message
+            'email_sent' => $emailSent,
+            'message' => $emailSent ? 'Reply sent successfully!' : 'Reply saved, but the email could not be sent. The employee will still see it in the ticket.',
+            'data' => $message->makeHidden('attachments')
         ]);
     }
 }

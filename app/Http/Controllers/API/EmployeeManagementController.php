@@ -133,8 +133,8 @@ class EmployeeManagementController extends Controller
                                                                             COUNT(CASE WHEN t1.gender = 'female' THEN 1 END) AS employee_female_count
                                                                         ")->first();
 
-            $localEmployees                                     =   Employee::where('nationality', 'Maldivian')->where('resort_id',$this->resort_id)->count();
-            $expatEmployees                                     =   Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$this->resort_id)->count();
+            $localEmployees                                     =   Employee::where('residency_type', 'local')->where('resort_id',$this->resort_id)->count();
+            $expatEmployees                                     =   Employee::where('residency_type', 'expat')->where('resort_id',$this->resort_id)->count();
             $male_percentage                                    =   $employeeCounts->total_employee_count > 0 ? ($employeeCounts->employee_male_count / $employeeCounts->total_employee_count) * 100 : 0;
             $female_percentage                                  =   $employeeCounts->total_employee_count > 0 ? ($employeeCounts->employee_female_count / $employeeCounts->total_employee_count) * 100 : 0;
 
@@ -190,8 +190,8 @@ class EmployeeManagementController extends Controller
                                                                             COUNT(CASE WHEN t1.gender = 'female' THEN 1 END) AS employee_female_count
                                                                         ")->first();
 
-            $localEmployees                                     =   Employee::where('nationality', 'Maldivian')->where('resort_id',$this->resort_id)->whereIn('employees.id', $this->underEmp_id)->count();
-            $expatEmployees                                     =   Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$this->resort_id)->whereIn('employees.id', $this->underEmp_id)->count();
+            $localEmployees                                     =   Employee::where('residency_type', 'local')->where('resort_id',$this->resort_id)->whereIn('employees.id', $this->underEmp_id)->count();
+            $expatEmployees                                     =   Employee::where('residency_type', 'expat')->where('resort_id',$this->resort_id)->whereIn('employees.id', $this->underEmp_id)->count();
             $male_percentage                                    =   $employeeCounts->total_employee_count > 0 ? ($employeeCounts->employee_male_count / $employeeCounts->total_employee_count) * 100 : 0;
             $female_percentage                                  =   $employeeCounts->total_employee_count > 0 ? ($employeeCounts->employee_female_count / $employeeCounts->total_employee_count) * 100 : 0;
 

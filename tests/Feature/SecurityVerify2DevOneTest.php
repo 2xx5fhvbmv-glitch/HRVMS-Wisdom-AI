@@ -251,8 +251,10 @@ class SecurityVerify2DevOneTest extends TestCase
         ]);
 
         $this->as('hod.housekeeping');
+        $post($who->Dept_id, $who->Position_id)->assertForbidden();   // only HR starts a transfer
+        $post($hrDept, $hrManagerPos)->assertForbidden();
+        $this->as('hr');
         $post($who->Dept_id, $hrManagerPos)->assertStatus(422);   // HR position, housekeeping department
-        $post($hrDept, $hrManagerPos)->assertForbidden();         // into HR, not the HR head
         $this->assertSame(0, DB::table('employee_transfers')->where('employee_id', $who->id)->count());
     }
 

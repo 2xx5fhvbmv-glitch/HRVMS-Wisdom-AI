@@ -255,7 +255,8 @@ $(document).ready(function(){
                 }
             },
             error: function(xhr, status, error) {
-                toastr.error("An error occurred while processing your request.");
+                var r = xhr.responseJSON || {};
+                toastr.error(r.error || r.msg || r.message || "An error occurred while processing your request.");
             }
         });
 

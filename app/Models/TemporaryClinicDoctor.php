@@ -66,8 +66,15 @@ class TemporaryClinicDoctor extends Authenticatable
         return $this->status === 'Active' && (!$this->expires_at || $this->expires_at->isFuture());
     }
 
+    // Clinic L3: one email may belong to accounts at several organizations, so set-password links are kept per
+    // account (the token table's `email` column holds this), and a new link never cancels another account's.
+    public function getEmailForPasswordReset()
+    {
+        return 'doctor:' . $this->id;
+    }
+
     // Emails a one-time set-password link (no plaintext password). A new
-    // token replaces any earlier one for this email, so only the latest
+    // token replaces any earlier one for this account, so only the latest
     // link works.
     public function sendCredentialsEmail()
     {

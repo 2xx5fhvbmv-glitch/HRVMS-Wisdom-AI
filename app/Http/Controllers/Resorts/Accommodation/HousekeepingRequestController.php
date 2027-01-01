@@ -103,11 +103,12 @@ class HousekeepingRequestController extends Controller
 
         $validator = Validator::make($request->all(), [
             'emp_id' => 'nullable|integer',
-            'building_id' => 'required_without:emp_id',
+            // Rule 8 (M11): no past dates, and the building / room must exist in this organization.
+            'building_id' => ['required_without:emp_id', 'nullable', \Illuminate\Validation\Rule::exists('building_models', 'id')->where('resort_id', $resortId)],
             'FloorNo' => 'nullable',
             'RoomNo' => 'nullable',
             'service_ids' => 'required|array|min:1',
-            'scheduled_date' => 'required|date',
+            'scheduled_date' => 'required|date|after_or_equal:today',
             'scheduled_time' => 'required',
             'remarks' => 'nullable|string',
             'assigned_to_employee_id' => 'nullable|integer',
@@ -122,9 +123,15 @@ class HousekeepingRequestController extends Controller
         ], [
             'building_id.required_without' => 'Please select an employee, or a building/room.',
             'service_ids.required' => 'Please select at least one service.',
+            'scheduled_date.after_or_equal' => 'The date cannot be in the past.',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        if (!$request->filled('emp_id') && $request->filled('RoomNo') && !\App\Models\BulidngAndFloorAndRoom::where('resort_id', $resortId)
+                ->where('building_id', $request->building_id)->where('Room', $request->RoomNo)
+                ->when($request->filled('FloorNo'), fn ($q) => $q->where('Floor', $request->FloorNo))->exists()) {
+            return response()->json(['success' => false, 'errors' => ['RoomNo' => ['This room does not exist in the selected building.']]], 422);
         }
         if ($request->filled('recurring_days') && count($request->recurring_days) !== (int) $request->frequency) {
             return response()->json(['success' => false, 'message' => 'Selected days must match the chosen frequency.'], 422);

@@ -83,6 +83,24 @@ class PublicHolidayController extends Controller
     }
 
     /**
+     * QA M3-L5: the date must be a real date — dd-mm-yyyy (how rows are stored) or the date picker's settings format.
+     * QA M3-M3 (rule 5): the same holiday name is allowed once per year.
+     */
+    private function holidayError(Request $request, $id = null): ?string
+    {
+        $v = \Validator::make($request->all(), ['name' => 'required|string|max:255', 'holiday_date' => 'required|date_format:d-m-Y,' . \App\Helpers\Common::getDateFormateFromSettings()],
+            ['holiday_date.date_format' => 'The holiday date is not a valid date.']);
+        if ($v->fails()) {
+            return $v->errors()->first();
+        }
+        preg_match('/\d{4}/', $request->holiday_date, $m);
+        $year = $m[0] ?? '';
+        $duplicate = PublicHoliday::where('name', $request->name)->where('holiday_date', 'like', '%' . $year . '%')
+            ->when($id, fn ($q) => $q->where('id', '!=', $id))->exists();
+        return $duplicate ? "The holiday name already exists for {$year}!" : null;
+    }
+
+    /**
      * Store a newly created resource in storage.
      *
      * @param  \Illuminate\Http\Request  $request
@@ -93,12 +111,8 @@ class PublicHolidayController extends Controller
         try {
             $input = $request->except(['_token']);
 
-            $checkDuplicate = PublicHoliday::where('name', $request->name)->first();
-
-            if($checkDuplicate) {
-              $response['success'] = false;
-              $response['msg'] = 'The holiday name already exists!';
-              return response()->json($response);
+            if ($error = $this->holidayError($request)) {
+              return response()->json(['success' => false, 'msg' => $error]);
             }
 
             $template = PublicHoliday::create($input);
@@ -153,12 +167,8 @@ class PublicHolidayController extends Controller
         try {
             $input = $request->except(['_token']);
 
-            $checkDuplicate = PublicHoliday::where('id', '!=', $id)->where('name', $request->name)->first();
-
-            if($checkDuplicate) {
-              $response['success'] = false;
-              $response['msg'] = 'The holiday name already exists!';
-              return response()->json($response);
+            if ($error = $this->holidayError($request, $id)) {
+              return response()->json(['success' => false, 'msg' => $error]);
             }
 
             $tableData = PublicHoliday::where('id', $id)->first();

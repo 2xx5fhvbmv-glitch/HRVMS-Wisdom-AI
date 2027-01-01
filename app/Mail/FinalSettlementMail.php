@@ -34,7 +34,7 @@ class FinalSettlementMail extends Mailable
         $this->employeeName    = optional(optional($finalSettlement->employee)->resortAdmin)->full_name
             ?? 'Employee';
         $this->resortName      = optional(optional($finalSettlement->employee)->resort)->resort_name
-            ?? 'the Resort';
+            ?? 'the Organization';
         $this->referenceNo     = $finalSettlement->reference_no ?? null;
     }
 

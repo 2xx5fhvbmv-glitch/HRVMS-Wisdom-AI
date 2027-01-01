@@ -310,8 +310,11 @@ class Logincontroller extends Controller
             // wiped the first device's token and killed push to it. Appends
             // instead (Common::addDeviceToken saves the employee itself).
             Common::addDeviceToken($employee, $request->device_token);
-            $employee->latitude = $request->latitude ?? null; // Set latitude if provided, otherwise null
-            $employee->longitude = $request->longitude ?? null; // Set longitude if provided, otherwise null
+            // Only when sent: a token-only call must not erase the last known location (SOS reads it; QA M2-L2).
+            if ($request->filled('latitude') && $request->filled('longitude')) {
+                $employee->latitude = $request->latitude;
+                $employee->longitude = $request->longitude;
+            }
             $employee->save();
 
             return response()->json([

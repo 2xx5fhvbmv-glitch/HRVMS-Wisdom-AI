@@ -66,7 +66,7 @@ class EventController extends Controller
                 ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
                 ->join("resort_departments as t4","t4.id","t3.Dept_id")
                 ->where('maintanace_requests.resort_id', $this->resort->resort_id)
-                ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold'])
+                ->whereIn('maintanace_requests.Status', ['Open', 'Assigned', 'In-Progress'])   // M10 / rule 2: approved, live work only
                 ->orderBy('maintanace_requests.id', 'desc')
                 ->get(['t1.id as Parentid', 't1.first_name', 't1.last_name', 'maintanace_requests.*']);
 
@@ -99,15 +99,15 @@ class EventController extends Controller
     {
         abort_unless(self::mayViewCalendar($this->resort), 403);
 
-        $startOfMonth = Carbon::now()->day(1);
-        $endOfMonth = Carbon::now()->endOfMonth();
+        $startOfMonth = Carbon::now()->startOfMonth()->toDateString();   // M10: day(1) kept the time of day and dropped the 1st
+        $endOfMonth = Carbon::now()->endOfMonth()->toDateString();
         // Get the maintenance requests for the current month
         $CurrentMonthMaintanaceRequest =    MaintanaceRequest::join("employees as t3","t3.id","maintanace_requests.Raised_By")
             ->join("resort_admins as t1","t1.id","t3.Admin_Parent_id")
             ->join("resort_departments as t4","t4.id","t3.Dept_id")
             ->join('building_models as t5', fn ($j) => $j->on('t5.id', '=', 'maintanace_requests.building_id')->on('t5.resort_id', '=', 'maintanace_requests.resort_id'))
             ->where('maintanace_requests.resort_id', $this->resort->resort_id)
-            ->whereNotIn('maintanace_requests.Status', ['Closed', 'On-Hold'])
+            ->whereIn('maintanace_requests.Status', ['Open', 'Assigned', 'In-Progress'])   // M10 / rule 2: approved, live work only
             ->whereBetween('maintanace_requests.date', [$startOfMonth, $endOfMonth])
             ->orderBy('maintanace_requests.id', 'desc')
             ->orderBy('date', 'DESC')->orderBy('id', 'DESC')->get(['t1.id as Parentid', 't1.first_name', 't1.last_name', 'maintanace_requests.*','t5.BuildingName']);

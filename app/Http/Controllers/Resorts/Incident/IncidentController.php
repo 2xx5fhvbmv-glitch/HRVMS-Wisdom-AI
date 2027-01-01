@@ -62,7 +62,8 @@ class IncidentController extends Controller
             $current_rank = $loggedInEmployee->rank ?? null;
             $available_rank = $rank[$current_rank] ?? '';
             // $isHR / $isGM kept — they drive the action-column buttons below.
-            $isHR = ($available_rank === "HR");
+            // QA 18-H4: HR = the HR department, as in every other incident gate.
+            $isHR = $loggedInEmployee ? Common::isIncidentHR($loggedInEmployee) : Common::isIncidentHR();
             $isGM = ($available_rank === "GM");
 
             $timelineRecords = DB::table('incident_resolution_timeline')->select('priority', 'timeline')->get();
@@ -147,7 +148,7 @@ class IncidentController extends Controller
                 })
                 ->addColumn('action', function ($row) use ($isHR, $isGM , $edit_class,$delete_class) {
                     $actions = '';
-                    if ($isGM) {
+                    if ($isGM && $row->status === 'Approval Pending') {
                         $actions .= '<button class="correct-btn '.$edit_class.'" data-id="' . $row->id . '"><i class="fa-solid fa-check"></i></button>';
                         $actions .= '<button class="btn-tableIcon eb-icon-critical reject-btn '.$edit_class.'" data-id="' . $row->id . '"><i class="fa-solid fa-xmark"></i></button>';
                     }
@@ -320,8 +321,9 @@ class IncidentController extends Controller
         ->where('setting_key', 'status')
         ->first(); 
         $statuses =  explode(",",$status->setting_value);
-  
-        return view('resorts.incident.incident.view',compact('page_title','incident','incident_committee','statuses'));
+        $canResolve = $incident->status === 'Approved' && Common::isIncidentHR();
+
+        return view('resorts.incident.incident.view',compact('page_title','incident','incident_committee','statuses','canResolve'));
     }
 
     public function assign(Request $request)
@@ -337,25 +339,57 @@ class IncidentController extends Controller
                 Rule::exists('incidents', 'id')->where('resort_id', $this->resort->resort_id),
             ],
             'priority' => 'nullable|in:Low,Medium,High',
-            'assigned_commiteee' => 'nullable|array',
+            // QA 18-M5: a case always keeps at least one committee.
+            'assigned_commiteee' => 'required|array|min:1',
             'assigned_commiteee.*' => [
+                'distinct',
                 Rule::exists('incident_committee', 'id')->where('resort_id', $this->resort->resort_id),
             ],
             'comments' => 'nullable|string|max:1000',
-            'status' => 'required',
         ]);
 
         // Find the Incident Report (resort_id already proven by the
         // validator above, but scope the fetch too — defense in depth)
         $incident = Incidents::where('resort_id', $this->resort->resort_id)->findOrFail($request->incident_id);
 
-        // Update the Incident Report
+        // QA 18-H2: a case awaiting or past the GM's decision cannot be re-assigned.
+        if ($incident->status === 'Approval Pending' || in_array($incident->status, Incidents::LOCKED_STATUSES, true)) {
+            return response()->json(['success' => false, 'message' => 'This incident is ' . $incident->status . ' and can no longer be re-assigned.'], 422);
+        }
+
+        $previousCommitteeIds = Common::incidentAssignedCommitteeIds($incident);
+        $newCommitteeIds = array_values(array_map('intval', $request->assigned_commiteee));
+
+        // QA 18-C1 (rule 1): the stage is never typed. Assigning moves a new
+        // case to "Assigned To"; a later re-assignment keeps the current stage.
         $incident->update([
             'priority' => $request->priority,
-            'assigned_to' => json_encode($request->assigned_commiteee), // Store as JSON for multiple assignments
+            'assigned_to' => json_encode($newCommitteeIds), // Store as JSON for multiple assignments
             'comments' => $request->comments,
-            'status' => $request->status
+            'status' => in_array($incident->status, ['', null, 'Reported', 'Acknowledged'], true) ? 'Assigned To' : $incident->status,
         ]);
+
+        // QA 18-M5: members who lost access through this change are told.
+        try {
+            $removedCommitteeIds = array_diff($previousCommitteeIds, $newCommitteeIds);
+            if (!empty($removedCommitteeIds)) {
+                $stillAssigned = IncidentCommitteeMember::whereIn('commitee_id', $newCommitteeIds)->pluck('member_id')->all();
+                $removedMembers = IncidentCommitteeMember::whereIn('commitee_id', $removedCommitteeIds)
+                    ->pluck('member_id')->unique()->diff($stillAssigned)->values()->all();
+                if (!empty($removedMembers)) {
+                    Common::notifyEmployees(
+                        $this->resort->resort_id,
+                        $removedMembers,
+                        'Incident re-assigned',
+                        'Incident "' . $incident->incident_name . '" is no longer assigned to your committee.',
+                        'Incident',
+                        $incident->id
+                    );
+                }
+            }
+        } catch (\Throwable $e) {
+            \Log::warning('Incident committee-removal notification failed: ' . $e->getMessage());
+        }
 
         // Send Notifications to Assigned Committee Members. Dedupe by
         // member_id — a person sitting on multiple assigned committees
@@ -413,11 +447,13 @@ class IncidentController extends Controller
         $resort_id = $this->resort->resort_id;
         $id = base64_decode($id);
         $loggedInEmployee = $this->resort->getEmployee;
-        $loggedInUserId = $loggedInEmployee->id;
-        $rank = config('settings.Position_Rank');
-        $current_rank = $loggedInEmployee->rank ?? null;
-        $available_rank = $rank[$current_rank] ?? '';
-        $isHR = ($available_rank === "HR");
+        // QA 18-L1/rule 4: recording findings needs an employee (HR staff, GM or
+        // an assigned committee member); an account without one gets a clear 403.
+        if (!$loggedInEmployee) {
+            abort(403, 'Only HR staff, the GM and the assigned committee can record an investigation.');
+        }
+        // QA 18-H4: HR means the HR department (HOD, ExCom, HR), same as every other incident gate.
+        $isHR = Common::isIncidentHR($loggedInEmployee);
         // The investigation page exposes the full case file (statements,
         // findings, follow-ups). Apply a STRICTER gate than the listing —
         // only HR / HR-equivalent, GM, and committee members assigned to
@@ -459,13 +495,22 @@ class IncidentController extends Controller
     public function storeInvestigation(Request $request)
     {
         // Helper function to convert dd/mm/yyyy to yyyy-mm-dd
-        $convertToYmd = function ($dateStr) {
+        // QA 18-M7: the form posts d/m/Y; values already saved come back
+        // pre-filled as Y-m-d. Anything else is refused below (false).
+        $parseDate = function ($dateStr) {
             if (!$dateStr) return null;
-            try {
-                return Carbon::createFromFormat('d/m/Y', $dateStr)->format('Y-m-d');
-            } catch (\Exception $e) {
-                return $dateStr; // or log the error if needed
+            foreach (['d/m/Y', 'Y-m-d'] as $fmt) {
+                try {
+                    $d = Carbon::createFromFormat('!' . $fmt, $dateStr);
+                    if ($d && $d->format($fmt) === $dateStr) return $d;
+                } catch (\Exception $e) {
+                }
             }
+            return false;
+        };
+        $convertToYmd = function ($dateStr) use ($parseDate) {
+            $d = $parseDate($dateStr);
+            return $d ? $d->format('Y-m-d') : null;
         };
 
         $loggedInEmployee = $this->resort->getEmployee;
@@ -476,9 +521,9 @@ class IncidentController extends Controller
         $rank = config('settings.Position_Rank');
         $current_rank = $this->resort->getEmployee->rank ?? null;
         $available_rank = $rank[$current_rank] ?? '';
-        $isHOD = ($available_rank === "HOD");
-        $isHR = ($available_rank === "HR");
-        $isGM = ($available_rank === "GM");
+        // QA 18-H4 (rule 4): all HR department staff and the GM can always record.
+        $isHR = Common::isIncidentHR($loggedInEmployee);
+        $isGM = ($available_rank === "GM" || (int) $current_rank === 8);
 
         $request->validate([
             'priority' => 'nullable|string',
@@ -500,8 +545,34 @@ class IncidentController extends Controller
             'outcomeType' => 'nullable|integer',
             'pre_mea' => 'nullable|string',
             'action_taken' => 'nullable|integer',
-            'status' => 'nullable|string',
+            'police_time' => 'nullable|date_format:H:i,H:i:s',
+            'mndf_time' => 'nullable|date_format:H:i,H:i:s',
+            'fire_time' => 'nullable|date_format:H:i,H:i:s',
+            'Ministry_time' => 'nullable|date_format:H:i,H:i:s',
         ]);
+
+        // QA 18-M7: real dates, expected resolution not before the start,
+        // and an authority cannot have been notified in the future.
+        $dateErrors = [];
+        foreach (['start_date', 'expResoDate', 'police_date', 'mndf_date', 'fire_date', 'Ministry_notified_date'] as $field) {
+            if ($parseDate($request->input($field)) === false) {
+                $dateErrors[$field] = ['Enter a valid date (dd/mm/yyyy).'];
+            }
+        }
+        foreach (['police_date', 'mndf_date', 'fire_date', 'Ministry_notified_date'] as $field) {
+            $d = $parseDate($request->input($field));
+            if ($d && $d->isAfter(today())) {
+                $dateErrors[$field] = ['A notification date cannot be in the future.'];
+            }
+        }
+        $start = $parseDate($request->start_date);
+        $expected = $parseDate($request->expResoDate);
+        if ($start && $expected && $expected->lt($start)) {
+            $dateErrors['expResoDate'] = ['The expected resolution date cannot be before the start date.'];
+        }
+        if (!empty($dateErrors)) {
+            return response()->json(['success' => false, 'message' => collect($dateErrors)->flatten()->first(), 'errors' => $dateErrors], 422);
+        }
 
         // IN-02: was loaded with a bare resort_id filter and no viewer gate
         // at all — any resort-portal user could POST findings on any
@@ -516,6 +587,25 @@ class IncidentController extends Controller
         }
         if (!Common::canViewIncidentInvestigation($incident_details)) {
             abort(403, 'Only HR and committee members assigned to this incident can submit an investigation.');
+        }
+
+        // Rule 4: HR staff and the GM always record; anyone else only as a
+        // member of a committee assigned to THIS incident. Checked before
+        // anything is saved (it used to run after the incident row was written).
+        $committeeMember = null;
+        if (!$isHR && !$isGM) {
+            $assignedCommitteeIds = Common::incidentAssignedCommitteeIds($incident_details);
+            $committeeMember = empty($assignedCommitteeIds)
+                ? null
+                : IncidentCommitteeMember::where('member_id', $loggedInEmployee->id)
+                    ->whereIn('commitee_id', $assignedCommitteeIds)
+                    ->first();
+            if (!$committeeMember) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You are not on a committee assigned to this incident.'
+                ], 403);
+            }
         }
 
         // Priority/Severity are only editable on the FIRST investigation
@@ -539,16 +629,24 @@ class IncidentController extends Controller
         // to the separate approve() endpoint — see investigation.blade.php)
         // are reserved for that approval flow; block/drop them here
         // regardless of what the caller is.
-        if (in_array(strtolower((string) $request->status), ['approved', 'rejected', 'resolved'], true)) {
+        // QA 18-C1/H2 (rule 1): no typed stage at all, and nothing changes once
+        // the case is with the GM or locked. Recording findings moves an early
+        // (or GM-rejected, returned to HR) case to "Investigation In Progress".
+        if ($incident_details->status === 'Approval Pending' || in_array($incident_details->status, Incidents::LOCKED_STATUSES, true)) {
             return response()->json([
                 'success' => false,
-                'message' => 'This status can only be set via the GM approval decision.',
-            ], 403);
+                'message' => 'This incident is ' . $incident_details->status . '; the investigation can no longer be changed.',
+            ], 422);
         }
-        $incident_details->status = $request->status;
-        $incident_details->outcome_type =  $request->outcomeType;
-        $incident_details->preventive_measures =  $request->pre_mea;
-        $incident_details->action_taken =  $request->action_taken;
+        if (in_array($incident_details->status, ['', null, 'Reported', 'Assigned To', 'Acknowledged', 'Rejected'], true)) {
+            $incident_details->status = 'Investigation In Progress';
+        }
+        if ($isHR) {
+            // HR-only fields on the form — a committee member's save must not blank them.
+            $incident_details->outcome_type =  $request->outcomeType;
+            $incident_details->preventive_measures =  $request->pre_mea;
+            $incident_details->action_taken =  $request->action_taken;
+        }
         $incident_details->save();
 
         $incident = new IncidentsInvestigation();
@@ -570,43 +668,22 @@ class IncidentController extends Controller
             $incident->fire_rescue_date = $convertToYmd($request->fire_date);
             $incident->fire_rescue_time = $request->fire_time;
         }
-        if ($request->Ministry_notified_date && $request->Ministry_notified_date) 
-        {
-         
-            $incident->Ministry_notified_date =  $convertToYmd($request->Ministry_notified_date);
-            $incident->Ministry_time = $request->Ministry_time;
+        // QA 18-M7/M8: "No" and "Not required" carry no date, but must still be
+        // recorded — the 48-hour Ministry warning reads the latest value.
+        if (in_array($request->Ministry_notified, ['yes', 'no', 'not_required'], true)) {
             $incident->Ministry_notified = $request->Ministry_notified;
         }
-
-        if (!$isHR && !$isGM) {
-            // GM is allowed past canViewIncidentInvestigation() above (view
-            // all) but isn't necessarily a committee member — don't require
-            // committee assignment to also write findings.
-            $employeeId = $loggedInEmployee->id;
-
-            // IN-02: was matching ANY committee the caller sits on, not
-            // necessarily one this incident was actually assigned to
-            // (assign() stores the assigned committee ids on
-            // incidents.assigned_to) — a member of committee A could post
-            // findings against an incident only ever assigned to committee B.
-            $assignedCommitteeIds = Common::incidentAssignedCommitteeIds($incident_details);
-            $committeeMember = empty($assignedCommitteeIds)
-                ? null
-                : IncidentCommitteeMember::where('member_id', $employeeId)
-                    ->whereIn('commitee_id', $assignedCommitteeIds)
-                    ->first();
-
-            if ($committeeMember) {
-                $incident->committee_id = $committeeMember->commitee_id;
-                $incident->added_by_member_id = $committeeMember->id; // <-- Correct value here
-            } else {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'You are not on a committee assigned to this incident.'
-                ], 403);
-            }
+        if ($request->Ministry_notified_date && $request->Ministry_time)
+        {
+            $incident->Ministry_notified_date =  $convertToYmd($request->Ministry_notified_date);
+            $incident->Ministry_time = $request->Ministry_time;
         }
-        
+
+        if ($committeeMember) {
+            $incident->committee_id = $committeeMember->commitee_id;
+            $incident->added_by_member_id = $committeeMember->id;
+        }
+
         $incident->incident_id =$request->incident_id;
         $incident->start_date = $convertToYmd($request->start_date);
         $incident->expected_resolution_date = $convertToYmd($request->expResoDate);
@@ -648,26 +725,32 @@ class IncidentController extends Controller
             abort(403, 'Only HR and committee members assigned to this incident can request statements.');
         }
 
+        // QA 18-H3 (rule 5): nothing is accepted after the case is closed.
+        if (in_array($incident->status, Incidents::LOCKED_STATUSES, true)) {
+            return response()->json(['success' => false, 'message' => 'This incident is ' . $incident->status . '; statements can no longer be requested.'], 422);
+        }
+
         $userIds = collect();
-        // dd($incident->involved_employees)
-        // Involved employees (comma-separated IDs)
+        // Involved employees (comma-separated IDs) who have not submitted yet.
         if (!empty($incident->involved_employees)) {
-            $involvedEmployeeIds = explode(',', $incident->involved_employees);
-            // dd($involvedEmployeeIds);
+            $submitted = IncidentsEmployeeStatements::where('incident_id', $incident->id)->pluck('employee_id')->map(fn ($v) => (string) $v)->all();
+            $involvedEmployeeIds = array_diff(array_map('trim', explode(',', $incident->involved_employees)), $submitted);
             $userIds = $userIds->merge($involvedEmployeeIds);
         }
-        
-        // Witnesses (get employee_id from witness relation)
+
+        // Witnesses who have not given their statement yet.
         if ($incident->witness) {
             foreach ($incident->witness as $witness) {
-                // dd($witness);
-                if (!empty($witness->witness_id)) {
+                if (!empty($witness->witness_id) && trim((string) $witness->witness_statements) === '') {
                     $userIds->push($witness->witness_id);
                 }
             }
         }
-       
-        $userIds = $userIds->unique()->filter(); // remove duplicates/nulls
+
+        $userIds = $userIds->map(fn ($v) => (string) $v)->unique()->filter(); // remove duplicates/nulls
+        if ($userIds->isEmpty()) {
+            return response()->json(['message' => 'Everyone involved has already submitted a statement.']);
+        }
               
         foreach ($userIds as $user) {
             // dd($user);
@@ -741,8 +824,24 @@ class IncidentController extends Controller
             return response()->json(['message' => 'Incident not found.'], 404);
         }
 
+        // QA 18-H1 (rule 2): only a case with a recorded investigation goes to
+        // the GM; an approved/closed case or one already waiting is not re-sent.
+        if ($incident->status === 'Approval Pending' || in_array($incident->status, Incidents::LOCKED_STATUSES, true)) {
+            return response()->json(['success' => false, 'message' => 'This incident is ' . $incident->status . ' and cannot be sent to the GM.'], 422);
+        }
+        if (!IncidentsInvestigation::where('incident_id', $incident->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Record the investigation before sending the case to the GM.'], 422);
+        }
+
         $incident->approval = 1;
         $incident->status = "Approval Pending";
+        // A GM-rejected case HR fixed and re-sends starts with a clean decision.
+        $incident->approved_by = null;
+        $incident->approved_at = null;
+        $incident->approval_remarks = null;
+        $incident->gm_signature_img = null;
+        $incident->gm_signature_name = null;
+        $incident->gm_signed_at = null;
         $incident->save();
 
         // Notify GM (and their delegate if GM is on leave). Was picking
@@ -814,6 +913,11 @@ class IncidentController extends Controller
 
     public function approveOrReject(Request $request)
     {
+        // QA 18-H1 (rule 2): approved|rejected only, a remark to reject.
+        $request->validate([
+            'status'  => 'required|in:approved,rejected',
+            'remarks' => 'nullable|string|max:2000|required_if:status,rejected',
+        ]);
         $incident = Incidents::where('resort_id', $this->resort->resort_id)->findOrFail($request->id);
         $currentEmpId = $this->resort->getEmployee->id ?? null;
 
@@ -832,6 +936,15 @@ class IncidentController extends Controller
             return response()->json(['success' => false, 'message' => 'Only GM or their delegate can approve/reject incidents.'], 403);
         }
 
+        // Only a case HR sent (Approval Pending) with an investigation can be
+        // decided, and only once.
+        if ($incident->status !== 'Approval Pending') {
+            return response()->json(['success' => false, 'message' => 'Only a case HR has sent for approval can be decided (current stage: ' . ($incident->status ?: 'none') . ').'], 422);
+        }
+        if (!IncidentsInvestigation::where('incident_id', $incident->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'This case has no recorded investigation yet.'], 422);
+        }
+
         $incident->approved_by = $currentEmpId;
         $incident->approved_at = now();
         $incident->approval_remarks = $request->remarks . ($isDelegateForGM ? ' (Acted by delegate)' : '');
@@ -845,6 +958,9 @@ class IncidentController extends Controller
             $incident->gm_signed_at = $gmSignature['timestamp'] ?? null;
         } elseif ($request->status === 'rejected') {
             $incident->status = 'Rejected';
+            // Rule 2: a rejected case goes back to HR to fix and re-send
+            // (the "forward to approvers" tick is disabled while approval=1).
+            $incident->approval = 0;
         }
 
         $incident->save();
@@ -871,6 +987,30 @@ class IncidentController extends Controller
         }
 
         return response()->json(['success' => true]);
+    }
+
+    /**
+     * QA 18-M6 (rule 1): HR closes a GM-approved case as Resolved, recording
+     * who and when. This is the only way a case reaches "Resolved".
+     */
+    public function resolve(Request $request)
+    {
+        if (!Common::isIncidentHR()) {
+            return response()->json(['success' => false, 'message' => 'Only HR can resolve an incident.'], 403);
+        }
+        $request->validate([
+            'incident_id' => ['required', Rule::exists('incidents', 'id')->where('resort_id', $this->resort->resort_id)],
+        ]);
+        $incident = Incidents::where('resort_id', $this->resort->resort_id)->findOrFail($request->incident_id);
+        if ($incident->status !== 'Approved') {
+            return response()->json(['success' => false, 'message' => 'Only a GM-approved incident can be resolved.'], 422);
+        }
+        $incident->status = 'Resolved';
+        $incident->resolved_by = $this->resort->getEmployee->id ?? null;
+        $incident->resolved_at = now();
+        $incident->save();
+
+        return response()->json(['success' => true, 'message' => 'Incident resolved.', 'redirect_url' => route('incident.index')]);
     }
 
     public function downloadIncidentReportPdf($id)
@@ -946,6 +1086,25 @@ class IncidentController extends Controller
             DB::beginTransaction();
 
             $incident = Incidents::where('resort_id', $this->resort->resort_id)->findOrFail($id);
+
+            // QA 18-C2 (rule 3): cancel, never erase. Only HR, and only a
+            // brand-new case nobody has touched (no investigation, statement,
+            // meeting or approval) can be deleted.
+            if (!Common::isIncidentHR()) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Only HR can delete an incident.'], 403);
+            }
+            $touched = $incident->status !== 'Reported'
+                || (int) $incident->approval === 1
+                || !empty($incident->approved_by)
+                || $incident->Investigation()->exists()
+                || $incident->employeeStatements()->exists()
+                || $incident->meeting()->exists()
+                || $incident->witness()->whereNotNull('witness_statements')->where('witness_statements', '!=', '')->exists();
+            if ($touched) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This incident already has activity (investigation, statement, meeting or approval) and is kept on record; it cannot be deleted.'], 422);
+            }
 
             // Delete related child records
             $incident->witness()->delete();

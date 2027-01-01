@@ -146,7 +146,7 @@ class SecurityVerify2DevTwoTest extends TestCase
         // Verify-3: own data — an expat F&B employee whose visa expires in 10 days, so HR provably sees a document row.
         $expat = Employee::where('resort_id', $this->resortId)->where('Dept_id', $this->emp('hod.fnb')->Dept_id)
             ->where('status', 'Active')->where('id', '!=', $this->emp('hod.fnb')->id)->firstOrFail();
-        DB::table('employees')->where('id', $expat->id)->update(['nationality' => 'Indian']);
+        DB::table('employees')->where('id', $expat->id)->update(['nationality' => 'Indian', 'residency_type' => 'expat']); // raw update skips Employee's residency hook
         DB::table('visa_employee_expiry_data')->insert(['resort_id' => $this->resortId, 'employee_id' => $expat->id, 'DocumentName' => 'Other',
             'Ai_extracted_data' => json_encode(['extracted_fields' => ['Visa Expiry Date' => now()->addDays(10)->toDateString()]]),
             'created_at' => now(), 'updated_at' => now()]);

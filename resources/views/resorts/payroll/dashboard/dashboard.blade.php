@@ -750,6 +750,23 @@
                         @endif
                     </div>
                     <div class="leaveUser-main wai-narrative-body">
+                        @if(!empty($payrollCommentary))
+                            {{-- Wave C: current run commentary (computed numbers; AI only rewords them) --}}
+                            <div class="wai-row" id="payrollRunCommentary">
+                                <div class="wai-row-icon {{ ($payrollCommentary['facts']['anomaly_count'] ?? 0) > 0 ? 'is-flagged' : 'is-ok' }}">
+                                    <i class="fa-solid {{ ($payrollCommentary['facts']['anomaly_count'] ?? 0) > 0 ? 'fa-triangle-exclamation' : 'fa-check' }}"></i>
+                                </div>
+                                <div class="wai-row-body">
+                                    <h6>Current Run ({{ ucfirst(str_replace('_', ' ', $payrollCommentary['facts']['status'] ?? '')) }})</h6>
+                                    <p class="wai-row-text">{{ $payrollCommentary['text'] }}</p>
+                                    @if(!empty($payrollCommentary['bullets']))
+                                        <ul class="mb-0 ps-3 small">
+                                            @foreach($payrollCommentary['bullets'] as $b)<li>{{ $b }}</li>@endforeach
+                                        </ul>
+                                    @endif
+                                </div>
+                            </div>
+                        @endif
                         @foreach([['key'=>'trend','modal'=>'payrollInsightTrendModal'],['key'=>'overtime','modal'=>'payrollInsightOvertimeModal'],['key'=>'expat','modal'=>'payrollInsightExpatModal'],['key'=>'allowance','modal'=>'payrollInsightAllowanceModal']] as $pc)
                             @php $hasRecommendation = !empty($payrollInsights[$pc['key']]['recommendation']); @endphp
                             <div class="wai-row">

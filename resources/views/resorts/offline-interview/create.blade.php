@@ -75,7 +75,7 @@
                 <fieldset data-step="1">
                     <div class="card-title px-3 pt-3">
                         <h3>Choose a Vacancy</h3>
-                        <p class="small text-muted mb-0">Pick one of the resort's currently posted positions to hire against. Step 2 onwards uses that vacancy's department, position and budget.</p>
+                        <p class="small text-muted mb-0">Pick one of the organization's currently posted positions to hire against. Step 2 onwards uses that vacancy's department, position and budget.</p>
                     </div>
                     <div class="px-3 pb-3">
                         <input type="hidden" id="selected_vacancy_id" name="vacancy_id"

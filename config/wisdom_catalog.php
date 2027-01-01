@@ -798,8 +798,9 @@ return [
         'disciplinary_cases' => [
             'module'      => 'Grievance and Disciplinary',
             'tiers'       => ['full'],
-            'description' => 'One row per disciplinary case. The employee is the person the case is ABOUT (the subject). Repeat offenders = employees with more than one disciplinary case (group_by employee_id, count). warning_expiry = when the warning lapses. Open = status not Closed / Resolved.',
+            'description' => 'One row per disciplinary case. The employee is the person the case is ABOUT (the subject). Repeat offenders = employees with more than one disciplinary case (group_by employee_id, count). warning_expiry = when the warning lapses. Open = status not Closed / Resolved. Only approved cases are listed: one still waiting for HR or the approver is not in force and not shown.',
             'table'       => 'disciplinary_submits', 'alias' => 'ds',
+            'where'       => [['ds.approval_status', '=', 'approved']],
             'resort'      => 'ds.resort_id',
             'scope'       => $byEmployeeDept,
             'joins'       => $employeeJoins('ds.Employee_id') + [

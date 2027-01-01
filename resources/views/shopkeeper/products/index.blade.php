@@ -118,7 +118,7 @@
 
                     // Set QR code in the modal
                     if (response.qr_code) {
-                        $('#view-modal').find('img[alt="Qr code"]').attr('src', `data:image/png;base64,${response.qr_code}`);
+                        $('#view-modal').find('img[alt="Qr code"]').attr('src', response.qr_code);
                     } else {
                         $('#view-modal').find('img[alt="Qr code"]').attr('src', ''); // Fallback if no QR code
                     }
@@ -131,6 +131,17 @@
                     alert("Failed to load product details.");
                 }
             });
+        });
+
+        $(document).on('click', '#productTable .switch-row-btn', function () {
+            const active = $(this).data('active') ? 0 : 1;
+            const url = "{{ route('shopkeeper.products.switch', '__id__') }}".replace('__id__', $(this).data('product-id'));
+            const send = () => $.post(url, { active: active, _token: $('meta[name="csrf-token"]').attr('content') })
+                .done(r => { toastr.success(r.msg, "Success", { positionClass: 'toast-bottom-right' }); ProductList(); })
+                .fail(() => toastr.error("Something went wrong. Please try again.", "Error", { positionClass: 'toast-bottom-right' }));
+            if (active) { return send(); }
+            wisdomConfirm({ title: 'Switch this product off?', text: 'It can no longer be sold. Its purchases and history stay.', confirmText: 'Switch off', cancelText: 'Cancel' })
+                .then(result => { if (result.isConfirmed) send(); });
         });
 
         $(document).on('click', '#productTable .delete-row-btn', function (e) {
@@ -165,8 +176,8 @@
                                 });
                             }
                         },
-                        error: function () {
-                            toastr.error("Something went wrong. Please try again.", "Error", {
+                        error: function (xhr) {
+                            toastr.error((xhr.responseJSON && xhr.responseJSON.msg) || "Something went wrong. Please try again.", "Error", {
                                 positionClass: 'toast-bottom-right'
                             });
                         }
@@ -289,7 +300,9 @@
                     }
                 },
                 error: function(xhr) {
-                    toastr.error("An error occurred while updating the product.", "Error", { positionClass: 'toast-bottom-right'});
+                    var j = xhr.responseJSON || {};
+                    var firstErr = j.errors ? Object.values(j.errors)[0] : null;
+                    toastr.error(j.msg || (firstErr && firstErr[0]) || j.message || "An error occurred while updating the product.", "Error", { positionClass: 'toast-bottom-right'});
                 }
             });
         });

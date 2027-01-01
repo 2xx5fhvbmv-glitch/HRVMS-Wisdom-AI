@@ -24,6 +24,12 @@
                         <h1>{{ $page_title }}</h1>
                     </div>
                 </div>
+                <div class="col-auto">
+                    <a href="{{ route('payroll.pay-scales.index') }}" class="btn payroll-btn-neutral btn-sm">NPC Pay Scales</a>
+                </div>
+                <div class="col-auto">
+                    <a href="{{ route('payroll.cost-split.index') }}" class="btn payroll-btn-neutral btn-sm">Cost Sharing</a>
+                </div>
             </div>
         </div>
 

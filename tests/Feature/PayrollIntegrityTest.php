@@ -27,6 +27,10 @@ class PayrollIntegrityTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Early in a month, sample punches still waiting for a zone review fall inside last month's run and rightly stop it.
+        if (now()->day < 25) {
+            $this->travelTo(now()->subMonthNoOverflow()->setDay(28)->setTime(10, 0));
+        }
         config(['cache.default' => 'array', 'demo.enabled' => true, 'demo.password' => 'Demo#Pass2026', 'demo.resort_code' => 'DEMOTEST96',
             'demo.resort_email' => 'resort@demo.thewisdom.ai', 'demo.prefix' => 'DMI']);
         Demo::refresh();
@@ -37,6 +41,9 @@ class PayrollIntegrityTest extends TestCase
         $this->artisan('demo:reset', ['--force' => true])->assertSuccessful();
         Demo::refresh();
         $this->resortId = Demo::resortId();
+        // Wave A pre-run hard checks are covered by WaveAPayrollFormulaTest; these tests are about the G1 figures.
+        \App\Models\PolicyValue::create(['resort_id' => $this->resortId, 'policy_key' => 'payroll.pre_run_hard_checks', 'scope_type' => 'tenant', 'value' => false]);
+        \App\Services\Policy\PolicyResolver::flush();
         $this->run = DB::table('payroll')->where('resort_id', $this->resortId)->where('payroll_category', 'Permanent')->where('status', 'pending_approval')->first();
         $this->line = DB::table('payroll_reviews')->where('payroll_id', $this->run->id)->where('net_salary', '>', 0)->orderBy('id')->first();
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class);
@@ -103,7 +110,7 @@ class PayrollIntegrityTest extends TestCase
         $this->assertNotEmpty($entry->reason);
 
         // Changing an input keeps the old entry, marked removed.
-        $this->postJson(route('payroll.saveDeductions'), ['payroll_id' => $this->run->id, 'reason' => 'corrected', 'DeductionData' => [['id' => $this->line->Emp_id, 'cityLedger' => 25, 'other' => 15]]])->assertOk();
+        $this->postJson(route('payroll.saveDeductions'), ['payroll_id' => $this->run->id, 'reason' => 'corrected', 'DeductionData' => json_encode([['id' => $this->line->Emp_id, 'cityLedger' => 25, 'other' => 15]])])->assertOk();
         $this->assertSame(1, DB::table('payroll_manual_entries')->where('id', $entry->id)->whereNotNull('deleted_at')->whereNotNull('deleted_by')->count());
         $this->assertEqualsWithDelta(25, $this->saved('payroll_deductions', 'city_ledger'), 0.01);
     }

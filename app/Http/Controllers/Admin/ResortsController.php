@@ -28,6 +28,7 @@ use App\Models\ModulePages;
 
 use App\Models\Position;
 use App\Helpers\Common;
+use App\Services\Approval\ApprovalChainResolver;
 use File;
 use Illuminate\Support\Facades\DB;
 use Config;
@@ -214,7 +215,7 @@ class ResortsController extends Controller
           ]);
 
           if ($resort_email_validator->fails()) {
-              return response()->json(['success' => false, 'msg' => 'The resort email must be a valid and unique email address.']);
+              return response()->json(['success' => false, 'msg' => 'The organization email must be a valid and unique email address.']);
           }
 
           // Validate resort IT email for uniqueness
@@ -223,13 +224,13 @@ class ResortsController extends Controller
           ]);
 
           if ($resort_it_email_validator->fails()) {
-              return response()->json(['success' => false, 'msg' => 'The resort IT email must be a valid and unique email address.']);
+              return response()->json(['success' => false, 'msg' => 'The organization IT email must be a valid and unique email address.']);
           }
 
           // Employee IDs are "<prefix>-<n>" and the mobile app logs in by
           // Employee ID alone, so two resorts sharing a prefix share IDs.
           if (Validator::make($request->all(), ['resort_prefix' => 'required|unique:resorts,resort_prefix'])->fails()) {
-              return response()->json(['success' => false, 'msg' => 'The resort prefix is required and must not be used by another resort.']);
+              return response()->json(['success' => false, 'msg' => 'The organization prefix is required and must not be used by another organization.']);
           }
 
           // Validate personal email for uniqueness
@@ -254,6 +255,9 @@ class ResortsController extends Controller
           $path_logo = config('settings.brand_logo_folder');
           $path_profile_image = config('settings.ResortProfile_folder');
 
+          if (!is_array($request->support_preference) || !$request->support_preference) {   // QA M3-L3: was a 500
+              return response()->json(['success' => false, 'msg' => 'Choose at least one support channel.']);
+          }
           $support_preference = implode(",", $request->support_preference);
 
           // Store resort details
@@ -300,12 +304,12 @@ class ResortsController extends Controller
           $resort->contract_end_date = $request->contract_end_date;
           $resort->no_of_users = $request->no_of_users;
           $resort->support_preference = $support_preference;
+          $resort->is_hospitality = $request->boolean('is_hospitality', true); // CR 1
+          $resort->industry_id = DB::table('industries')->where('id', (int) $request->industry_id)->value('id'); // CR 7 (null when not set)
           $resort->Support_SLA = $request->Support_SLA;
           $resort->Position_access = $request->Position_access;
-          if (isset($request->logo)) {
-              $fileName = "brand_logo." . Common::imageExtension($request->logo);
-              Common::uploadFile($request->logo, $fileName, $path_logo);
-              $resort->logo = $fileName;
+          if ($request->hasFile('logo')) {
+              $resort->logo = self::storeLogo($request->file('logo'));
           }
 
           // Resort, its master admin, business hours and the Day Off
@@ -316,6 +320,12 @@ class ResortsController extends Controller
           $inTransaction = true;
 
           $saveResort = $resort->save();
+
+          // Client CR 3: a new client starts on the new deposit wallets (existing clients switch after their reconciliation).
+          if ($saveResort) {
+              DB::table('policy_values')->insert(['resort_id' => $resort->id, 'policy_key' => 'visa.wallet_ledger_enabled', 'scope_type' => 'tenant',
+                  'scope_id' => null, 'value' => json_encode(true), 'version' => 1, 'created_at' => now(), 'updated_at' => now()]);
+          }
 
           // Store the admin details
            if ($saveResort) 
@@ -393,12 +403,19 @@ class ResortsController extends Controller
             'is_paid' => 'paid',
         ]);
 
+        // Decision 1: a new resort starts on Employee → Reporting Manager → HR
+        // (existing resorts have no row and keep the rank-based chain).
+        ApprovalChainResolver::save($resort->id, 'leave', 'steps', [
+            ['approver_type' => 'reporting_manager'],
+            ['approver_type' => 'hr_department'],
+        ]);
+
           DB::commit();
           $inTransaction = false;
 
           // The resort exists now; a storage or mail failure is reported,
           // not turned into "creation failed".
-          $response['msg'] = __('messages.addSuccess', ['name' => 'Resort']);
+          $response['msg'] = __('messages.addSuccess', ['name' => 'Organization']);
           try {
               Common::createFolderByResort($resort->id);
           } catch (\Throwable $e) {
@@ -410,7 +427,7 @@ class ResortsController extends Controller
               }
           } catch (\Throwable $e) {
               \Log::error('Resort ' . $resort->id . ': registration email failed: ' . $e->getMessage());
-              $response['msg'] .= ' The set-password email could not be sent — the admin can use "Forgot password" on the resort login page.';
+              $response['msg'] .= ' The set-password email could not be sent — the admin can use "Forgot password" on the organization login page.';
           }
 
           $response['success'] = true;
@@ -478,14 +495,18 @@ class ResortsController extends Controller
         // Find the existing Resort
         $resort = Resort::findOrFail($id);
         // Find the related ResortAdmin
-        $resortAdmin = ResortAdmin::where('resort_id', $resort->id)->first();
+        // The main admin — same query as edit(); ->first() alone could pick a staff account (QA M3-H4).
+        $resortAdmin = ResortAdmin::where('resort_id', $resort->id)->where('is_master_admin', 1)->where('type', 'super')->first();
+        if (!$resortAdmin) {
+            return response()->json(['success' => false, 'msg' => 'This organization has no main admin account.']);
+        }
         // Validate resort email for uniqueness, excluding the current resort
         $resort_email_validator = Validator::make($request->all(), [
             'resort_email' => 'email:rfc,dns|unique:resorts,resort_email,' . $resort->id
         ]);
 
         if ($resort_email_validator->fails()) {
-            return response()->json(['success' => false, 'msg' => 'The resort email must be a valid and unique email address.']);
+            return response()->json(['success' => false, 'msg' => 'The organization email must be a valid and unique email address.']);
         }
 
         // Validate resort IT email for uniqueness, excluding the current resort
@@ -494,13 +515,13 @@ class ResortsController extends Controller
         ]);
 
         if ($resort_it_email_validator->fails()) {
-            return response()->json(['success' => false, 'msg' => 'The resort IT email must be a valid and unique email address.']);
+            return response()->json(['success' => false, 'msg' => 'The organization IT email must be a valid and unique email address.']);
         }
 
         // Employee IDs are "<prefix>-<n>" and the mobile app logs in by
         // Employee ID alone, so two resorts sharing a prefix share IDs.
         if (Validator::make($request->all(), ['resort_prefix' => 'required|unique:resorts,resort_prefix,' . $resort->id])->fails()) {
-            return response()->json(['success' => false, 'msg' => 'The resort prefix is required and must not be used by another resort.']);
+            return response()->json(['success' => false, 'msg' => 'The organization prefix is required and must not be used by another organization.']);
         }
 
         // Validate personal email for uniqueness, excluding the current resort admin
@@ -524,6 +545,9 @@ class ResortsController extends Controller
         // Proceed with storing the file if validation passes
         $path_logo = config('settings.brand_logo_folder');
         $path_profile_image = config('settings.ResortProfile_folder');
+        if (!is_array($request->support_preference) || !$request->support_preference) {   // QA M3-L3: was a 500
+            return response()->json(['success' => false, 'msg' => 'Choose at least one support channel.']);
+        }
         $support_preference = implode(",", $request->support_preference);
 
         // Update resort details
@@ -576,14 +600,19 @@ class ResortsController extends Controller
         $resort->contract_end_date = $request->contract_end_date;
         $resort->no_of_users = $request->no_of_users;
         $resort->wisdom_daily_limit = $request->filled('wisdom_daily_limit') ? max(1, (int) $request->wisdom_daily_limit) : null;
-        $resort->wisdom_monthly_budget = $request->filled('wisdom_monthly_budget') ? max(0, (float) $request->wisdom_monthly_budget) : null;
+        // Blank or 0 = the platform default cap (USD 10); there is no "no cap" value.
+        $resort->wisdom_monthly_budget = (float) $request->wisdom_monthly_budget > 0 ? (float) $request->wisdom_monthly_budget : null;
         $resort->support_preference = $support_preference;
+        if ($request->has('is_hospitality')) {
+            $resort->is_hospitality = $request->boolean('is_hospitality'); // CR 1
+        }
+        if ($request->has('industry_id')) {
+            $resort->industry_id = DB::table('industries')->where('id', (int) $request->industry_id)->value('id'); // CR 7
+        }
         $resort->Support_SLA = $request->Support_SLA;
         $resort->Position_access = $request->Position_access;
-        if (isset($request->logo)) {
-            $fileName = "brand_logo." . Common::imageExtension($request->logo);
-            Common::uploadFile($request->logo, $fileName, $path_logo);
-            $resort->logo = $fileName;
+        if ($request->hasFile('logo')) {
+            $resort->logo = self::storeLogo($request->file('logo'));
         }
 
         $saveResort = $resort->save();
@@ -641,7 +670,7 @@ class ResortsController extends Controller
       }
 
         $response['success'] = true;
-        $response['msg'] = __('messages.updateSuccess', ['name' => 'Resort']);
+        $response['msg'] = __('messages.updateSuccess', ['name' => 'Organization']);
         $response['redirect_url'] = route('admin.resorts.index');
         return response()->json($response);
 
@@ -660,8 +689,9 @@ class ResortsController extends Controller
         $data = Resort::findOrFail($id);
         // Soft delete the resort
         $data->delete();
+        self::revokeOrganizationTokens([$data->id]);   // archived = no sign-in on the phone either (QA M3-C1)
         $response['success'] = true;
-        $response['msg'] = __('messages.archiveSuccess', ['name' => 'Resort']);
+        $response['msg'] = __('messages.archiveSuccess', ['name' => 'Organization']);
     } catch (\Exception $e) {
         \Log::emergency("File: " . $e->getFile());
         \Log::emergency("Line: " . $e->getLine());
@@ -672,6 +702,33 @@ class ResortsController extends Controller
     return response()->json($response);
   }
 
+  /**
+   * Stores an organization logo where Common::GetResortLogo reads it (same as the organization's own site settings):
+   * a unique name per upload, so two organizations never share one file, and the app's file disk (Wasabi on prod)
+   * through StorageHelper — not the local folder (QA M3-M1).
+   */
+  private static function storeLogo(\Illuminate\Http\UploadedFile $file): string
+  {
+    $fileName = 'brand_logo_' . Str::lower(Str::random(10)) . '_' . time() . '.' . Common::imageExtension($file);
+    $basePath = config('settings.brand_logo_folder');
+    if (config('settings.storage_driver') === 'local') {
+      Common::uploadFile($file, $fileName, $basePath);
+    } elseif (!\App\Helpers\StorageHelper::put($basePath . '/' . $fileName, file_get_contents($file->getRealPath()))) {
+      throw new \RuntimeException('The logo could not be stored.');
+    }
+    return $fileName;
+  }
+
+  /** Revokes every mobile token of the given organizations' logins; never fails the archive. */
+  private static function revokeOrganizationTokens(array $resortIds): void
+  {
+    try {
+      ResortAdmin::whereIn('resort_id', $resortIds)->each(fn ($admin) => Common::revokeAllApiTokens($admin));
+    } catch (\Throwable $e) {
+      \Log::warning('revokeOrganizationTokens failed: ' . $e->getMessage());
+    }
+  }
+
   public function restore($id)
   {
     try {
@@ -680,13 +737,13 @@ class ResortsController extends Controller
         // Restore the resort
         $resort->restore();
         $response['success'] = true;
-        $response['msg'] = __('messages.restoreSuccess', ['name' => 'Resort']);
+        $response['msg'] = __('messages.restoreSuccess', ['name' => 'Organization']);
     } catch (\Exception $e) {
         \Log::emergency("File: " . $e->getFile());
         \Log::emergency("Line: " . $e->getLine());
         \Log::emergency("Message: " . $e->getMessage());
         $response['success'] = false;
-        $response['msg'] = __('messages.restoreFailed', ['name' => 'Resort']);
+        $response['msg'] = __('messages.restoreFailed', ['name' => 'Organization']);
     }
     return response()->json($response);
   }
@@ -701,9 +758,10 @@ class ResortsController extends Controller
       foreach ($data as $key => $value) {
         $value->delete();
       }
+      self::revokeOrganizationTokens($data->pluck('id')->all());
       if($ignored == 0) {
         $response['success'] = true;
-        $response['msg'] = __('messages.deleteSuccess', ['name' => 'Resort']);
+        $response['msg'] = __('messages.deleteSuccess', ['name' => 'Organization']);
       }
       return response()->json($response);
     } catch( \Exception $e ) {
@@ -770,7 +828,22 @@ class ResortsController extends Controller
         }
 
 
-        return view('admin.resorts.edit-permissions', compact('resort_id','Resortmodules','ModuleWisePermission'));
+        // Approval flow (decision 1): Leave chain for this resort.
+        $leaveChain = ApprovalChainResolver::chainFor((int) $resort_id, 'leave');
+        $approverTypes = ApprovalChainResolver::TYPES;
+        $chainPositions = ResortPosition::where('resort_id', $resort_id)->orderBy('position_title')->get(['id', 'position_title']);
+        $chainEmployees = \App\Models\Employee::with('resortAdmin:id,first_name,last_name')->where('resort_id', $resort_id)
+            ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))
+            ->orderBy('Emp_id')->get(['id', 'Emp_id', 'Admin_Parent_id']);
+
+        // Client CR 10 / 7: which view opens, and the starter pack the client's industry suggests (pre-selected only, never applied).
+        $resortRow = DB::table('resorts')->where('id', $resort_id)->first(['is_hospitality', 'industry_id']);
+        $isHospitality = (bool) ($resortRow->is_hospitality ?? true);
+        $hospitalityOnly = (array) config('settings.hospitality_only_modules', []);
+        $suggestedPack = $resortRow && $resortRow->industry_id ? DB::table('industries')->where('id', $resortRow->industry_id)->value('starter_pack') : null;
+
+        return view('admin.resorts.edit-permissions', compact('resort_id','Resortmodules','ModuleWisePermission','leaveChain','approverTypes','chainPositions','chainEmployees',
+            'isHospitality', 'hospitalityOnly', 'suggestedPack'));
     } catch (\Exception $e) {
         \Log::emergency("File: ".$e->getFile());
         \Log::emergency("Line: ".$e->getLine());
@@ -825,7 +898,7 @@ class ResortsController extends Controller
             'Security',
             'Special Features',
             'Settings',
-            'Resort Profile',
+            'Organization Profile',
             'Roles And Permission'
         ];
 
@@ -990,7 +1063,7 @@ class ResortsController extends Controller
           'module_permissions.*'   => 'array',
           'module_permissions.*.*' => 'integer',
       ], [
-          'module_permissions.required' => __('Please Select Module wise Pages to  give resort permission'),
+          'module_permissions.required' => __('Please Select Module wise Pages to  give organization permission'),
       ]);
       if ($validator->fails()) {
           return response()->json(['success' => false, 'msg' => $validator->errors()->first()]);
@@ -1013,7 +1086,7 @@ class ResortsController extends Controller
           ->all();
 
       if (!$rows) {
-          return response()->json(['success' => false, 'msg' => __('Please Select Module wise Pages to  give resort permission')]);
+          return response()->json(['success' => false, 'msg' => __('Please Select Module wise Pages to  give organization permission')]);
       }
 
       try {
@@ -1025,8 +1098,57 @@ class ResortsController extends Controller
           Log::error('Resort permission update failed', ['resort_id' => $resort->id, 'error' => $e->getMessage()]);
           return response()->json(['success' => false, 'msg' => __('Something went wrong')]);
       }
+      // Take effect at once: the WAI Guide's cached allowed routes are per resort + position (the route middleware and
+      // the mobile api.module gate read the table live).
+      foreach (\App\Models\Employee::where('resort_id', $resort->id)->whereNotNull('Position_id')->distinct()->pluck('Position_id') as $positionId) {
+          \App\Helpers\Common::forgetAllowedRoutes($resort->id, $positionId);
+      }
 
-      return response()->json(['success' => true, 'msg' => __('Resort Permission granted successfully')]);
+      return response()->json(['success' => true, 'msg' => __('Organization Permission granted successfully')]);
+  }
+
+  /** Decision 1: pick the resort's Leave approval flow — legacy rank chain or custom steps. */
+  public function updateApprovalFlow(Request $request, $resort_id)
+  {
+      $resort = Resort::findOrFail($resort_id);
+      $validator = Validator::make($request->all(), [
+          'mode'                   => 'required|in:legacy,steps',
+          'steps'                  => 'required_if:mode,steps|array|max:' . ApprovalChainResolver::MAX_STEPS,
+          'steps.*.approver_type'  => 'required|in:' . implode(',', ApprovalChainResolver::TYPES),
+          'steps.*.approver_ref'   => 'nullable|integer',
+          'steps.*.sla_hours'      => 'nullable|integer|min:1|max:8760',
+      ], [
+          'steps.required_if' => 'Add at least one approval step.',
+          'steps.max'         => 'A chain can have at most ' . ApprovalChainResolver::MAX_STEPS . ' steps.',
+      ]);
+      if ($validator->fails()) {
+          return response()->json(['success' => false, 'msg' => $validator->errors()->first()]);
+      }
+
+      $steps = [];
+      if ($request->mode === 'steps') {
+          foreach (array_values($request->input('steps', [])) as $i => $step) {
+              $type = $step['approver_type'];
+              $ref = in_array($type, ['position', 'employee'], true) ? ($step['approver_ref'] ?? null) : null;
+              // The position / employee must belong to this resort.
+              $valid = match ($type) {
+                  'position' => $ref && ResortPosition::where('resort_id', $resort->id)->whereKey($ref)->exists(),
+                  'employee' => $ref && \App\Models\Employee::where('resort_id', $resort->id)->whereKey($ref)
+                      ->where(fn ($q) => $q->whereNull('status')->orWhereIn('status', ['Active', 'Probationary']))->exists(),
+                  default    => true,
+              };
+              if (!$valid) {
+                  return response()->json(['success' => false, 'msg' => 'Step ' . ($i + 1) . ': choose a ' . $type . ' of this organization.']);
+              }
+              $steps[] = ['approver_type' => $type, 'approver_ref' => $ref, 'sla_hours' => $step['sla_hours'] ?? null];
+          }
+          if (!$steps) {
+              return response()->json(['success' => false, 'msg' => 'Add at least one approval step.']);
+          }
+      }
+
+      ApprovalChainResolver::save($resort->id, 'leave', $request->mode, $steps);
+      return response()->json(['success' => true, 'msg' => 'Leave approval flow saved.']);
   }
 
   // public function loginAsResortAdmin($resort_id)

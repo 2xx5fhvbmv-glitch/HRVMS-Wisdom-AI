@@ -113,7 +113,7 @@ class SecurityProdCheck extends Command
     /** 5. Environment values (presence/shape only, never the values of secrets). */
     private function environment(): void
     {
-        $this->result(config('broadcasting.default') === 'pusher' ? 'PASS' : 'WARN', 'BROADCAST_DRIVER', (string) config('broadcasting.default'));
+        $this->result(in_array(config('broadcasting.default'), ['pusher', 'reverb'], true) ? 'PASS' : 'WARN', 'BROADCAST_DRIVER', (string) config('broadcasting.default'));
         $key = (string) config('app.file_encryption_key');   // env() is null once config is cached
         $this->result($key !== '' ? 'PASS' : 'FAIL', 'ENCRYPTION_KEY set', $key !== '' ? 'non-empty' : 'EMPTY — encrypted files cannot be read');
         $url = (string) config('app.url');

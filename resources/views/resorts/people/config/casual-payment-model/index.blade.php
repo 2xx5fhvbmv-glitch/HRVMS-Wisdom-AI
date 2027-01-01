@@ -23,7 +23,7 @@
         <div class="card mb-4">
             <div class="card-body">
                 <h5 class="mb-3">Payment model</h5>
-                <p class="text-muted" style="font-size:13px;">Two models exist industry-wide — pick the one this resort uses.</p>
+                <p class="text-muted" style="font-size:13px;">Two models exist industry-wide — pick the one this organization uses.</p>
                 <div class="d-flex flex-column gap-2">
                     <label class="d-flex align-items-center gap-2">
                         <input type="radio" name="casual_payment_model" value="lump_sum" id="cpm-lump-sum" {{ $paymentModel === 'lump_sum' ? 'checked' : '' }}>

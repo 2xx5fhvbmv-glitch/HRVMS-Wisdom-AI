@@ -64,6 +64,9 @@
                     <div class="bg leave">
                         <p><a href="{{ route('leave.details', ['leave_id' => base64_encode($request->id)]) }}" class="a-link">View Leave Balance</a></p>
                     </div>
+                    @if($travelDocs = array_column(\App\Services\Leave\LeaveTravelGate::stored($request), 'doc'))
+                        <div class="mb-1"><span class="badge bg-warning text-dark" title="Expires during or soon after this leave — see View">Travel docs: {{ implode(', ', $travelDocs) }}</span></div>
+                    @endif
                     <div class="mb-2">
                         <span class="badge {{ $request->status_class ?? 'badge-themeWarning' }}">{{ $request->status_text ?? 'Pending' }}</span>
                     </div>
@@ -118,6 +121,9 @@
                     <div class="bg leave">
                         <p><span class="text-lightblue">{{$request -> available_balance}}</span> Leaves Available</p>
                     </div>
+                    @if($travelDocs = array_column(\App\Services\Leave\LeaveTravelGate::stored($request), 'doc'))
+                        <div class="mb-1"><span class="badge bg-warning text-dark" title="Expires during or soon after this leave — see View">Travel docs: {{ implode(', ', $travelDocs) }}</span></div>
+                    @endif
                     <div class="mb-2">
                         <span class="badge {{ $request->status_class ?? 'badge-themeWarning' }}">{{ $request->status_text ?? 'Pending' }}</span>
                     </div>

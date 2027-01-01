@@ -1,5 +1,5 @@
 @extends('admin.layouts.app')
-@section('page_tab_title' ,"Archived Resorts")
+@section('page_tab_title' ,"Archived Organizations")
 
 @section('content')
 <div class="content-wrapper">
@@ -9,9 +9,9 @@
         <div class="col-12">
           <div class="card">
             <div class="card-header">
-              <h1>Archived Resorts</h1>
+              <h1>Archived Organizations</h1>
               <div>
-                <a href="{{ route('admin.resorts.index') }}" class="btn btn-secondary float-right mr-2"><i class="fas fa-arrow-left"></i> Back to Resorts</a>
+                <a href="{{ route('admin.resorts.index') }}" class="btn btn-secondary float-right mr-2"><i class="fas fa-arrow-left"></i> Back to Organizations</a>
               </div>
             </div>
             <div class="card-body">
@@ -20,9 +20,9 @@
                   <thead>
                     <tr>
                       <th><input type="checkbox" name="all_chk" id="all_chk"></th>
-                      <th>Resort ID</th>
-                      <th>Resort Name</th>
-                      <th>Resort Email</th>
+                      <th>Organization ID</th>
+                      <th>Organization Name</th>
+                      <th>Organization Email</th>
                       <th>Status</th>
                       <th>Payment Status</th>
                       <th>Created By</th>

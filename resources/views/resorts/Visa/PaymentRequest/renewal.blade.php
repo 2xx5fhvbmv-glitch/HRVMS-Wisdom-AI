@@ -222,7 +222,7 @@
                                     <tbody>
                                         @if($QuotaSlotVariable)
                                             <tr>
-                                                <th>{{$QuotaSlotVariable->Month}}</th>
+                                                <th>{{ $QuotaSlotVariable->Due_Date ? \Carbon\Carbon::parse($QuotaSlotVariable->Due_Date)->format('M Y') : $QuotaSlotVariable->Month }}</th>
                                                 <td>{!! Common::formatMvr($QuotaSlotVariable->Amt) !!}
                                                     @if(($QuotaSlotVariable->Months ?? 1) > 1)<span class="badge badge-themeNew ms-1">{{ $QuotaSlotVariable->Months }} months</span>@endif
                                                 </td>
@@ -281,7 +281,7 @@
                                     </thead>
                                     <tbody>
                                         <tr>
-                                            <th>{{$WorkPermitCommonVariable->Month}}</th>
+                                            <th>{{ $WorkPermitCommonVariable->Due_Date ? \Carbon\Carbon::parse($WorkPermitCommonVariable->Due_Date)->format('M Y') : $WorkPermitCommonVariable->Month }}</th>
                                             <td>{!! Common::formatMvr($WorkPermitCommonVariable->Amt) !!}
                                                 @if(($WorkPermitCommonVariable->Months ?? 1) > 1)<span class="badge badge-themeNew ms-1">{{ $WorkPermitCommonVariable->Months }} months</span>@endif
                                             </td>

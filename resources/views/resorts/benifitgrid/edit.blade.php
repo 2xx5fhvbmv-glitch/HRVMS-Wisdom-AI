@@ -177,6 +177,10 @@
                                     <td><span class="bg-lt">Ramadan Bonus</span><span class="bg-amt">· amount</span></td>
                                     <td class="bg-c-mid">
                                         <input type="number" min="0" step="any" id="ramadan_bonus" name="ramadan_bonus" class="bg-inp bg-sm" value="{{$benefit_grid->ramadan_bonus}}" @if(isset($isViewMode) && $isViewMode) disabled @endif/>
+                                        <select name="ramadan_bonus_currency" id="ramadan_bonus_currency" class="bg-inp bg-sm" aria-label="Ramadan bonus currency" @if(isset($isViewMode) && $isViewMode) disabled @endif>
+                                            <option value="MVR" @if(($benefit_grid->ramadan_bonus_currency ?? 'MVR') !== 'USD') selected @endif>MVR</option>
+                                            <option value="USD" @if(($benefit_grid->ramadan_bonus_currency ?? 'MVR') === 'USD') selected @endif>USD</option>
+                                        </select>
                                     </td>
                                     <td class="bg-c-elig">
                                         <select name="ramadan_bonus_eligibility"
@@ -187,9 +191,9 @@
                                             @if(isset($isViewMode) && $isViewMode) disabled @endif
                                             class="form-select select2t-none">
                                             <option value="all" @if($benefit_grid->ramadan_bonus_eligibility == "all") selected @endif>All Employees</option>
-                                            <option value="all_muslim" @if($benefit_grid->ramadan_bonus_eligibility == "all_muslims") selected @endif>All Muslims</option>
-                                            <option value="local_muslim" @if($benefit_grid->ramadan_bonus_eligibility == "local_muslims") selected @endif>All Local Muslims</option>
-                                            <option value="all_local" @if($benefit_grid->ramadan_bonus_eligibility == "locals") selected @endif>All Local Employees</option>
+                                            <option value="all_muslim" @if($benefit_grid->ramadan_bonus_eligibility == "all_muslim") selected @endif>All Muslims</option>
+                                            <option value="local_muslim" @if($benefit_grid->ramadan_bonus_eligibility == "local_muslim") selected @endif>All Local Muslims</option>
+                                            <option value="all_local" @if($benefit_grid->ramadan_bonus_eligibility == "all_local") selected @endif>All Local Employees</option>
                                         </select>
                                         <div id="div-ramadan_bonus_eligibility"></div>
                                     </td>
@@ -778,6 +782,10 @@
                                     <td><span class="bg-lt">Ramadan Bonus</span><span class="bg-amt">· amount</span></td>
                                     <td class="bg-c-mid">
                                         <input type="number" min="0" step="any" id="ramadan_bonus" name="ramadan_bonus" class="bg-inp bg-sm" value="${response.bonus_amount ?? 0}" ${response.isViewMode ? 'disabled' : ''} />
+                                        <select name="ramadan_bonus_currency" id="ramadan_bonus_currency" class="bg-inp bg-sm" aria-label="Ramadan bonus currency" ${response.isViewMode ? 'disabled' : ''}>
+                                            <option value="MVR" selected>MVR</option>
+                                            <option value="USD">USD</option>
+                                        </select>
                                     </td>
                                     <td class="bg-c-elig">
                                         <select name="ramadan_bonus_eligibility"

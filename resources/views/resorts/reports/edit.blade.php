@@ -246,7 +246,7 @@ $(document).ready(function() {
         var formData = new FormData(this);
         $form.find('.alert-danger').remove();
         $.ajax({
-            url: "{{ route('reports.store') }}",
+            url: "{{ route('reports.update', base64_encode($report->id)) }}", // QA M2: saves the same report, no copy
             method: 'POST',
             data: formData,
             processData: false,

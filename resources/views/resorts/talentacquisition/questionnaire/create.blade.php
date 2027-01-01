@@ -157,7 +157,7 @@
                                     <select class="form-select dd-native-select" name="language[]" id="Language_1" aria-label="Default select example">
                                         <option > </option>
                                         @if($ResortLanguages->isNotEmpty())
-                                            <optgroup label="Resort Languages">
+                                            <optgroup label="Organization Languages">
                                             @foreach ($ResortLanguages as $l)
                                             <option value="{{$l->id}}">{{$l->name}}</option>
                                             @endforeach
@@ -414,7 +414,7 @@
                                                         <select class="form-select dd-native-select" name="language[]" id="Language_${nos1}" aria-label="Default select example">
                                                             <option > </option>
                                                             @if($ResortLanguages->isNotEmpty())
-                                                                <optgroup label="Resort Languages">
+                                                                <optgroup label="Organization Languages">
                                                                 @foreach ($ResortLanguages as $l)
                                                                 <option value="{{$l->id}}">{{$l->name}}</option>
                                                                 @endforeach
@@ -480,7 +480,7 @@
                     // "VideoQuestion":{required:true},
                 },
                 messages: {
-                    "ResortDivision[]": { required: "Please select at least one resort division." },
+                    "ResortDivision[]": { required: "Please select at least one organization division." },
                     "Department[]": { required: "Please select at least one department." },
                     "Position[]": { required: "Please select at least one position." },
                     "AddQuestion[]": { required: "Please enter at least one question." },

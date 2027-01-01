@@ -382,6 +382,7 @@ class PerformanceDashboardController extends Controller
 
         $generatedAt = Carbon::parse($cached['generated_at']);
         $insights = $cached['insights'];
+        $insights = \App\Helpers\Common::applyDashboardAi($insights); // AI text stored by the queued job, if done
         $insights['_meta'] = [
             'generated_at'   => $generatedAt,
             'can_regenerate' => (int) $generatedAt->diffInHours($now, true) >= $cooldownHours,

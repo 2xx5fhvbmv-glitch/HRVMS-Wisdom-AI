@@ -25,6 +25,7 @@
             <!-- <div class="col-auto  ms-auto"><a class="btn btn-theme">Upload Document</a></div> -->
          </div>
       </div>
+      @include('resorts.FileManagment.partials.ai-sort')
       <div class="card">
          <div class="row g-md-4 g-3">
             <div class="col-xl-4 col-lg-5">
@@ -144,6 +145,9 @@
 <nav id="context-menu" class="context-menu">
    <ul>
       <li><a href="#renameDocument-modal" class="passContext-menu" data-bs-toggle="modal">Rename</a></li>
+      @if(Common::isFileManagementPrivileged())
+      <li><a href="{{ route('FileManage.FileVersionList') }}" class="passContext-menu" id="versionHistoryLink">Older versions</a></li>
+      @endif
    </ul>
 </nav>
 <!-- modal -->
@@ -657,7 +661,8 @@
                         'application/msword', 'application/vnd.ms-excel'   // Word & Excel
                     ];
                     let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
-                    $(".downloadLink").attr('href', fileUrl);
+                    // Downloads go through the server (access check + download log), not the preview link.
+                    $(".downloadLink").attr('href', @json(route('FileManage.download', '__u__')).replace('__u__', encodeURIComponent(unique_id))).removeAttr('download');
                     $(".downloadLink").attr('data-unique_id', unique_id);
                     if (imageTypes.includes(mimeType)) 
                     {
@@ -712,46 +717,7 @@
     });
    
     
-    $(document).on( "click",".downloadLink", function() 
-    {
-        var unqiue_id = $(this).data('unique_id');
-        $.ajax({
-           url: "{{ route('FileManage.AuditlogStore') }}", // Your route for file upload
-           type: "post",
-           data: {"_token":"{{ csrf_token() }}","unqiue_id":unqiue_id},
-       
-           success: function(response) {
-             
-   
-           },
-           error: function(xhr, status, error) 
-           {
-               try {
-                   const response = xhr.responseJSON;
-                   
-                   if (response && response.success === false) 
-                   {
-                       toastr.error(response.message, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else if (response && response.errors) {
-                       const errorMessages = Object.values(response.errors).flat().join('<br>');
-                       toastr.error(errorMessages, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else {
-                       toastr.error("An unexpected error occurred", "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   }
-               } catch (e) {
-                   toastr.error("An unexpected error occurred", "Error", {
-                       positionClass: 'toast-bottom-right'
-                   });
-               }
-           }
-       });
-    });
+    // FM H2: downloads are logged by the server's download route now (FileDownloadController).
     $(document).on( "click",".MoveAllFiles", function() 
    {
 
@@ -1005,6 +971,7 @@
                var renameFile = taskItemInContext.getAttribute("data-name");
    
                
+               $("#versionHistoryLink").attr('href', @json(route('FileManage.FileVersionList')) + '?file=' + encodeURIComponent(dataId));
                $("#file_id").val( dataId); // Add data-id to the context menu
                
                $("#renameFile").val( renameFile); // Add data-id to the context menu

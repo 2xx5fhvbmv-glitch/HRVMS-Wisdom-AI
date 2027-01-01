@@ -33,22 +33,19 @@ class EmployeeChatController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
         }
 
-        $employee   = $this->user->GetEmployee;
-        $sender_id  = $employee->id;
-        $restrictedRanks = [1, 2, 4, 8];
-
-        $sender     = Employee::where('id', $sender_id)->where('resort_id', $this->resort_id)->first();
+        // Module 15 M3 (rule 6): one chat for everyone — no rank restriction; only people still working can be messaged.
+        // chat_user_id is the receiver's resort_admins id, the id the main chat (chat/view, chat/send-message) uses.
         $receiver   = Employee::where('id', $user_id)->where('resort_id', $this->resort_id)->first();
 
         if (!$receiver) {
             return response()->json(['success' => false, 'message' => 'User not found'], 404);
         }
 
-        if (in_array($sender->rank, $restrictedRanks) || in_array($receiver->rank, $restrictedRanks)) {
-            return response()->json(['success' => false, 'message' => 'Conversation between these ranks is not allowed.'], 200);
+        if (!in_array($receiver->status, Employee::LOGIN_ALLOWED_STATUSES, true)) {
+            return response()->json(['success' => false, 'message' => 'This person is no longer with the organization.'], 200);
         }
 
-        return response()->json(['success' => true, 'message' => 'Connection allowed']);
+        return response()->json(['success' => true, 'message' => 'Connection allowed', 'chat_user_id' => $receiver->Admin_Parent_id]);
     }
 
     public function sendMessage(Request $request){

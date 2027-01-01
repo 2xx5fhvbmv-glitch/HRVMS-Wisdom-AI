@@ -10,6 +10,7 @@ use App\Models\Vacancies;
 use App\Models\Resort;
 use App\Jobs\TaEmailSent;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 
 class OfferLetterResponseController extends Controller
@@ -79,14 +80,25 @@ class OfferLetterResponseController extends Controller
             return $stale;
         }
 
-        $offer->update([
-            'status' => 'Accepted',
-            'responded_at' => Carbon::now(),
-        ]);
+        // TA audit H6 (rule 7): the reply counts only while the applicant is still waiting on this offer — both
+        // updates from the expected status in one transaction, as ContractResponseController::accept does.
+        DB::beginTransaction();
+        $updated = ApplicantOfferContract::where('id', $offer->id)->where('status', $offer->status)
+            ->update(['status' => 'Accepted', 'responded_at' => Carbon::now()]);
+        $moved = $updated ? ApplicantWiseStatus::where('id', $offer->applicant_status_id)->where('status', 'Offer Letter Sent')
+            ->update(['status' => 'Offer Letter Accepted']) : 0;
+        if (!$moved) {
+            DB::rollBack();
+            return $this->noLongerValid($token);
+        }
+        DB::commit();
 
-        // Update applicant status
-        ApplicantWiseStatus::where('id', $offer->applicant_status_id)->where('status', 'Offer Letter Sent')
-            ->update(['status' => 'Offer Letter Accepted']);
+        // F8 ledger: the candidate accepted this exact offer (hash of what they were shown).
+        \App\Services\AcknowledgementService::record([
+            'resort_id' => $offer->resort_id, 'subject_type' => 'offer-letter', 'subject_id' => $offer->id,
+            'document' => $offer->generated_html ?: ($offer->file_path . '|' . $offer->id),
+            'signature_name' => 'Applicant #' . $offer->applicant_id,
+        ]);
 
         // Send offer letter email with download link
         $this->sendOfferLetterEmail($offer);
@@ -128,14 +140,20 @@ class OfferLetterResponseController extends Controller
             'rejection_reason' => 'nullable|string|max:1000',
         ]);
 
-        $offer->update([
+        // TA audit H6 (rule 7): same guard as accept().
+        DB::beginTransaction();
+        $updated = ApplicantOfferContract::where('id', $offer->id)->where('status', $offer->status)->update([
             'status' => 'Rejected',
             'rejection_reason' => $request->rejection_reason ? preg_replace('/[\x00-\x1F\x7F]/u', '', $request->rejection_reason) : null,
             'responded_at' => Carbon::now(),
         ]);
-
-        ApplicantWiseStatus::where('id', $offer->applicant_status_id)->where('status', 'Offer Letter Sent')
-            ->update(['status' => 'Offer Letter Rejected']);
+        $moved = $updated ? ApplicantWiseStatus::where('id', $offer->applicant_status_id)->where('status', 'Offer Letter Sent')
+            ->update(['status' => 'Offer Letter Rejected']) : 0;
+        if (!$moved) {
+            DB::rollBack();
+            return $this->noLongerValid($token);
+        }
+        DB::commit();
 
         return redirect()->route('resort.offer.letter.show', $token)
             ->with('success', 'Offer letter has been declined.');
@@ -149,9 +167,13 @@ class OfferLetterResponseController extends Controller
     {
         $superseded = ApplicantOfferContract::where('applicant_id', $offer->applicant_id)
             ->where('resort_id', $offer->resort_id)->where('id', '>', $offer->id)->exists();
-        return $superseded
-            ? redirect()->route('resort.offer.letter.show', $token)->with('error', 'This offer letter link is no longer valid. Please use the most recent email from HR.')
-            : null;
+        return $superseded ? $this->noLongerValid($token) : null;
+    }
+
+    private function noLongerValid($token)
+    {
+        return redirect()->route('resort.offer.letter.show', $token)
+            ->with('error', 'This offer letter link is no longer valid. Please contact HR or use the most recent email from HR.');
     }
 
     /** N18: the candidate's copy, keyed by the link token (the file itself is private). */
@@ -191,7 +213,7 @@ class OfferLetterResponseController extends Controller
                 <p>Thank you for accepting the offer. Please find your offer letter below.</p>
                 <table style='width:100%;border-collapse:collapse;margin:16px 0;'>
                     <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Position</td><td style='padding:8px;border:1px solid #ddd;'>" . ($vacancy ?? '-') . "</td></tr>
-                    <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Resort</td><td style='padding:8px;border:1px solid #ddd;'>{$resortName}</td></tr>
+                    <tr><td style='padding:8px;border:1px solid #ddd;font-weight:600;'>Organization</td><td style='padding:8px;border:1px solid #ddd;'>{$resortName}</td></tr>
                 </table>
                 <p><a href='{$downloadLink}' target='_blank' style='display:inline-block;padding:12px 24px;background:#004552;color:#fff;text-decoration:none;border-radius:8px;font-weight:600;'>Download Offer Letter</a></p>
                 <p>&nbsp;</p>

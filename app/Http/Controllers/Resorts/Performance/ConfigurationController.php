@@ -96,7 +96,7 @@ class ConfigurationController extends Controller
             'category_title.required' => 'The Category Name field is required. Please write something.',
             'category_title.array' => 'Invalid Category Name format.',
             'category_title.*.required' => 'Each Category Name is required.',
-            'category_title.*.unique' => 'The Category Name ":input" already exists for this resort.',
+            'category_title.*.unique' => 'The Category Name ":input" already exists for this organization.',
             'category_title.*.max' => 'The maximum allowed length for the Category Name is 50 characters.',
 
             'category_weightage.required' => 'The Category Weightage field is required.',
@@ -164,7 +164,7 @@ class ConfigurationController extends Controller
         ], [
             'category_title.required' => 'The Category Name field is required. Please write something.',
 
-            'category_title.unique' => 'The Category Name  already exists for this resort.',
+            'category_title.unique' => 'The Category Name  already exists for this organization.',
             'category_title.max' => 'The maximum allowed length for the Category Name is 50 characters.',
 
             'category_weightage.required' => 'The Category Weightage field is required.',
@@ -260,7 +260,7 @@ class ConfigurationController extends Controller
                 ],
             ], [
                 'FormName.required' => 'The Form Name field is required. Please write something.',
-                'FormName.unique' => 'The Form Name already exists for this resort.',
+                'FormName.unique' => 'The Form Name already exists for this organization.',
                 'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
             ]);
             if($validator->fails())
@@ -274,13 +274,9 @@ class ConfigurationController extends Controller
             DB::beginTransaction();
             try
             {
-                $PerformanceTemplateForm = PerformanceTemplateForm::updateOrCreate([
-                        'resort_id'=>$this->resort->resort_id,
-                        'Division_id'=>$Division_id,
-                        'Department_id'=>$Department_id,
-                        'Section_id'=>$Section_id,
-                        'Position_id'=>$Position_id],
-                        [
+                // Rule 4: saving a form never overwrites another one — several
+                // forms per department/position are allowed, each uniquely named.
+                $PerformanceTemplateForm = PerformanceTemplateForm::create([
                                     'resort_id'=>$this->resort->resort_id,
                                     'Division_id'=>$Division_id,
                                     'Department_id'=>$Department_id,
@@ -288,7 +284,6 @@ class ConfigurationController extends Controller
                                     'Position_id'=>$Position_id,
                                     'form_structure'=>$form_data,
                                     'FormName'=>$FormName
-
                         ]);
                 DB::commit();
                 return response()->json([
@@ -384,7 +379,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -395,6 +390,9 @@ class ConfigurationController extends Controller
             ], 422);
         }
 
+        if ($msg = $this->formLockedMessage('template', $Form_id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -422,6 +420,9 @@ class ConfigurationController extends Controller
     public function DestroyPerformanceTemplateForm($id)
     {
         $id =  base64_decode($id);
+        if ($msg = $this->formLockedMessage('template', $id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -456,7 +457,7 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
         if($validator->fails())
@@ -545,9 +546,15 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        if ($msg = $this->formLockedMessage('ninty', $Form_id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
 
         DB::beginTransaction();
         try
@@ -577,6 +584,9 @@ class ConfigurationController extends Controller
     public function DestroyNintyDayPerformanceForm($id)
     {
         $id =  base64_decode($id);
+        if ($msg = $this->formLockedMessage('ninty', $id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -681,9 +691,12 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
 
         DB::beginTransaction();
         try
@@ -740,9 +753,15 @@ class ConfigurationController extends Controller
             ],
         ], [
             'FormName.required' => 'The Form Name field is required. Please write something.',
-            'FormName.unique' => 'The Form Name already exists for this resort.',
+            'FormName.unique' => 'The Form Name already exists for this organization.',
             'FormName.max' => 'The maximum allowed length for the Form Name is 50 characters.',
         ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        if ($msg = $this->formLockedMessage('prof', $Form_id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
 
         DB::beginTransaction();
         try
@@ -772,6 +791,9 @@ class ConfigurationController extends Controller
     {
 
         $id =  base64_decode($id);
+        if ($msg = $this->formLockedMessage('prof', $id)) {
+            return response()->json(['success' => false, 'message' => $msg, 'errors' => ['form' => [$msg]]], 422);
+        }
         DB::beginTransaction();
         try
         {
@@ -790,5 +812,40 @@ class ConfigurationController extends Controller
             \Log::emergency("Message: " . $e->getMessage());
             return response()->json(['error' => 'Failed to Delete Professional Form'], 500);
         }
+    }
+
+    /**
+     * Rule 4: a form used by any cycle (or, for professional forms, by a
+     * PIP/PDP plan) is locked — it cannot be edited or deleted; HR saves a
+     * copy under a new name instead. Returns the refusal text, or null.
+     */
+    private function formLockedMessage(string $kind, $id): ?string
+    {
+        $id = (int) $id;
+        if ($id <= 0) return null;
+        $resortId = $this->resort->resort_id;
+        $cycleChildren = DB::table('performa_child_cycles as c')
+            ->join('performance_cycles as pc', 'pc.id', '=', 'c.Parent_cycle_id')
+            ->where('pc.resort_id', $resortId);
+
+        if ($kind === 'template') {
+            $used = (clone $cycleChildren)->where(function ($q) use ($id) {
+                $q->where('c.template_id', (string) $id)
+                  ->orWhere(function ($q2) use ($id) {
+                      $q2->where(fn ($e) => $e->whereNull('c.template_id')->orWhere('c.template_id', ''))
+                         ->where(fn ($e) => $e->where('pc.Self_Review_Templete', $id)->orWhere('pc.Manager_Review_Templete', $id));
+                  });
+            })->exists();
+        } else {
+            $used = (clone $cycleChildren)->where('c.template_id', $kind . '_' . $id)->exists();
+            if (!$used && $kind === 'prof') {
+                $used = DB::table('employee_pip_plans')->where('resort_id', $resortId)->where('template_id', $id)->exists()
+                    || DB::table('employee_pdp_plans')->where('resort_id', $resortId)->where('template_id', $id)->exists();
+            }
+        }
+
+        return $used
+            ? 'This form is already used by a review cycle or plan, so it is locked. Save a copy under a new name to make changes.'
+            : null;
     }
 }

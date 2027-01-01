@@ -51,6 +51,7 @@ class ResignationController extends Controller
             $resignations                               =   EmployeeResignation::where('resort_id', $this->resort_id)
                                                                 ->where('status', '!=', 'Withdraw')
                                                                 ->where('employee_id',  $this->user->GetEmployee->id)
+                                                                ->orderByDesc('id')   // the latest one (audit M6 H9)
                                                                 ->first();
                                                      
             $employeeResignationWithdrawalConfig        =   EmployeeResignationWithdrawalConfig::where('resort_id', $this->resort_id)
@@ -102,6 +103,8 @@ class ResignationController extends Controller
                     'resignation_meeting_schedule'      =>  $ResignationMeetingSchedule ?? null,
                     'resignation_reasons'               =>  $employeeResignationReasons ?? null,
                     'notice_periods'                    =>  $employeeNoticePeriod ?? null,
+                    // Server-computed last working day if the employee resigned today (null = no rule, employee picks).
+                    'computed_last_working_day'         =>  \App\Services\PeopleService::noticeLastWorkingDay($this->user->GetEmployee, now())?->toDateString(),
                     'employment_certificate'            =>  $employmentCertificate,
                 ],
             ], 200);
@@ -183,6 +186,20 @@ class ResignationController extends Controller
         DB::beginTransaction();
 
         try {
+            // Rule 6 (audit M6 H9): one open resignation per employee (Pending, On Hold or
+            // Approved); checked under a lock on the employee row so a double tap can't make two.
+            $selfEmployee                               =   Employee::whereKey($this->user->GetEmployee->id)->lockForUpdate()->first();
+            if (EmployeeResignation::where('resort_id', $this->resort_id)
+                    ->where('employee_id', $selfEmployee->id)
+                    ->whereIn('status', ['Pending', 'On Hold', 'Approved'])
+                    ->exists()) {
+                DB::rollBack();
+                return response()->json([
+                    'success' => false,
+                    'message' => 'You already have an open resignation. You can submit a new one only after it is rejected or withdrawn.',
+                ], 422);
+            }
+
             // Validate input
             $filePath                                   = null;
             // Handle file upload if present
@@ -193,6 +210,7 @@ class ResignationController extends Controller
                 $status     =   Common::AWSEmployeeFileUpload($this->resort_id,$file, $this->user->GetEmployee->Emp_id,$SubFolder,true);
 
                 if ($status['status'] == false) {
+                        DB::rollBack();
                         return response()->json([
                         'success'   =>  false, 
                         'message'   =>  'File upload failed: ' . ($status['msg'] ?? 'Unknown error')
@@ -207,6 +225,30 @@ class ResignationController extends Controller
 
             $hodEmployee                                =   Common::FindResortHODDepartment($this->resort_id, $this->user->GetEmployee->Dept_id);
             $hrEmployee                                 =   Common::FindResortHR($this->user);
+
+            // Rule 8 (audit M6 H3): nobody approves their own resignation and one person never
+            // does both steps. If the HOD resigns, the GM does the HOD step; if the HR head
+            // resigns (or is also the HOD), another HR head does the HR step, else the GM.
+            $selfId                                     =   (int) $selfEmployee->id;
+            $gmEmployee                                 =   Employee::where('resort_id', $this->resort_id)->where('rank', 8)
+                                                                ->where('status', 'Active')->where('id', '!=', $selfId)->orderBy('id')->first();
+            if ($hodEmployee && (int) $hodEmployee->id === $selfId) {
+                $hodEmployee                            =   $gmEmployee;
+            }
+            if ($hrEmployee && ((int) $hrEmployee->id === $selfId || ($hodEmployee && (int) $hrEmployee->id === (int) $hodEmployee->id))) {
+                $otherHr                                =   Employee::where('resort_id', $this->resort_id)
+                                                                ->whereIn('Dept_id', Common::hrDepartmentIds($this->resort_id))
+                                                                ->whereIn('rank', [1, 2])->where('status', 'Active')
+                                                                ->whereNotIn('id', array_filter([$selfId, $hodEmployee?->id]))
+                                                                ->orderBy('id')->first();
+                if ($otherHr) {
+                    $hrEmployee                         =   $otherHr;
+                } elseif ($gmEmployee && (int) $gmEmployee->id !== (int) $hodEmployee?->id) {
+                    $hrEmployee                         =   $gmEmployee;
+                } elseif ((int) $hrEmployee->id === $selfId) {
+                    $hrEmployee                         =   null;   // nobody else: refused below
+                }   // else: nobody else exists, the same head keeps both steps (updateStatus allows only this case)
+            }
 
             // Guard against missing approver assignments. The previous code
             // dereferenced $hodEmployee->id / $hrEmployee->id directly, which
@@ -227,15 +269,46 @@ class ResignationController extends Controller
                 DB::rollBack();
                 return response()->json([
                     'success' => false,
-                    'message' => 'No HR contact is configured for this resort. Please contact HR directly to submit your resignation.',
+                    'message' => 'No HR contact is configured for this organization. Please contact HR directly to submit your resignation.',
                 ], 422);
+            }
+
+            // Notice-period rules (people.notice_period_rules) set the last working day on the server; with no
+            // matching rule, or when the employee asks for immediate release (HR decides), their own date is kept.
+            $computedLwd                                =   $request->input('immediate_release') === 'Yes' ? null
+                                                            : \App\Services\PeopleService::noticeLastWorkingDay($this->user->GetEmployee, now());
+
+            // Rule 7 (audit M6 H10): a last working day is required, never in the past, and
+            // (without immediate release, which HOD and HR then approve) never before the
+            // notice-period date — the server-computed date wins when a notice rule exists.
+            $lastWorkingDay                             =   $computedLwd?->toDateString() ?? $request->input('last_working_day');
+            if (empty($lastWorkingDay)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Please choose your last working day.', 'errors' => ['last_working_day' => ['The last working day is required.']]], 422);
+            }
+            if (\Carbon\Carbon::parse($lastWorkingDay)->lt(\Carbon\Carbon::today())) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'The last working day cannot be in the past.', 'errors' => ['last_working_day' => ['The last working day cannot be in the past.']]], 422);
+            }
+            // No notice-period policy rule: the organization's notice rule for the employee's grade
+            // (the same EmployeeNoticePeriod row the final settlement charges against) sets the minimum.
+            if (!$computedLwd && $request->input('immediate_release') !== 'Yes') {
+                $gradeTitle                             =   config('settings.Position_Rank.' . (int) ($selfEmployee->rank ?? 0));
+                $noticeDays                             =   $gradeTitle ? (int) preg_replace('/\D+/', '', (string) EmployeeNoticePeriod::where('resort_id', $this->resort_id)
+                                                                ->whereRaw('LOWER(TRIM(title)) = ?', [strtolower(trim((string) $gradeTitle))])->value('period')) : 0;
+                $earliest                               =   \Carbon\Carbon::today()->addDays($noticeDays);
+                if ($noticeDays > 0 && \Carbon\Carbon::parse($lastWorkingDay)->lt($earliest)) {
+                    DB::rollBack();
+                    $msg                                =   "Your notice period is {$noticeDays} days, so your last working day can be " . $earliest->format('d/m/Y') . ' or later. Ask for immediate release to leave earlier.';
+                    return response()->json(['success' => false, 'message' => $msg, 'errors' => ['last_working_day' => [$msg]]], 422);
+                }
             }
 
             $resignation                                =   EmployeeResignation::create([
                 'resort_id'                             =>  $this->resort_id,
                 'employee_id'                           =>  $this->user->GetEmployee->id,
                 'reason'                                =>  $request->input('reason_type'),
-                'last_working_day'                      =>  $request->input('last_working_day')?? null,
+                'last_working_day'                      =>  $lastWorkingDay,
                 'resignation_date'                      =>  now(),
                 'immediate_release'                     =>  $request->input('immediate_release')?? 'No',
                 'resignation_letter'                    =>  $filePath ? json_encode($filePath) : null,
@@ -468,10 +541,15 @@ class ResignationController extends Controller
                                                                 ->first();
 
             if (!$ExitClearanceFormAssignment) {
+                DB::rollBack();
                 return response()->json([
                     'success'                           =>  false,
                     'message'                           =>  'Form assignment not found'
                 ],200);
+            }
+            if ($ExitClearanceFormAssignment->status === 'Completed') {   // rule 13 (audit M6 M4): submitted forms are locked
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This form has already been submitted and is locked.'], 422);
             }
 
             $resignation                                =   ExitClearanceFormResponse::create([

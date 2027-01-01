@@ -99,6 +99,10 @@ class ApplicantController extends Controller
         if (!$get_vacancies) {
             return redirect()->back()->with('error', 'Application link not found.');
         }
+        // TA audit H2 (rule 2): only an Active vacancy takes applications.
+        if ($get_vacancies->status !== 'Active') {
+            return redirect()->back()->with('error', 'This vacancy is no longer accepting applications.');
+        }
 
         // Pin resort_id/vacancy_id to the validated link for this browser
         // session — applicant_formStore / applicant_tempVideoStore trust
@@ -203,50 +207,54 @@ class ApplicantController extends Controller
         // The new endpoint returns the form-field schema directly.
         $url  = rtrim((string) config('services.cv_extractor.url'), '/') . '/extract_cv';
 
-        $cFile = curl_file_create(
-            $file->getRealPath(),
-            $file->getClientMimeType(),
-            $file->getClientOriginalName()
-        );
+        // Same file = same fields: cached by sha256 of the bytes, per resort (the signed-in admin's, else the
+        // vacancy of the applicant link this session opened; 0 when neither). Errors are not cached.
+        $pinned   = Session::get('applicant_link');
+        $resortId = (int) (Auth::guard('resort-admin')->user()->resort_id
+            ?? ($pinned ? Vacancies::where('id', $pinned['vacancy_id'])->value('resort_id') : 0));
+        $httpCode = 200;
+        $decoded = \App\Services\AiProcessingCache::remember($resortId, 'ai_service.extract_cv', (string) file_get_contents($file->getRealPath()),
+            function () use ($url, $file, &$httpCode) {
+                try {
+                    // Scanned PDFs hit the OCR fallback which adds 30-60s on top
+                    // of the 5-15s LLM inference — verified ~74s on the user's
+                    // actual labour-document PDF. 120s covers worst-case while
+                    // text-layer PDFs still complete in <20s. The applicant is
+                    // staring at a spinner; the UX cost of a slow response is
+                    // patience, not a 502.
+                    // The Wisdom AI service has no auth of its own beyond the
+                    // shared-secret header (see config/services.php 'wisdom_ai').
+                    $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                        ->connectTimeout(5)->timeout(120)
+                        ->attach('pdf_file', (string) file_get_contents($file->getRealPath()), $file->getClientOriginalName(), ['Content-Type' => $file->getClientMimeType()])
+                        ->post($url);
+                } catch (\Throwable $e) {
+                    \Log::warning("CV extract failed (url={$url}): " . $e->getMessage());
+                    return ['__error' => 'unreachable'];
+                }
+                $httpCode = $resp->status();
+                $body = $resp->json();
+                if (!is_array($body)) {
+                    return ['__error' => $resp->body() === '' ? 'unreachable' : 'shape'];
+                }
+                return $httpCode >= 400 ? ['__error' => 'http', 'body' => $body] : $body;
+            }, null, ['feature' => 'ai_service.extract_cv', 'provider' => 'ai_service', 'record_call' => true]);
 
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => ['pdf_file' => $cFile],
-            // The Wisdom AI service has no auth of its own beyond this
-            // shared-secret header (see config/services.php 'wisdom_ai').
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key')],
-            // Scanned PDFs hit the OCR fallback which adds 30-60s on top
-            // of the 5-15s LLM inference — verified ~74s on the user's
-            // actual labour-document PDF. 120s covers worst-case while
-            // text-layer PDFs still complete in <20s. The applicant is
-            // staring at a spinner; the UX cost of a slow response is
-            // patience, not a 502.
-            CURLOPT_TIMEOUT        => 120,
-            CURLOPT_CONNECTTIMEOUT => 5,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
-
-        if ($errno !== 0 || !$response) {
-            \Log::warning("CV extract failed (url={$url}): " . ($err ?: 'no response'));
+        if (($decoded['__error'] ?? null) === 'unreachable') {
             return response()->json([
                 'success' => false,
                 'message' => 'Could not parse the CV. You can fill the form manually.',
             ], 502);
         }
 
-        $decoded = json_decode($response, true);
-        if (!is_array($decoded)) {
+        if (($decoded['__error'] ?? null) === 'shape') {
             return response()->json([
                 'success' => false,
                 'message' => 'AI returned an unexpected response. Fill the form manually.',
             ], 502);
+        }
+        if (($decoded['__error'] ?? null) === 'http') {
+            $decoded = $decoded['body'];
         }
 
         // FastAPI HTTPException emits {"detail": {...}} with a non-2xx
@@ -310,8 +318,9 @@ class ApplicantController extends Controller
             // Checked before validation so they aren't asked to fix fields
             // and re-upload files for a vacancy that can't accept them.
             $pinned = Session::get('applicant_link');
-            if ($pinned && Vacancies::where('id', $pinned['vacancy_id'])->where('status', 'Closed')->exists()) {
-                return response()->json(['success' => false, 'message' => 'This vacancy is closed and no longer accepting applications.'], 422);
+            // TA audit H2 (rule 2): anything but Active (Closed, Cancelled, Draft, Inactive) stops taking applications.
+            if ($pinned && !Vacancies::where('id', $pinned['vacancy_id'])->where('status', 'Active')->exists()) {
+                return response()->json(['success' => false, 'message' => 'This vacancy is no longer accepting applications.'], 422);
             }
 
             // Validation rules
@@ -366,6 +375,29 @@ class ApplicantController extends Controller
             }
             $request->merge(['resort_id' => $linkContext['resort_id'], 'vacancy_id' => $linkContext['vacancy_id']]);
             $vacancy_id = $request->vacancy_id;
+
+            // TA audit M5 (rule 9): 18 or older, and the passport valid for at least 12 more months, on the application date.
+            $dob = \Carbon\Carbon::createFromFormat('d/m/Y', $request->dob)->startOfDay();
+            if ($dob->gt(now()->subYears(18)->startOfDay())) {
+                return response()->json(['success' => false, 'message' => 'You must be 18 or older to apply.', 'errors' => ['dob' => ['You must be 18 or older to apply.']]], 422);
+            }
+            $passportExpiry = \Carbon\Carbon::createFromFormat('d/m/Y', $request->passport_expiry_date)->startOfDay();
+            if ($passportExpiry->lt(now()->addMonthsNoOverflow(12)->startOfDay())) {
+                return response()->json(['success' => false, 'message' => 'Your passport must be valid for at least 12 more months.', 'errors' => ['passport_expiry_date' => ['Your passport must be valid for at least 12 more months.']]], 422);
+            }
+
+            // TA audit H11 (rule 8): one application per person per vacancy, matched on email or passport number. This
+            // also keeps a person HR rejected from applying again to the same vacancy (a new vacancy is fine).
+            $alreadyApplied = Applicant_form_data::where('resort_id', $linkContext['resort_id'])
+                ->where('Parent_v_id', $vacancy_id)
+                ->where(function ($q) use ($request) {
+                    $q->whereRaw('LOWER(TRIM(email)) = ?', [mb_strtolower(trim((string) $request->email))])
+                        ->orWhereRaw('UPPER(REPLACE(passport_no, " ", "")) = ?', [strtoupper(str_replace(' ', '', (string) $request->passport_no))]);
+                })
+                ->exists();
+            if ($alreadyApplied) {
+                return response()->json(['success' => false, 'message' => 'You have already applied for this vacancy.'], 422);
+            }
 
             // Matches the DB::commit() below / rollBack() in the catch (the begin used to sit, dead, after the return).
             DB::beginTransaction();
@@ -448,6 +480,7 @@ class ApplicantController extends Controller
                
             
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->passport_img = $aws['path']; // Save relative file path
             }
 
@@ -456,6 +489,7 @@ class ApplicantController extends Controller
                 $file = $request->file('curriculum_file');
               
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
           
                 $applicant->curriculum_vitae = $aws['path']; // Save relative file path
             }
@@ -464,6 +498,7 @@ class ApplicantController extends Controller
             if ($request->hasFile('profile_picture')) {
                 $file = $request->file('profile_picture');
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->passport_photo = $aws['path']; // Save relative file path
             }
 
@@ -471,6 +506,7 @@ class ApplicantController extends Controller
             if ($request->hasFile('full_length_photo')) {
                 $file = $request->file('full_length_photo');
                 $aws= Common::ApplicantWiseStorefileaws($request->resort_id, $vacancy_id,$file);
+                if (empty($aws['status'])) throw new \RuntimeException('Applicant upload failed');   // TA audit L7
                 $applicant->full_length_photo = $aws['path']; // Save relative file path
             }
 

@@ -156,7 +156,7 @@ class InAppNotificationController extends Controller
                                                           });
 
         if ($merged->isEmpty()) {
-            return response()->json(['success' => false, 'message' => 'No notifications found'], 200);
+            return response()->json(['success' => true, 'status' => true, 'message' => 'No notifications found', 'notification_data' => []], 200);
         }
 
         $response['status']                               =   true;
@@ -345,6 +345,11 @@ class InAppNotificationController extends Controller
   {
       if (!Auth::guard('api')->check()) {
         return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+      }
+
+      // M5 (rule 9): a notification's status is only ever unread, read or deleted (was saved as typed; 'zzz' hid it for good).
+      if ($request->has('status') && !in_array($request->status, ['unread', 'read', 'deleted'], true)) {
+        return response()->json(['success' => false, 'message' => 'The status must be unread, read or deleted.'], 422);
       }
 
       try {

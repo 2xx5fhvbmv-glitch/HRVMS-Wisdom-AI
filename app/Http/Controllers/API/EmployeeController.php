@@ -107,7 +107,7 @@ class EmployeeController extends Controller
                     $value->gender = in_array($g, ['male', 'female'], true) ? $g : null;
                     $nat = trim((string) $value->nationality);
                     $value->nationality = $nat === '' ? null : $value->nationality;
-                    $value->is_local = $nat === '' ? null : strcasecmp(preg_replace('/\s+/', '', $nat), 'Maldivian') === 0;
+                    $value->is_local = Common::residencyType($value) === null ? null : Common::isLocal($value);
 
                     if ($visibleIds !== null && !in_array((int) $value->emp_id, $visibleIds, true)) {
                         // division stays (org fact, like department/position); nationality is personal.

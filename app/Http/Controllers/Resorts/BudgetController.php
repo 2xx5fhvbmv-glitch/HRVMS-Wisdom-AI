@@ -640,11 +640,22 @@ class BudgetController extends Controller
                 $totalVacant       += (int) ($p->vacantcount ?? 0);
             }
 
-            // Try to use the cached AI recommendation. If none — or the user
-            // clicked Regenerate via ?regenerate=1 — call the FastAPI service.
+            // Use the stored AI recommendation. None yet: queue it (People AI §2 — no AI call
+            // inside this page load; the chip shows 'AI generating…' until the job stores it).
+            // Only an explicit Regenerate (?regenerate=1) calls the FastAPI service in-request.
             $regenerate = $request && $request->query('regenerate') === '1'
                 && Common::checkRouteWisePermission('resort.budget.comparebudget', config('settings.resort_permissions.edit')); // audit run-5 W19
-            if ($manningResponse && (empty($manningResponse->ai_suggestions) || $regenerate)) {
+            if ($manningResponse && !$regenerate && empty($manningResponse->ai_suggestions)) {
+                // One queued run per budget per 15 min, however many times the page is opened.
+                if (\Cache::add('budget_ai_queued:' . $manningResponse->id, 1, now()->addMinutes(15))) {
+                    $manningResponse->ai_suggestions_status = 'pending';
+                    $manningResponse->save();
+                    \App\Jobs\GenerateBudgetRecommendations::dispatch((int) $manningResponse->id, $this->budgetAiPayload($positions, $department));
+                }
+                $aiSuggestions = [];
+                $aiStatus      = $manningResponse->ai_suggestions_status;
+                $aiGeneratedAt = $manningResponse->ai_suggestions_at;
+            } elseif ($manningResponse && $regenerate) {
                 $cached = $this->fetchAiBudgetRecommendations($manningResponse, $positions, $department);
                 $aiSuggestions = $cached['recommendations'] ?? [];
                 $aiStatus      = $cached['status'] ?? null;
@@ -815,17 +826,16 @@ class BudgetController extends Controller
     }
 
     /**
-     * Hit the FastAPI service for per-position headcount + budget
-     * recommendations. Cached on the manning_responses row so subsequent
-     * page loads return instantly. Failures are stored too (with a
-     * `failed` status) so we can show a sensible UI without re-calling.
+     * Per-position headcount + budget recommendations, called now (Regenerate). Stored on the
+     * manning_responses row by GenerateBudgetRecommendations, which the page load queues instead.
      */
     private function fetchAiBudgetRecommendations($manningResponse, $positions, $department): array
     {
-        // Stamp 'pending' so a concurrent view doesn't re-call the AI.
-        $manningResponse->ai_suggestions_status = 'pending';
-        $manningResponse->save();
+        return (new \App\Jobs\GenerateBudgetRecommendations((int) $manningResponse->id, $this->budgetAiPayload($positions, $department)))->handle();
+    }
 
+    private function budgetAiPayload($positions, $department): array
+    {
         $payloadPositions = [];
         foreach ($positions as $p) {
             $payloadPositions[] = [
@@ -835,74 +845,10 @@ class BudgetController extends Controller
                 'current_total_basic_salary'  => (float) $p->current_budget,
             ];
         }
-        $payload = [
+        return [
             'department_name' => optional($department)->name ?: 'Department',
             'currency'        => 'USD',
             'positions'       => $payloadPositions,
-        ];
-
-        // Resolve the AI host. Prefer AI_BASE_URL (added for the new
-        // budget / compliance endpoints) then fall back to the existing
-        // AI_URL the rest of the codebase already uses — that's the var
-        // the live .env actually defines, so without this fallback the
-        // controller silently hit localhost:8001 on prod and Regenerate
-        // AI looked like a no-op.
-        $url = rtrim((string) config('services.ai_service.url'), '/') . '/budget_recommendations';
-
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload),
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Content-Type: application/json', 'Accept: application/json'],
-            // Same Hostinger-proxy guardrails as the visa AI calls — 90 s
-            // upper bound (the page intentionally has a longer budget than
-            // the OCR endpoints because this is a one-shot text-only LLM
-            // call, not an image OCR pipeline).
-            CURLOPT_TIMEOUT        => 90,
-            CURLOPT_CONNECTTIMEOUT => 10,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        curl_close($curl);
-
-        if ($errno !== 0 || !$response) {
-            $manningResponse->ai_suggestions_status = $errno === CURLE_OPERATION_TIMEDOUT ? 'timeout' : 'failed';
-            $manningResponse->ai_suggestions_at     = now();
-            $manningResponse->save();
-            \Log::warning('budget AI call failed: ' . ($err ?: 'no response'));
-            return [
-                'recommendations' => json_decode($manningResponse->ai_suggestions, true) ?: [],
-                'status'          => $manningResponse->ai_suggestions_status,
-                'generated_at'    => $manningResponse->ai_suggestions_at,
-            ];
-        }
-
-        $decoded = json_decode($response, true);
-        $recs    = is_array($decoded) ? ($decoded['recommendations'] ?? null) : null;
-        if (!is_array($recs)) {
-            $manningResponse->ai_suggestions_status = 'failed';
-            $manningResponse->ai_suggestions_at     = now();
-            $manningResponse->save();
-            \Log::warning('budget AI returned unparseable body: ' . substr((string) $response, 0, 500));
-            return [
-                'recommendations' => json_decode($manningResponse->ai_suggestions, true) ?: [],
-                'status'          => 'failed',
-                'generated_at'    => $manningResponse->ai_suggestions_at,
-            ];
-        }
-
-        $manningResponse->ai_suggestions        = json_encode($recs);
-        $manningResponse->ai_suggestions_status = 'ready';
-        $manningResponse->ai_suggestions_at     = now();
-        $manningResponse->save();
-
-        return [
-            'recommendations' => $recs,
-            'status'          => 'ready',
-            'generated_at'    => $manningResponse->ai_suggestions_at,
         ];
     }
 
@@ -1779,7 +1725,7 @@ class BudgetController extends Controller
         // resort-admin could read another resort's full consolidated budget
         // by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            abort(403, 'You do not have access to this resort.');
+            abort(403, 'You do not have access to this organization.');
         }
 
         // This URL is the AJAX data endpoint of the Consolidated Budget
@@ -3081,6 +3027,22 @@ class BudgetController extends Controller
             return response()->json(['success' => false, 'msg' => 'Unauthorized access'], 403);
         }
 
+        // WFP audit H4 (rule 6): every figure 0 or more, months 1-12.
+        $validator = Validator::make($request->all(), [
+            'basic_salary' => 'required|array',
+            'basic_salary.*.smrpChildId' => 'required|integer',
+            'basic_salary.*.value' => 'required|numeric|min:0',
+            'ProposedBasicsalary' => 'required|array',
+            'ProposedBasicsalary.*.value' => 'required|numeric|min:0',
+            'month_data' => 'required|array',
+            'month_data.*.*.month' => 'sometimes|integer|between:1,12',
+            'month_data.*.*.salary' => 'sometimes|nullable|numeric|min:0',
+            'grand_total' => 'nullable|numeric|min:0',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => $validator->errors()->first()], 422);
+        }
+
         try
         {
             $ProposedBasicsalary= $request->ProposedBasicsalary;
@@ -3088,12 +3050,23 @@ class BudgetController extends Controller
             $monthdata= $request->month_data;
             $Total_Department_budget= $request->grand_total;
             $parent_id =0;
+            $parentIds = [];
             // Sibling of ManningResponseController::updateBudgetData/
             // updateParentTotal — same StoreManningResponseChild/Parent
             // entities, same missing-filter shape: smrpChildId was a bare
             // client id with no resort check, letting a caller rewrite
             // another resort's budget line item.
             $resortId = $this->resort->resort_id;
+
+            // WFP audit C1 (rule 1): refuse before writing anything if any of these lines is in an approved budget.
+            $lockBudgetIds = StoreManningResponseParent::where('Resort_id', $resortId)
+                ->whereIn('id', StoreManningResponseChild::whereIn('id', collect($basic_salary)->pluck('smrpChildId'))->pluck('Parent_SMRP_id'))
+                ->pluck('Budget_id');
+            foreach ($lockBudgetIds as $lockBudgetId) {
+                if (Common::budgetIsLocked($resortId, $lockBudgetId)) {
+                    return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+                }
+            }
 
             foreach($basic_salary as $key=>$basic)
             {
@@ -3117,19 +3090,27 @@ class BudgetController extends Controller
                         $StoreManningResponseChild->save();
 
                         $parent_id = $StoreManningResponseChild->Parent_SMRP_id;
+                        $parentIds[$parent_id] = true;
                     }
             }
 
-            StoreManningResponseParent::where("id",$parent_id)
-                ->where('Resort_id', $resortId)
-                ->update(["Total_Department_budget"=>$Total_Department_budget]);
+            // WFP audit H4: every parent touched (was only the last one seen). The posted total is the page's own
+            // sum of the rows it shows (salaries + vacant months); a server-side total is new feature N4.
+            if (!empty($parentIds) && $Total_Department_budget !== null) {
+                StoreManningResponseParent::whereIn("id", array_keys($parentIds))
+                    ->where('Resort_id', $resortId)
+                    ->update(["Total_Department_budget"=>$Total_Department_budget]);
+            }
 
             try {
                 Common::notifyEmployees(
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Updated',
-                    'Position-wise budget figures were edited.',
+                    // WFP audit L4: say who changed which department's budget, and the new total.
+                    'Position-wise budget figures of ' . (optional(\App\Models\ResortDepartment::find(StoreManningResponseParent::where('id', $parent_id)->value('Department_id')))->name ?? 'a department')
+                        . ' were edited by ' . ($this->resort->full_name ?? 'someone')
+                        . ($Total_Department_budget !== null ? '; new department total ' . Common::formatCurrency($Total_Department_budget, 'USD') : '') . '.',
                     'WorkForce Planning',
                     $parent_id ?: null
                 );
@@ -3434,7 +3415,7 @@ class BudgetController extends Controller
         // resort-admin could write another resort's budget-cost
         // configuration by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            return response()->json(['success' => false, 'message' => 'You do not have access to this resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'You do not have access to this organization.'], 403);
         }
 
         // W-03: cost configuration is explicitly excluded from the
@@ -3747,7 +3728,7 @@ class BudgetController extends Controller
         // resort-admin could read another resort's budget-cost
         // configuration by editing the URL.
         if ((int) $resortId !== (int) $this->resort->resort_id) {
-            return response()->json(['success' => false, 'message' => 'You do not have access to this resort.'], 403);
+            return response()->json(['success' => false, 'message' => 'You do not have access to this organization.'], 403);
         }
 
         // W-03: cost configuration is HR/Finance only — see saveBudgetCostAssignment() above.
@@ -4297,7 +4278,7 @@ class BudgetController extends Controller
             // Locals/Xpat/Muslim applicability) so the table reflects the
             // configured costs. HR's explicit overrides (already in
             // $monthCostLookup) always win — we only fill the gaps.
-            $isLocal  = strtolower(trim((string) ($employee->nationality ?? ''))) === 'maldivian';
+            $isLocal  = Common::isLocal($employee);
             $isMuslim = strtolower(trim((string) ($employee->religion ?? '')))   === 'muslim';
             $basicForPercent = (float) ($currentBasicSalary ?: 0);
             $benefitGridLevel = isset($employee->benefit_grid_level) ? (int) $employee->benefit_grid_level : null;
@@ -4850,12 +4831,17 @@ class BudgetController extends Controller
         }
 
         try {
+            // WFP audit H4 (rule 6): months 1-12, salaries and cost values 0 or more.
             $validator = Validator::make($request->all(), [
                 'employee_id' => 'required|integer',
                 'position_id' => 'required|integer',
                 'department_id' => 'required|integer',
                 'year' => 'required|integer',
-                'monthly_data' => 'required|array'
+                'monthly_data' => 'required|array',
+                'monthly_data.*.month' => 'required|integer|between:1,12',
+                'monthly_data.*.current_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.proposed_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.cost_configurations.*.value' => 'nullable|numeric|min:0',
             ]);
 
             if ($validator->fails()) {
@@ -4878,6 +4864,10 @@ class BudgetController extends Controller
             // before writing anything.
             if (!Employee::where('id', $employeeId)->where('resort_id', $resortId)->exists()) {
                 return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+            }
+            // WFP audit C1 (rule 1): locked once the GM approved this department's budget.
+            if (Common::budgetIsLocked($resortId, null, $departmentId, $year, 'Permanent')) {
+                return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
             }
 
             // Per-month salary override — write to resort_employee_monthly_salaries
@@ -5050,7 +5040,8 @@ class BudgetController extends Controller
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Cell Updated',
-                    "Employee monthly budget for year {$year} was updated.",
+                    // WFP audit L4: who and which department/employee.
+                    "Employee monthly budget for year {$year} (" . (optional(\App\Models\ResortDepartment::find($departmentId))->name ?? 'department') . ', ' . (optional(Employee::with('resortAdmin')->find($employeeId)?->resortAdmin)->full_name ?? 'employee') . ') was updated by ' . ($this->resort->full_name ?? 'someone') . '.',
                     'WorkForce Planning',
                     $employeeId
                 );
@@ -5088,7 +5079,11 @@ class BudgetController extends Controller
                 'position_id' => 'required|integer',
                 'department_id' => 'required|integer',
                 'year' => 'required|integer',
-                'monthly_data' => 'required|array'
+                'monthly_data' => 'required|array',
+                'monthly_data.*.month' => 'required|integer|between:1,12',
+                'monthly_data.*.current_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.proposed_salary' => 'nullable|numeric|min:0',
+                'monthly_data.*.cost_configurations.*.value' => 'nullable|numeric|min:0',
             ]);
 
             if ($validator->fails()) {
@@ -5104,6 +5099,11 @@ class BudgetController extends Controller
             $year = $request->year;
             $resortId = auth()->guard('resort-admin')->user()->resort_id;
             $details = $request->input('details');
+
+            // WFP audit C1 (rule 1): locked once the GM approved this department's budget.
+            if (Common::budgetIsLocked($resortId, null, $departmentId, $year, 'Permanent')) {
+                return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+            }
 
             // Update vacant budget cost record with details if provided
             if ($details) {
@@ -5295,7 +5295,7 @@ class BudgetController extends Controller
                     $resortId,
                     Common::getResortHrEmployeeIds($resortId),
                     'Budget Cell Updated',
-                    "Vacant position monthly budget for year {$year} was updated.",
+                    "Vacant position monthly budget for year {$year} (" . (optional(\App\Models\ResortDepartment::find($departmentId))->name ?? 'department') . ') was updated by ' . ($this->resort->full_name ?? 'someone') . '.',
                     'WorkForce Planning',
                     $vacantBudgetCostId
                 );

@@ -97,7 +97,7 @@
                                     <input type="time" class="form-control" id="arrival_time" name="arrival_time"
                                         placeholder="Arrival Time" required data-parsley-required-message="Please select arrival time">
                                 </div>
-                                <div class="col-lg-4 col-sm-6">
+                                <div class="col-lg-4 col-sm-6 js-expat-only">
                                     <label for="" class="form-label">ENTRY PASS <span class="red-mark">*</span></label>
                                     <div class="uploadFile-block">
                                         <div class="uploadFile-btn">
@@ -108,7 +108,7 @@
                                         <div class="uploadFile-text"></div>
                                     </div>
                                 </div>
-                                <div class="col-lg-4 col-sm-6">
+                                <div class="col-lg-4 col-sm-6 js-expat-only">
                                     <label for="" class="form-label">FLIGHT TICKET <span class="red-mark">*</span></label>
                                     <div class="uploadFile-block">
                                         <div class="uploadFile-btn">
@@ -148,6 +148,12 @@
                                     <div id="pickup-error"></div>
                                 </div>
                                 <div class="col-lg-4 col-sm-6">
+                                    <label for="pickup_chat_link" class="form-label">PICKUP CHAT LINK</label>
+                                    <input type="url" class="form-control" id="pickup_chat_link" name="pickup_chat_link" maxlength="500"
+                                        placeholder="Optional, e.g. a WhatsApp group link" data-parsley-type="url">
+                                    <small class="text-muted">Left empty, the new hire chats with the pickup person in the app.</small>
+                                </div>
+                                <div class="col-lg-4 col-sm-6">
                                     <label for="accompany_medical_employee_id" class="form-label">ACCOMPANY FOR THE MEDICAL TEST <span class="red-mark">*</span></label>
                                     <select class="form-select dd-native-select" id="accompany_medical_employee_id" name="accompany_medical_employee_id" aria-label="Default select example" required data-parsley-required-message="Please select employee" data-parsley-errors-container="#accompany_medical-error">
                                         <option value="">Select employee</option>
@@ -179,15 +185,15 @@
                             </div>
                            
                             <div class="card-title">
-                                <h3>Resort Transportation</h3>
+                                <h3>Organization Transportation</h3>
                             </div>
                             <div class="row g-md-3 g-2 mb-md-4 mb-3">
                                 <div class="col-lg-4 col-sm-6">
-                                    <label for="resort_transportaion" class="form-label">RESORT TRANSPORTATION <span class="red-mark">*</span></label>
+                                    <label for="resort_transportaion" class="form-label">ORGANIZATION TRANSPORTATION <span class="red-mark">*</span></label>
                                     @php $selectedTransportation = $transportations ? ($transportations[optional($lastItinerary)->resort_transportation_id] ?? null) : null; @endphp
                                     <select class="form-select dd-native-select" id="resort_transportaion_id"
-                                        placeholder="Resort Transportation" required name="resort_transportaion_id" data-parsley-required-message="Please select resort transportation" data-parsley-errors-container="#resort_transportation-error" >
-                                        <option value="">Select Resort Transportation</option>
+                                        placeholder="Organization Transportation" required name="resort_transportaion_id" data-parsley-required-message="Please select organization transportation" data-parsley-errors-container="#resort_transportation-error" >
+                                        <option value="">Select Organization Transportation</option>
                                         @if($transportations)
                                             @foreach($transportations as $key => $value)
                                                 {{-- data-option carries the transportation NAME so the
@@ -199,12 +205,12 @@
                                     </select>
                                     <div class="dd" data-target="#resort_transportaion_id">
                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="dd-lbl">{{ $selectedTransportation ?? 'Select Resort Transportation' }}</span>
+                                            <span class="dd-lbl">{{ $selectedTransportation ?? 'Select Organization Transportation' }}</span>
                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                         </button>
-                                        <div class="dd-panel" role="listbox" aria-label="Resort Transportation">
+                                        <div class="dd-panel" role="listbox" aria-label="Organization Transportation">
                                             <div class="dd-scroll">
-                                                <div class="dd-item{{ $selectedTransportation ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">Select Resort Transportation</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                <div class="dd-item{{ $selectedTransportation ? '' : ' active' }}" role="option" data-value=""><span class="dd-nm">Select Organization Transportation</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @if($transportations)
                                                     @foreach($transportations as $key => $value)
                                                         <div class="dd-item{{ optional($lastItinerary)->resort_transportation_id == $key ? ' active' : '' }}" role="option" data-value="{{ $key }}"><span class="dd-nm">{{ $value }}</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
@@ -309,19 +315,19 @@
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_date" class="form-label">FLIGHT DATE <span class="red-mark">*</span></label>
                                         <input type="text" class="form-control datepicker" id="seaplane_date"
-                                            placeholder="Flight Date" name="domestic_flight_date"
+                                            placeholder="Flight Date" name="seaplane_date"
                                             data-parsley-required-message="Please select flight date">
                                     </div>
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_departure_time" class="form-label">DEPARTURE TIME <span class="red-mark">*</span></label>
                                         <input type="time" class="form-control" id="seaplane_departure_time"
-                                            placeholder="Departure Time" name="domestic_departure_time"
+                                            placeholder="Departure Time" name="seaplane_departure_time"
                                             data-parsley-required-message="Please select departure time">
                                     </div>
                                     <div class="col-lg-4 col-sm-6">
                                         <label for="seaplane_arrival_time" class="form-label">ARRIVAL TIME <span class="red-mark">*</span></label>
                                         <input type="time" class="form-control" id="seaplane_arrival_time"
-                                            placeholder="Arrival Time" name="domestic_arrival_time"
+                                            placeholder="Arrival Time" name="seaplane_arrival_time"
                                             data-parsley-required-message="Please select arrival time">
                                     </div>
                                 </div>
@@ -553,7 +559,7 @@
                                             <td>03:00 pm</td>
                                         </tr>
                                         <tr>
-                                            <th>Resort Transportation</th>
+                                            <th>Organization Transportation</th>
                                             <td>Speed Boat</td>
                                         </tr>
                                         <tr>
@@ -891,6 +897,11 @@
                 localStorage.setItem("employee_image", employeeData.profile_image);
                 localStorage.setItem("AdminParentId", employeeData.admin_parent_id);
 
+                // W4: a local hire has no entry pass or flight ticket — hide them and drop the required rule.
+                var isLocal = employeeData.track === 'local';
+                $('.js-expat-only').toggleClass('d-none', isLocal);
+                $('#entry_pass_file, #flight_ticket_file').prop('required', !isLocal);
+
                 // Store joining date and update datepicker validation
                 if (employeeData.joining_date) {
                     localStorage.setItem("employee_joining_date", employeeData.joining_date);
@@ -1179,7 +1190,7 @@
                     'resort_transportaion_id', 'pickup_employee_id', 'accompany_medical_employee_id',
                     'hotel_id', 'hotel_name', 'hotel_contact_no', 'booking_reference', 'hotel_address',
                     'medical_center_name', 'medical_center_contact_no', 'medical_type', 'approx_time','medical_date',
-                    'medical_time'
+                    'medical_time', 'pickup_chat_link'
                 ];
                 
                 basicFields.forEach(field => {
@@ -1700,7 +1711,7 @@
                 </div>
             </td></tr>
             
-            <tr><th>Resort Transportation</th><td>${transporatationName}</td></tr>
+            <tr><th>Organization Transportation</th><td>${transporatationName}</td></tr>
             ${transportationDetails}
 
             {{-- Hotel ID row hidden — field removed from the form. --}}

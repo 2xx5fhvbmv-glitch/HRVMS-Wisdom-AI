@@ -142,7 +142,7 @@ class PipPdpController extends Controller
                 'template'      => $structure,
                 'existing_data' => $existingData,
                 'status'        => $plan->status,
-                'can_edit'      => !$plan->submitted_at,
+                'can_edit'      => !$plan->submitted_at && $plan->status === 'active',
                 'submitted_at'  => $plan->submitted_at,
             ],
         ], 200);
@@ -180,6 +180,9 @@ class PipPdpController extends Controller
         if ($plan->submitted_at) {
             return response()->json(['success' => false, 'message' => 'This plan has already been submitted.'], 422);
         }
+        if ($plan->status !== 'active') {
+            return response()->json(['success' => false, 'message' => 'This plan is archived and read-only.'], 422);
+        }
 
         $structure = $this->decodeFormStructure(optional($plan->template)->form_structure);
 
@@ -192,10 +195,15 @@ class PipPdpController extends Controller
             return response()->json(['success' => false, 'message' => 'Please fill all required fields', 'errors' => $errors], 422);
         }
 
+        // Same frozen signature the web submit takes.
+        $signature = Common::snapshotSignature($this->user->id, $kind . '-plan-submission', $plan->id);
         $plan->update([
-            'response_data' => json_encode($payload),
-            'submitted_at'  => now(),
-            'submitted_by'  => $this->employee->id,
+            'response_data'  => json_encode($payload),
+            'submitted_at'   => now(),
+            'submitted_by'   => $this->employee->id,
+            'signature_img'  => $signature['signature_img'] ?? null,
+            'signature_name' => $signature['name'] ?? null,
+            'signed_at'      => $signature['timestamp'] ?? null,
         ]);
 
         try {

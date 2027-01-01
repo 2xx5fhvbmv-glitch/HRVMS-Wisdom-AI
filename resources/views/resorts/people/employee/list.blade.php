@@ -164,7 +164,7 @@
                             <select class="form-select dd-native-select" id="locationFilter">
                                 <option value="">Location</option>
                                 <option value="Malé">Malé</option>
-                                <option value="Resorts">Resorts</option>
+                                <option value="Resorts">On-site</option>
                             </select>
                             <div class="dd" data-target="#locationFilter">
                                 <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
@@ -175,7 +175,7 @@
                                     <div class="dd-scroll">
                                         <div class="dd-item active" role="option" data-value=""><span class="dd-nm">Location</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                         <div class="dd-item" role="option" data-value="Malé"><span class="dd-nm">Malé</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                        <div class="dd-item" role="option" data-value="Resorts"><span class="dd-nm">Resorts</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                        <div class="dd-item" role="option" data-value="Resorts"><span class="dd-nm">On-site</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                     </div>
                                 </div>
                             </div>

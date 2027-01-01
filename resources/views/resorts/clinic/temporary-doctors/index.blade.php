@@ -108,7 +108,7 @@
                         <div class="col-md-6">
                             <label class="form-label">Email <span class="red-mark">*</span></label>
                             <input type="email" class="form-control" name="email" id="doctor_email" required>
-                            <small class="text-muted">A link to set their password is emailed here. Cannot be changed after creation.</small>
+                            <small class="text-muted">A link to set their password is emailed here. Cannot be changed after creation. The same email can also be used at another organization.</small>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">Contact No</label>
@@ -144,6 +144,7 @@
                                 <div class="form-check">
                                     <input class="form-check-input" type="checkbox" name="can_view_medical_history" id="cap_view_medical_history" value="1">
                                     <label class="form-check-label" for="cap_view_medical_history">View Medical History</label>
+                                    <small class="text-muted d-block">Reads every employee's full treatment records: dates, doctor, treatment, notes and files. Cannot change them. Each view is recorded.</small>
                                 </div>
                             </div>
                             <div class="col-md-6">

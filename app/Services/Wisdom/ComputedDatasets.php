@@ -60,7 +60,7 @@ class ComputedDatasets
             ->leftJoin('resort_departments as d', fn ($j) => $j->on('d.id', '=', 'e.Dept_id')->where('d.resort_id', '=', $resortId))
             ->leftJoin('resort_positions as p', fn ($j) => $j->on('p.id', '=', 'e.Position_id')->where('p.resort_id', '=', $resortId))
             ->where('e.resort_id', $resortId)->whereNull('e.deleted_at')->where('e.status', 'Active')
-            ->when($expatsOnly, fn ($q) => $q->where(fn ($w) => $w->whereNull('e.nationality')->orWhere('e.nationality', '!=', 'Maldivian')))
+            ->when($expatsOnly, fn ($q) => $q->where(fn ($w) => $w->whereNull('e.residency_type')->orWhere('e.residency_type', '!=', 'local')))
             ->when($deptIds !== null, fn ($q) => $q->whereIn('e.Dept_id', array_map('intval', $deptIds) ?: [0]))
             ->get(['e.id', 'e.Emp_id', 'e.nationality', 'd.name as department', 'p.position_title as position',
                 DB::raw("TRIM(CONCAT(COALESCE(ra.first_name,''),' ',COALESCE(ra.last_name,''))) as name")])
@@ -91,15 +91,19 @@ class ComputedDatasets
             }
         };
         $today = now()->toDateString();
+        $ids = $people->keys()->all();
+        $wpDue  = Common::visaNextDueMany(\App\Models\WorkPermit::class, $resortId, $ids, 'Due_Date', 'asc');
+        $insDue = Common::visaNextDueMany(\App\Models\EmployeeInsurance::class, $resortId, $ids, 'insurance_end_date', 'desc');
+        $medDue = Common::visaNextDueMany(\App\Models\WorkPermitMedicalRenewal::class, $resortId, $ids, 'end_date', 'desc');
 
         $rows = [];
         foreach ($people as $id => $p) {
             $f = $blobs[$id] ?? [];
             $docs = [
                 'visa'        => $date($f['Visa Expiry Date'] ?? null),
-                'work_permit' => $date(Common::visaNextDue(\App\Models\WorkPermit::class, $resortId, $id, 'Due_Date', 'asc') ?: ($f['Work Permit Expiry Date (Expiry On)'] ?? null)),
-                'insurance'   => $date(Common::visaNextDue(\App\Models\EmployeeInsurance::class, $resortId, $id, 'insurance_end_date', 'desc') ?: ($f['Insurance Expiry Date'] ?? null)),
-                'medical'     => $date(Common::visaNextDue(\App\Models\WorkPermitMedicalRenewal::class, $resortId, $id, 'end_date', 'desc')),
+                'work_permit' => $date(($wpDue[$id] ?? null) ?: ($f['Work Permit Expiry Date (Expiry On)'] ?? null)),
+                'insurance'   => $date(($insDue[$id] ?? null) ?: ($f['Insurance Expiry Date'] ?? null)),
+                'medical'     => $date($medDue[$id] ?? null),
             ];
             $missing = array_keys(array_filter($docs, fn ($d) => $d === null));
             $expired = array_keys(array_filter($docs, fn ($d) => $d !== null && $d < $today));
@@ -248,10 +252,13 @@ class ComputedDatasets
         }
         $emps = DB::table('employees')->whereIn('id', $people->keys())->get(['id', 'Dept_id', 'Position_id', 'joining_date', 'probation_status'])->keyBy('id');
         $programs = DB::table('learning_programs')->where('resort_id', $resortId)->pluck('name', 'id');
+        // L&D rule 6: complete = enough days attended (the Learning screens' own rule), not one day marked Present.
+        $complete = \App\Helpers\Common::learningProgramCompletions($resortId, $people->keys()->all());
         $done = DB::table('training_attendance as ta')->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resortId)->where('ta.status', 'Present')->whereIn('ta.employee_id', $people->keys())
+            ->where('ts.resort_id', $resortId)->whereIn('ta.status', ['Present', 'Late'])->whereIn('ta.employee_id', $people->keys())
             ->groupBy('ta.employee_id', 'ts.training_id')->selectRaw('ta.employee_id, ts.training_id, MAX(ta.attendance_date) as d')
-            ->get()->keyBy(fn ($r) => $r->employee_id . '|' . $r->training_id);
+            ->get()->filter(fn ($r) => in_array((int) $r->training_id, $complete[(int) $r->employee_id] ?? [], true))
+            ->keyBy(fn ($r) => $r->employee_id . '|' . $r->training_id);
         $rows = [];
         $add = function ($eid, $pid, $type, $due) use (&$rows, $people, $programs, $done) {
             $p = $people[$eid];
@@ -299,7 +306,7 @@ class ComputedDatasets
             ->groupBy('employee_id')->selectRaw("employee_id, SUM(LOWER(status) IN ('signed','acknowledged','completed')) as ok, COUNT(*) as n")->get()->keyBy('employee_id');
         $visaDocs = DB::table('visa_employee_expiry_data')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->pluck('employee_id')->flip();
         return $rows->map(function ($e) use ($bed, $itin, $acks, $visaDocs) {
-            $expat = $e->nationality && strcasecmp($e->nationality, 'Maldivian') !== 0;
+            $expat = Common::isExpat($e);
             $a = $acks[$e->id] ?? null;
             $items = [
                 'visa_ready'          => $expat ? (isset($visaDocs[$e->id]) ? 'yes' : 'no') : 'not needed',
@@ -367,7 +374,7 @@ class ComputedDatasets
             ->whereIn('pc.Emp_main_id', $ids)->orderBy('pcy.Start_Date')->orderBy('pc.id')
             ->get(['pc.Emp_main_id', 'pc.self_review_status', 'pc.manager_review_status', 'pcy.End_Date'])->keyBy('Emp_main_id');
         $pip = DB::table('employee_pip_plans')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->where('status', 'active')->pluck('employee_id')->flip();
-        $disc = DB::table('disciplinary_submits')->where('resort_id', $resortId)->whereIn('Employee_id', $ids)->where('created_at', '>=', $caseFrom)
+        $disc = DB::table('disciplinary_submits')->where('resort_id', $resortId)->where('approval_status', 'approved')->whereIn('Employee_id', $ids)->where('created_at', '>=', $caseFrom)
             ->where('status', '!=', 'rejected') // a dismissed case is not a warning sign
             ->groupBy('Employee_id')->selectRaw('Employee_id, COUNT(*) as n')->pluck('n', 'Employee_id');
         $griev = DB::table('grivance_submission_models')->where('resort_id', $resortId)->whereNull('deleted_at')->whereIn('Employee_id', $ids)

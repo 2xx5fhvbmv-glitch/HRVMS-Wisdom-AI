@@ -220,11 +220,11 @@
                      <input type="radio" name="shareScope" id="scopeOrganization" value="organization">
                      <label for="scopeOrganization">
                         <div class="share-option-title">Entire Organization</div>
-                        <div class="share-option-desc">All active employees in your resort will see this</div>
+                        <div class="share-option-desc">All active employees in your organization will see this</div>
                      </label>
                   </div>
                   <div class="share-scope-body d-none" id="scope-organization-body">
-                     <div class="alert alert-info py-2 mb-0">This item will be visible to all active employees in your resort.</div>
+                     <div class="alert alert-info py-2 mb-0">This item will be visible to all active employees in your organization.</div>
                   </div>
 
                   <hr>
@@ -1137,7 +1137,7 @@
            // Org-wide share is a single radio click with no confirmation —
            // a mis-click here silently exposes an item (e.g. Payroll Review)
            // to every active employee at the resort with no expiry.
-           if (!confirm('Share "' + __share.targetName + '" with every active employee in your resort? This cannot be undone by anyone but you, and has no expiry.')) {
+           if (!confirm('Share "' + __share.targetName + '" with every active employee in your organization? This cannot be undone by anyone but you, and has no expiry.')) {
                return;
            }
        }
@@ -1239,7 +1239,8 @@
                     // File types that should be displayed using an <img> tag
                     let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
       
-                    $(".downloadLink").attr('href', fileUrl);
+                    // Downloads go through the server (access check + download log), not the preview link.
+                    $(".downloadLink").attr('href', @json(route('FileManage.download', '__u__')).replace('__u__', encodeURIComponent(unique_id))).removeAttr('download');
 
                     $(".downloadLink").attr('data-unique_id', unique_id);
          
@@ -1296,45 +1297,7 @@
 
     });
    
-    $(document).on( "click",".downloadLink", function() 
-    {
-        var unqiue_id = $(this).data('unique_id');
-        $.ajax({
-           url: "{{ route('FileManage.AuditlogStore') }}", // Your route for file upload
-           type: "post",
-           data: {"_token":"{{ csrf_token() }}","unqiue_id":unqiue_id},
-       
-           success: function(response) {
-             
-   
-           },
-           error: function(xhr, status, error) 
-           {
-               try {
-                   const response = xhr.responseJSON;
-                   
-                   if (response && response.success === false) {
-                       toastr.error(response.message, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else if (response && response.errors) {
-                       const errorMessages = Object.values(response.errors).flat().join('<br>');
-                       toastr.error(errorMessages, "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   } else {
-                       toastr.error("An unexpected error occurred", "Error", {
-                           positionClass: 'toast-bottom-right'
-                       });
-                   }
-               } catch (e) {
-                   toastr.error("An unexpected error occurred", "Error", {
-                       positionClass: 'toast-bottom-right'
-                   });
-               }
-           }
-       });
-    });
+    // FM H2: downloads are logged by the server's download route now (FileDownloadController).
     $(document).on( "click",".ConfirmMoveFiles", function()
    {
         let FolderName = $("#MoveDestinationFolder").val();

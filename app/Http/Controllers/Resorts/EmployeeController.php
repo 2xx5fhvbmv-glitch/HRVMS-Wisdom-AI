@@ -116,12 +116,12 @@ class EmployeeController extends Controller
 
         $localEmployees = Employee::where('resort_id', $resortId)
             ->whereIn('status', $current)
-            ->where('nationality', 'Maldivian')
+            ->where('residency_type', 'local')
             ->count();
 
         $expatEmployees = Employee::where('resort_id', $resortId)
             ->whereIn('status', $current)
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->count();
 
         return response()->json([

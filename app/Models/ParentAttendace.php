@@ -54,6 +54,29 @@ class ParentAttendace extends Model
                 $model->modified_by = $user->id;
             }
         });
+
+        // People AI sprint 3: once a payroll cycle is closed nobody signed in (web or app) may change its
+        // attendance; system jobs (auto check-out, absences) still can.
+        self::saving(fn ($model) => self::refuseClosedPeriod($model));
+        self::deleting(fn ($model) => self::refuseClosedPeriod($model));
+    }
+
+    /** Shared with EmployeeOvertime: checks the row's old and new date against Common::attendanceLockReason(). */
+    public static function refuseClosedPeriod(Model $model): void
+    {
+        if (!Auth::guard('resort-admin')->check() && !Auth::guard('api')->check()) {
+            return;
+        }
+        // An employee's own punch (check-in/out, break, the OT its check-out creates) is a fact, not an edit:
+        // never refuse it, or a payroll sent before the cycle ends would stop staff clocking in.
+        $apiEmpId = Auth::guard('api')->user()?->GetEmployee?->id;
+        if ($apiEmpId && (int) $apiEmpId === (int) ($model->Emp_id ?: $model->getOriginal('Emp_id'))) {
+            return;
+        }
+        $resortId = $model->resort_id ?: $model->getOriginal('resort_id');
+        collect([$model->exists ? $model->getOriginal('date') : null, $model->date])
+            ->filter()->map(fn ($d) => Carbon::parse($d)->toDateString())->unique()
+            ->each(fn ($d) => Common::assertAttendanceOpen($resortId, $d));
     }
 
     public function getCreatedAtAttribute($value): ?string {

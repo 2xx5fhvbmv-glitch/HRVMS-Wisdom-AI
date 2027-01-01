@@ -844,7 +844,7 @@ class EmployeeController extends Controller
                             return $i;
             });
             $leave_categories = $this->addLeaveAvailableWithCarryForward($leave_categories, $id);
-            $realAttendance = ParentAttendace::join('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id')
+            $realAttendance = ParentAttendace::leftJoin('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id') /* QA M5-M4: keep days of a removed shift */
                 ->join('employees as t1', 't1.id', '=', 'parent_attendaces.Emp_id')
                 ->leftjoin('child_attendaces as t2', 't2.Parent_attd_id', '=', 'parent_attendaces.id')
                 ->whereIn('parent_attendaces.Status', ['On-Time','Present','Late','DayOff','Absent','ShortLeave','HalfDayLeave'])
@@ -1061,6 +1061,13 @@ class EmployeeController extends Controller
 
     public function HistoryUpdate(Request $request)
     {
+        // QA M5-C2: OverTime used to be saved unchecked (99:00 stayed Approved and payable).
+        $timeRule = ['nullable', 'regex:/^([01]?\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/'];
+        $check = Validator::make($request->all(), ['CheckingTime' => $timeRule, 'CheckingOutTime' => $timeRule, 'OverTime' => $timeRule],
+            ['regex' => 'Enter :attribute as HH:MM (under 24 hours).']);
+        if ($check->fails()) {
+            return response()->json(['success' => false, 'message' => $check->errors()->first(), 'errors' => $check->errors()], 422);
+        }
         try{
             DB::beginTransaction();
             $child_id = base64_decode($request->attandance_id);
@@ -1086,6 +1093,11 @@ class EmployeeController extends Controller
                 DB::rollback();
                 return response()->json(['success' => false, 'message' => 'You are not authorized to edit this attendance record.'], 403);
             }
+            // QA M5-H8 (rule 5): a closed payroll cycle's attendance is not edited (fixes go in a later payroll).
+            if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $ParentAttendace->date)) {
+                DB::rollback();
+                return response()->json(['success' => false, 'message' => $lockReason, 'errors' => ['date' => [$lockReason]]], 422);
+            }
 
             // ChildAttendace has no resort_id column of its own — it's scoped
             // by belonging to the already resort-verified ParentAttendace row.
@@ -1101,7 +1113,13 @@ class EmployeeController extends Controller
                 $ChildAttendace->save();
             }
 
-            $ParentAttendace->update(['OverTime' => $OverTime,"CheckingOutTime"=>$CheckingOutTime,"CheckingTime"=>$CheckingTime,"note"=>$Notes]);
+            $update = ["CheckingOutTime"=>$CheckingOutTime,"CheckingTime"=>$CheckingTime,"note"=>$Notes];
+            $otMinutes = function ($v) { [$h, $m] = array_pad(explode(':', (string) $v), 2, 0); return (int) $h * 60 + (int) $m; };
+            if ($otMinutes($OverTime) !== $otMinutes($ParentAttendace->OverTime)) {
+                // A changed overtime figure is a new request: it needs a fresh decision before payroll pays it.
+                $update += ['OverTime' => $otMinutes($OverTime) > 0 ? $OverTime : null, 'OTStatus' => null, 'OTApproved_By' => null];
+            }
+            $ParentAttendace->update($update);
 
             DB::commit();
 
@@ -1151,44 +1169,22 @@ class EmployeeController extends Controller
                 DB::rollback();
                 return response()->json(['success' => false, 'message' => 'You are not authorized to approve this overtime.'], 403);
             }
-
-            if($action =="Rejected")
-            {
-                $Shift_id = $ParentAttendace->Shift_id;
-                $ShiftSettings = ShiftSettings::find($Shift_id);
-
-                if(isset($ParentAttendace->OverTime))
-                {
-                    $OverTime =Carbon::parse($ParentAttendace->OverTime);
-
-
-                    $ShiftEndTime = Carbon::parse($ShiftSettings->EndTime);
-                    list($overtimeHours, $overtimeMinutes) = explode(':', $OverTime->format('H:i'));
-
-                    // Time add
-                    $UpdatedShiftEndTime = $ShiftEndTime->copy()
-                    ->addHours((int) $overtimeHours)
-                    ->addMinutes((int) $overtimeMinutes);
-                    $ParentAttendace->CheckingOutTime = $UpdatedShiftEndTime->format('H:i');
-                // Add the Updated Shift End Time to DayWiseTotalHours
-                    // $DayWiseTotalHours = Carbon::createFromTimeString($ParentAttendace->DayWiseTotalHours); //its stored as HH:MM
-
-                    // $ParentAttendace->DayWiseTotalHours = $DayWiseTotalHours->addHours($overtimeHours)
-                    //                                                         ->addMinutes($overtimeMinutes)
-                    //                                                         ->format('H:i');
-                    $ParentAttendace->OTApproved_By = $Approved_id;
-                    $ParentAttendace->OTStatus =    $action;
-                    $ParentAttendace->save();
-                }
-
+            if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $ParentAttendace->date)) {   // sprint 3 cut-off lock
+                DB::rollback();
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
             }
-            else
-            {
-                $ParentAttendace->update(["OTApproved_By"=>$Approved_id,'OTStatus' => $action]);
-            }
-            // The T&A overtime screens read employee_overtimes — carry the decision there too.
-            if ($ParentAttendace->OTStatus === $action) {
+
+            // QA M5-H2: a punch's overtime waits as employee_overtimes entries (OverTime empty), so the old
+            // "if OverTime is set" reject did nothing yet answered success. Decide the entries when there are any;
+            // a legacy row-only overtime is decided on the row. A decided day is final (same rule as the phone).
+            $hasPending = \App\Models\EmployeeOvertime::where('parent_attendance_id', $ParentAttendace->id)->where('status', 'pending')->exists();
+            if ($hasPending) {
                 Common::mirrorAttendanceOvertimeDecision($ParentAttendace->id, $action, $Approved_id);
+            } elseif (!empty($ParentAttendace->OverTime) && !in_array($ParentAttendace->OTStatus, ['Approved', 'Rejected'], true)) {
+                $ParentAttendace->update(["OTApproved_By"=>$Approved_id,'OTStatus' => $action]);
+            } else {
+                DB::rollback();
+                return response()->json(['success' => false, 'message' => 'There is no pending overtime to decide for this day.'], 422);
             }
             DB::commit();
 
@@ -1415,7 +1411,7 @@ class EmployeeController extends Controller
                 $previousDay = Carbon::yesterday()->toDateString(); // Format: 'YYYY-MM-DD'
                 $previousMonthStart = Carbon::now()->startOfMonth()->toDateString();
                 $previousMonthEnd = Carbon::now()->yesterday()->toDateString();
-                $AttendanceHistroy = ParentAttendace::join('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id')
+                $AttendanceHistroy = ParentAttendace::leftJoin('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id') /* QA M5-M4: keep days of a removed shift */
                                         ->join('employees as t1', 't1.id', '=', 'parent_attendaces.Emp_id')
                                         ->leftjoin('child_attendaces as t2', 't2.Parent_attd_id', '=', 'parent_attendaces.id')
                                         ->whereIn('parent_attendaces.Status', ['On-Time', 'Present', 'Late', 'DayOff', 'Absent', 'ShortLeave', 'HalfDayLeave'])
@@ -1559,10 +1555,10 @@ class EmployeeController extends Controller
                 }
             }
             $currentMonthDays = (int) Carbon::parse($previousMonthStart)->diffInDays(Carbon::parse($previousMonthEnd), true) + 1;
-            $AttendanceHistroy =  ParentAttendace::join('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id')
+            $AttendanceHistroy =  ParentAttendace::leftJoin('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id') /* QA M5-M4: keep days of a removed shift */
                 ->join('employees as t1', 't1.id', '=', 'parent_attendaces.Emp_id')
                 ->leftjoin('child_attendaces as t2', 't2.Parent_attd_id', '=', 'parent_attendaces.id')
-                ->whereIn('parent_attendaces.Status',['On-Time','Present','Late','DayOff','Absent','ShortLeave','HalfDayLeave','FullDayLeave'])
+                ->whereIn('parent_attendaces.Status',['On-Time','Present','Late','DayOff','Absent','ShortLeave','HalfDayLeave','FullDayLeave','Sick'])
                 ->where('t1.id', $id)
                 ->where('parent_attendaces.resort_id', $this->resort->resort_id)
                 ->whereBetween('parent_attendaces.date', [$previousMonthStart, $previousMonthEnd])
@@ -1995,7 +1991,7 @@ class EmployeeController extends Controller
                             $i->ThisYearOfused_days = $this->getLeaveCount($id, $i->leave_cat_id);
                             return $i;
             });
-            $realAttendance = ParentAttendace::join('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id')
+            $realAttendance = ParentAttendace::leftJoin('shift_settings as ss', 'ss.id', '=', 'parent_attendaces.Shift_id') /* QA M5-M4: keep days of a removed shift */
                 ->join('employees as t1', 't1.id', '=', 'parent_attendaces.Emp_id')
                 ->leftjoin('child_attendaces as t2', 't2.Parent_attd_id', '=', 'parent_attendaces.id')
                 ->whereIn('parent_attendaces.Status', ['On-Time','Present','Late','DayOff','Absent','ShortLeave','HalfDayLeave'])
@@ -2252,7 +2248,7 @@ public function attandanceHisotryExport(Request $request)
         ->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
         ->join('resort_positions as rp', 'rp.id', '=', 'e.Position_id')
         ->leftJoin('resort_departments as rd', 'rd.id', '=', 'e.Dept_id')
-        ->join('shift_settings as ss', 'ss.id', '=', 'pa.Shift_id')
+        ->leftJoin('shift_settings as ss', 'ss.id', '=', 'pa.Shift_id') // QA M5-M4: keep days of a removed shift
         ->where('e.id', $id)
         ->where('pa.resort_id', $this->resort->resort_id)
         ->whereBetween('pa.date', [$start, $end])

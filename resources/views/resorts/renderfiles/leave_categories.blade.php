@@ -20,6 +20,7 @@
                         data-color="{{ $category->color }}"
                         data-combine-with-other="{{ $category->combine_with_other }}"
                         data-is-paid="{{ $category->is_paid ?? 'paid' }}"
+                        data-requires-travel-check="{{ (int) $category->requires_travel_check }}"
                         data-leave-category="{{ $category->leave_category }}">
                             <img src="{{ URL::asset('resorts_assets/images/edit.svg')}}" alt="icon">
                         </a>

@@ -116,11 +116,33 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
         Route::post('/resort-data-setup/{resort}/credentials/clear', 'ResortDataSetupController@clearCredentials')->name('admin.resort_data_setup.clear_credentials');
         Route::post('/resort-data-setup/{resort}/imports/{import}/undo', 'ResortDataSetupController@undo')->middleware('admin.reauth')->name('admin.resort_data_setup.undo');
 
+        /** AI Usage — calls / cache hits / tokens / cost per resort per month (read-only) **/
+        Route::get('/ai-usage', 'AiUsageController@index')->name('admin.ai_usage.index');
+
+        /** Billing (module 6) — subscriptions, monthly invoices, manual "mark paid"; no payment collection **/
+        Route::get('/billing', 'BillingController@index')->name('admin.billing.index');
+        Route::post('/billing/subscriptions/update/{resortId}', 'BillingController@updateSubscription')->whereNumber('resortId')->name('admin.billing.subscription.update');
+        Route::post('/billing/invoices/store', 'BillingController@store')->name('admin.billing.store');
+        Route::get('/billing/invoices/{id}', 'BillingController@show')->whereNumber('id')->name('admin.billing.show');
+        Route::get('/billing/invoices/{id}/pdf', 'BillingController@pdf')->whereNumber('id')->name('admin.billing.pdf');
+        Route::post('/billing/invoices/update-paid/{id}', 'BillingController@updatePaid')->middleware('admin.reauth')->whereNumber('id')->name('admin.billing.update_paid');
+
+        /** Industries (client CR 7) — the list the super admin keeps; an industry only suggests a starter pack **/
+        Route::get('/industries', 'IndustryController@index')->name('admin.industries.index');
+        Route::post('/industries/save/{id?}', 'IndustryController@save')->whereNumber('id')->name('admin.industries.save');
+        /** Groups of companies (client CR Part 2) — a group owns several organizations, used for cost sharing **/
+        Route::get('/company-groups', 'CompanyGroupController@index')->name('admin.company_groups.index');
+        Route::post('/company-groups/save/{id?}', 'CompanyGroupController@save')->whereNumber('id')->name('admin.company_groups.save');
+        Route::post('/company-groups/assign', 'CompanyGroupController@assign')->name('admin.company_groups.assign');
+
         /** Demo ENV (DEMO_MODE only — 404 otherwise) **/
         Route::get('/demo-env', 'DemoEnvController@index')->name('admin.demo_env.index');
         Route::post('/demo-env/reset', 'DemoEnvController@reset')->middleware('admin.reauth')->name('admin.demo_env.reset');
         Route::get('/resort/edit-permissions/{id}', 'ResortsController@editPermissions')->name('admin.resorts.edit_permissions');
         Route::post('/resort/update-permissions/{id}', 'ResortsController@updatePermissions')->middleware('admin.reauth')->name('admin.resorts.update_permissions');
+        Route::post('/resort/update-approval-flow/{id}', 'ResortsController@updateApprovalFlow')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.update_approval_flow');
+        Route::post('/resort/starter-pack/preview/{id}', 'StarterPackController@preview')->whereNumber('id')->name('admin.resorts.starter_pack.preview');
+        Route::post('/resort/starter-pack/apply/{id}', 'StarterPackController@apply')->middleware('admin.reauth')->whereNumber('id')->name('admin.resorts.starter_pack.apply');
 
         // AJAX Route
         Route::get('/get-positions-by-department', 'ResortsController@getPositionsByDepartment');
@@ -271,6 +293,7 @@ Route::prefix(config('settings.route_prefix.admin'))->namespace('Admin')->group(
       Route::post('supports/support-email-reply', 'SupportController@replyStore')->name('support.email.reply');
       // JSON list of email replies for a ticket — drives the live polling
       // on the support detail page.
+      Route::get('supports/{ticket}/file/{key}', 'SupportController@file')->whereNumber('ticket')->name('admin.supports.file');
       Route::get('supports/{id}/messages-json', 'SupportController@fetchMessagesJson')->name('admin.supports.fetchMessagesJson');
       // Live unread counts for the sidebar nav badge + per-ticket badges.
       Route::get('supports/counts/json', 'SupportController@counts')->name('admin.supports.counts');

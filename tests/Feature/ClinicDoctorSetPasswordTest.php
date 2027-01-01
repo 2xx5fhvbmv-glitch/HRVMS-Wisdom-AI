@@ -104,7 +104,7 @@ class ClinicDoctorSetPasswordTest extends TestCase
         $this->get(route('resort.clinic-doctor.set-password', ['token' => 'not-the-token', 'email' => $doctor->email]))
             ->assertOk()->assertSee('link-invalid', false)->assertDontSee('id="formSetPassword"', false);
 
-        DB::table('temp_clinic_doctor_password_resets')->where('email', $doctor->email)
+        DB::table('temp_clinic_doctor_password_resets')->where('email', $doctor->getEmailForPasswordReset())
             ->update(['created_at' => now()->subMinutes(config('auth.passwords.temp-clinic-doctor.expire') + 1)]);
         $this->submit($doctor, $token)->assertJson(['success' => false]);
         $this->assertFalse(Hash::check(self::NEW_PASSWORD, $doctor->fresh()->password));

@@ -534,6 +534,11 @@
                                                                     src="{{ URL::asset('resorts_assets/images/user.svg')}}" alt=""
                                                                     class="img-fluid"></span>Profile</a>
                                                     </li>
+                                                    <li>
+                                                        <a class="dropdown-item" href="{{ route('resort.acknowledgements.index') }}"><span class="img-box"><img
+                                                                    src="{{ URL::asset('resorts_assets/images/user.svg')}}" alt=""
+                                                                    class="img-fluid"></span>Documents to sign</a>
+                                                    </li>
                                                 
                                                         <li>
                                                             <a class="dropdown-item" href="{{route('resort.sitesettings')}}"><span class="img-box"><img

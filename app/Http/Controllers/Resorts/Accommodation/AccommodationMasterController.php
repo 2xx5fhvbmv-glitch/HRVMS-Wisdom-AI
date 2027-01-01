@@ -562,7 +562,15 @@ class AccommodationMasterController extends Controller
     public function AssignMoreAccommodationToEmp(Request $request)
     {
         $id = $request->AvailableAccommodation_ID;
-        $items = $request->InventoryModule;
+        $resortId = $this->resort->resort_id;
+        $v = Validator::make($request->all(), [
+            'InventoryModule' => ['required', 'array', 'min:1'],
+            'InventoryModule.*' => ['integer', \Illuminate\Validation\Rule::exists('inventory_modules', 'id')->where('resort_id', $resortId)],
+        ], ['InventoryModule.required' => 'Please select at least one item', 'InventoryModule.*.exists' => 'An item is not in this organization\'s inventory']);
+        if ($v->fails()) {
+            return response()->json(['success' => false, 'errors' => $v->errors(), 'message' => $v->errors()->first()], 422);
+        }
+        $items = array_unique(array_map('intval', $request->InventoryModule));
 
         // $id was never checked against the caller's resort before being
         // used to attach inventory items to it — cross-tenant write onto
@@ -576,11 +584,25 @@ class AccommodationMasterController extends Controller
 
         try {
             // Iterate through each item and assign to the employee
+            // A newly placed item takes one unit of stock ("In use" = units placed in rooms, rule 7);
+            // check and reserve are one conditional UPDATE so two saves can't take the last unit.
+            $short = [];
             foreach ($items as $items_id) {
-                AvailableAccommodationInvItem::updateOrCreate(
-                    ["Available_Acc_id" => $id, "Item_id" => $items_id],
-                    ["Available_Acc_id" => $id, "Item_id" => $items_id]
-                );
+                if (AvailableAccommodationInvItem::where('Available_Acc_id', $id)->where('Item_id', $items_id)->exists()) {
+                    continue;
+                }
+                $reserved = InventoryModule::where('id', $items_id)->where('resort_id', $resortId)
+                    ->whereRaw('COALESCE(Quantity, 0) - COALESCE(Occupied, 0) >= 1')
+                    ->update(['Occupied' => DB::raw('COALESCE(Occupied, 0) + 1')]);
+                if (!$reserved) {
+                    $short[] = InventoryModule::where('id', $items_id)->value('ItemName');
+                    continue;
+                }
+                AvailableAccommodationInvItem::create(["Available_Acc_id" => $id, "Item_id" => $items_id, 'quantity' => 1]);
+            }
+            if ($short) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Insufficient inventory: ' . implode(', ', $short)], 422);
             }
 
             DB::commit();

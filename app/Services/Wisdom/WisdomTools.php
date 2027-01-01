@@ -78,7 +78,7 @@ class WisdomTools
         // Policy & law search is for every tier with chat access — the policy tier (HOD / EXCOM / managers) has
         // no database tools, but company policy and employment law are exactly what it is for.
         $policySearch = self::fn('search_policy_documents',
-            "Search this resort's own company policy documents (the staff handbook and policies HR uploaded to the File Management \"Company Policies\" folder) together with the Maldives employment-law library (Employment Act and amendments, Pension Act, Regulation on Employment of Expatriates, income / withholding tax, minimum wage). Returns the best-matching passages, each with its document name and page, split into company_policy and law. Call it BEFORE answering any question about company policy, the handbook, internal rules or employment law, and base the answer on what it returns.",
+            "Search this organization's own company policy documents (the staff handbook and policies HR uploaded to the File Management \"Company Policies\" folder) together with the Maldives employment-law library (Employment Act and amendments, Pension Act, Regulation on Employment of Expatriates, income / withholding tax, minimum wage). Returns the best-matching passages, each with its document name and page, split into company_policy and law. Call it BEFORE answering any question about company policy, the handbook, internal rules or employment law, and base the answer on what it returns.",
             [
                 'question' => ['type' => 'string', 'description' => 'The policy or law question, in plain words (e.g. "notice period for termination", "annual leave carry forward").'],
             ], ['question']);
@@ -102,7 +102,7 @@ class WisdomTools
         $datasetIndex = implode("\n", array_map(fn ($n, $d) => "- {$n} ({$d['module']}): {$d['description']} Fields: " . implode(', ', array_keys($d['fields'])) . '.',
             array_keys($catalog = DataCatalog::datasets($ctx)), $catalog));
         $queryData = self::fn('query_data',
-            "Answer a data question from one dataset. Either list rows with `fields`, or summarise with `group_by` + `metrics`. Results are already limited to this resort and to what this user may see. Call list_datasets first if you are unsure of a field name. Example, approved leave days per department this year: {\"dataset\":\"leave_requests\",\"group_by\":[\"department\"],\"metrics\":[{\"fn\":\"sum\",\"field\":\"total_days\"}],\"filters\":[{\"field\":\"status\",\"op\":\"=\",\"value\":\"Approved\"},{\"field\":\"from_date\",\"op\":\">=\",\"value\":\"2026-01-01\"}],\"sort\":[{\"by\":\"sum_total_days\",\"dir\":\"desc\"}]}\nDatasets you can use:\n" . $datasetIndex,
+            "Answer a data question from one dataset. Either list rows with `fields`, or summarise with `group_by` + `metrics`. Results are already limited to this organization and to what this user may see. Call list_datasets first if you are unsure of a field name. Example, approved leave days per department this year: {\"dataset\":\"leave_requests\",\"group_by\":[\"department\"],\"metrics\":[{\"fn\":\"sum\",\"field\":\"total_days\"}],\"filters\":[{\"field\":\"status\",\"op\":\"=\",\"value\":\"Approved\"},{\"field\":\"from_date\",\"op\":\">=\",\"value\":\"2026-01-01\"}],\"sort\":[{\"by\":\"sum_total_days\",\"dir\":\"desc\"}]}\nDatasets you can use:\n" . $datasetIndex,
             [
                 'dataset'  => ['type' => 'string', 'description' => 'Dataset name from list_datasets.'],
                 'fields'   => ['type' => 'array', 'items' => ['type' => 'string'], 'description' => 'Fields to list (row mode).'],
@@ -129,7 +129,7 @@ class WisdomTools
             $listDatasets,
             $queryData,
             self::fn('get_headcount',
-                'Get the number of active employees at the resort. Optionally filter by a department name.',
+                'Get the number of active employees at the organization. Optionally filter by a department name.',
                 [
                     'department' => ['type' => 'string', 'description' => 'Optional department name to filter by (e.g. "Front Office").'],
                 ]),
@@ -145,7 +145,7 @@ class WisdomTools
                     'to'   => ['type' => 'string', 'description' => 'Range end, YYYY-MM-DD. Use with `from`.'],
                 ]),
             self::fn('get_public_holidays',
-                'Public holidays for the resort — official non-working days. "PH" is a common HR-staff abbreviation for "Public Holiday" — treat any mention of "PH" as this topic (NOT birthdays, NOT performance meetings). Pass `date` to check one specific date ("any PH on 14th Sep 2026"); pass `year` to list all holidays for a calendar year ("list of all public holidays for this year"); pass `within_days` for a look-ahead window from today ("how many PH in the next 2 months" → within_days=60). Omit all three for the next 90 days by default.',
+                'Public holidays for the organization — official non-working days. "PH" is a common HR-staff abbreviation for "Public Holiday" — treat any mention of "PH" as this topic (NOT birthdays, NOT performance meetings). Pass `date` to check one specific date ("any PH on 14th Sep 2026"); pass `year` to list all holidays for a calendar year ("list of all public holidays for this year"); pass `within_days` for a look-ahead window from today ("how many PH in the next 2 months" → within_days=60). Omit all three for the next 90 days by default.',
                 [
                     'date'        => ['type' => 'string', 'description' => 'YYYY-MM-DD — check whether this specific date is a public holiday.'],
                     'year'        => ['type' => 'integer', 'description' => 'Calendar year to list all holidays for, e.g. 2026.'],
@@ -202,7 +202,7 @@ class WisdomTools
                     'to'   => ['type' => 'string', 'description' => 'Range end YYYY-MM-DD (use with from).'],
                 ], ['name']),
             self::fn('get_attendance_register',
-                'Who was present / absent on a date (defaults today) across the whole resort. Returns counts plus one entry per person (emp_id, name, position, department) for present, absent, on_leave, day_off (rostered day off — not absent), unverified (record but no punch-in), and no_punch_recorded when almost nobody has punched in yet. Use for "who was present/absent on <date>", "today\'s attendance", "who did not come in".',
+                'Who was present / absent on a date (defaults today) across the whole organization. Returns counts plus one entry per person (emp_id, name, position, department) for present, absent, on_leave, day_off (rostered day off — not absent), unverified (record but no punch-in), and no_punch_recorded when almost nobody has punched in yet. Use for "who was present/absent on <date>", "today\'s attendance", "who did not come in".',
                 [
                     'date' => ['type' => 'string', 'description' => 'Date YYYY-MM-DD. Defaults to today.'],
                 ]),
@@ -233,7 +233,7 @@ class WisdomTools
                     'month' => ['type' => 'integer', 'description' => 'Month number 1-12. Defaults to the current month.'],
                 ]),
             self::fn('get_active_sos',
-                'List active / ongoing SOS emergency incidents at the resort (those not yet resolved, rejected or closed): emergency type, who raised it, location, date/time and status. Use for "any active SOS", "current emergencies" questions.', []),
+                'List active / ongoing SOS emergency incidents at the organization (those not yet resolved, rejected or closed): emergency type, who raised it, location, date/time and status. Use for "any active SOS", "current emergencies" questions.', []),
             self::fn('get_accommodation_summary',
                 'Staff accommodation capacity & occupancy: total rooms, total beds (capacity), occupied beds, available (free) beds and occupancy rate. Use for "how many beds are available", "accommodation occupancy", "free rooms" questions.', []),
             self::fn('get_available_beds',
@@ -276,7 +276,7 @@ class WisdomTools
             self::fn('get_manning_status',
                 'Workforce Planning: status of departmental manning / budget requests — counts by status and the latest status per department (Genrated/sent, Approved, Rejected, Pending, Completed). Use for "which departments submitted their manning plan", "pending manning requests", "approved/rejected requests".', []),
             self::fn('get_occupancy',
-                'Resort room occupancy: the latest recorded occupancy (or as of a given date) — occupancy percentage, total rooms and occupied rooms. Use for "current occupancy", "what is our occupancy".',
+                'Room occupancy for the organization: the latest recorded occupancy (or as of a given date) — occupancy percentage, total rooms and occupied rooms. Use for "current occupancy", "what is our occupancy".',
                 [
                     'date' => ['type' => 'string', 'description' => 'Optional date YYYY-MM-DD; returns the latest record on/before it. Defaults to the most recent.'],
                 ]),
@@ -345,7 +345,7 @@ class WisdomTools
                     'period' => ['type' => 'string', 'description' => 'One of: today, week, month (default month).'],
                 ]),
             self::fn('get_visa_wallet',
-                'Immigration wallet status for the resort: Available, Reserved, Deposited and Withdrawn amounts. Use for "wallet balance", "how much is reserved/blocked", "wallet status".', []),
+                'Immigration wallet status for the organization: Available, Reserved, Deposited and Withdrawn amounts. Use for "wallet balance", "how much is reserved/blocked", "wallet status".', []),
             self::fn('get_visa_payment_requests',
                 'Visa payment requests with their status (default Pending). Use for "what payment requests are pending", "show pending payment approvals".',
                 [
@@ -401,9 +401,9 @@ class WisdomTools
                     'date' => ['type' => 'string', 'description' => 'Start date YYYY-MM-DD. Defaults to today.'],
                 ]),
             self::fn('get_training_attendance',
-                'Training attendance summary across the resort: counts by status (Present/Absent/Late/Pending) and the overall attendance rate. Use for "training attendance this month", "how many employees attended training", "attendance statistics".', []),
+                'Training attendance summary across the organization: counts by status (Present/Absent/Late/Pending) and the overall attendance rate. Use for "training attendance this month", "how many employees attended training", "attendance statistics".', []),
             self::fn('get_mandatory_training',
-                'Mandatory / compulsory training programs configured for the resort: count and the program names. Use for "which trainings are mandatory", "show compulsory training", "mandatory training programs".', []),
+                'Mandatory / compulsory training programs configured for the organization: count and the program names. Use for "which trainings are mandatory", "show compulsory training", "mandatory training programs".', []),
             self::fn('get_employee_training',
                 'Training history for one employee by name: the programs they were enrolled in with attendance status and date. Use for "what training has Ahmed attended", "show Ahmed\'s training history", "did Ahmed complete his training".',
                 [
@@ -454,7 +454,7 @@ class WisdomTools
                     'name' => ['type' => 'string', 'description' => 'Employee full or partial name, or employee ID.'],
                 ], ['name']),
             self::fn('search_documents',
-                'Search employee documents across the resort by keyword in the title or category (e.g. passport, contract, certificate, "Chef"). Returns matching documents with the owning employee, title, category and expiry. Use for "find documents containing X", "search qualification certificates", "search employment contracts".',
+                'Search employee documents across the organization by keyword in the title or category (e.g. passport, contract, certificate, "Chef"). Returns matching documents with the owning employee, title, category and expiry. Use for "find documents containing X", "search qualification certificates", "search employment contracts".',
                 [
                     'keyword' => ['type' => 'string', 'description' => 'Keyword to match in document title or category.'],
                 ], ['keyword']),
@@ -502,7 +502,7 @@ class WisdomTools
                     'name' => ['type' => 'string', 'description' => 'Full or partial employee name.'],
                 ], ['name']);
             $tools[] = self::fn('get_workforce_budget',
-                'Resort annual workforce budget for a year (USD), using the exact same engine as the official View Budget page (staff salaries + budgeted cost components + allowances + vacant-slot costs). Returns a total plus a breakdown grouped by group_by: "department" (default), "division", "section", "position", "nationality" (local vs expat budget) or "gender", or "total" for just the grand total. Use for "total HR budget", "<department>/<division> budget", "budget by position", "budget for local/expat employees", "budget this year". Budget is annual; for a single month divide by 12. To answer one group, read its value from the breakdown. Payroll-restricted.',
+                'Organization annual workforce budget for a year (USD), using the exact same engine as the official View Budget page (staff salaries + budgeted cost components + allowances + vacant-slot costs). Returns a total plus a breakdown grouped by group_by: "department" (default), "division", "section", "position", "nationality" (local vs expat budget) or "gender", or "total" for just the grand total. Use for "total HR budget", "<department>/<division> budget", "budget by position", "budget for local/expat employees", "budget this year". Budget is annual; for a single month divide by 12. To answer one group, read its value from the breakdown. Payroll-restricted.',
                 [
                     'year'     => ['type' => 'integer', 'description' => 'Four-digit year. Defaults to the current year.'],
                     'group_by' => ['type' => 'string', 'description' => 'One of: total, division, department, section, position, nationality, gender. Default department.'],
@@ -1233,7 +1233,7 @@ class WisdomTools
                 case 'department':  $key = optional($depts->get($emp->Dept_id))->name ?? 'Unassigned'; break;
                 case 'section':     $key = optional($sections->get($emp->Section_id))->name ?? 'No section'; break;
                 case 'position':    $key = optional($positions->get($emp->Position_id))->position_title ?? 'No position'; break;
-                case 'nationality': $key = $emp->nationality === 'Maldivian' ? 'Local (Maldivian)' : ($emp->nationality ? 'Expatriate' : 'Unspecified'); break;
+                case 'nationality': $key = Common::isLocal($emp) ? 'Local (Maldivian)' : ($emp->nationality ? 'Expatriate' : 'Unspecified'); break;
                 case 'gender':      $g = $genders->get($emp->id); $key = $g ? ucfirst(strtolower($g)) : 'Unspecified'; break;
                 default:            $key = 'Total';
             }
@@ -1270,7 +1270,7 @@ class WisdomTools
             'conversion_rate' => '1 USD = ' . number_format($rate, 4) . ' MVR',
             'total_budget'    => self::dualMoney($grand, $rate),
             'breakdown'       => $formatted,
-            'basis'           => 'Annual workforce budget = per-employee salary + budgeted cost components + allowances, plus vacant-slot costs (same engine as the View Budget page). Each figure is given in BOTH USD and MVR (MVR = USD × the resort USD→MVR rate). Budget is planned annually; for one month divide by 12 (even split).',
+            'basis'           => 'Annual workforce budget = per-employee salary + budgeted cost components + allowances, plus vacant-slot costs (same engine as the View Budget page). Each figure is given in BOTH USD and MVR (MVR = USD × the organization USD→MVR rate). Budget is planned annually; for one month divide by 12 (even split).',
             'note'            => empty($formatted) ? "No budget data found for {$year}." : null,
         ];
     }
@@ -1472,7 +1472,7 @@ class WisdomTools
         $statuses = DB::table('budget_statuses')->where('resort_id', $rid)
             ->orderBy('created_at')->get(['Department_id', 'status']);
         if ($statuses->isEmpty()) {
-            return ['note' => 'No manning / budget request records found for this resort.'];
+            return ['note' => 'No manning / budget request records found for this organization.'];
         }
         $byStatus = [];
         $byDept = [];
@@ -1497,7 +1497,7 @@ class WisdomTools
         $q = DB::table('occuplanies')->where('resort_id', $rid)->whereNull('deleted_at');
         if ($date) $q->where('occupancydate', '<=', $date);
         $row = $q->orderByDesc('occupancydate')->first();
-        if (!$row) return ['note' => 'No occupancy data recorded for this resort.'];
+        if (!$row) return ['note' => 'No occupancy data recorded for this organization.'];
         return [
             'date'              => $row->occupancydate,
             'occupancy_percent' => $row->occupancyinPer,
@@ -1513,15 +1513,17 @@ class WisdomTools
         $current = ['Active', 'Probationary'];
 
         if ($type === 'minimum_wage') {
+            $minUsd = \App\Services\Policy\PolicyResolver::get('compliance.min_wage_usd', null, null, $rid);
+            $minMvr = \App\Services\Policy\PolicyResolver::get('compliance.min_wage_mvr', null, null, $rid);
             $base = fn () => Employee::where('resort_id', $rid)->whereIn('status', $current);
             $usd = $base()->where('basic_salary_currency', 'USD')
-                ->where(fn ($q) => $q->where('basic_salary', '<', 520)->orWhereNull('basic_salary'))->count();
+                ->where(fn ($q) => $q->where('basic_salary', '<', $minUsd)->orWhereNull('basic_salary'))->count();
             $mvr = $base()->where('basic_salary_currency', 'MVR')
-                ->where(fn ($q) => $q->where('basic_salary', '<', 8021)->orWhereNull('basic_salary'))->count();
+                ->where(fn ($q) => $q->where('basic_salary', '<', $minMvr)->orWhereNull('basic_salary'))->count();
             $unconfigured = $base()->whereNull('basic_salary_currency')->count();
             return [
                 'type'                => 'minimum_wage',
-                'thresholds'          => ['USD' => 520, 'MVR' => 8021],
+                'thresholds'          => ['USD' => $minUsd, 'MVR' => $minMvr],
                 'under_min_wage_usd'  => $usd,
                 'under_min_wage_mvr'  => $mvr,
                 'salary_unconfigured' => $unconfigured,
@@ -1530,8 +1532,8 @@ class WisdomTools
             ];
         }
 
-        $local = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('nationality', 'Maldivian')->count();
-        $expat = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('nationality', '!=', 'Maldivian')->count();
+        $local = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('residency_type', 'local')->count();
+        $expat = Employee::where('resort_id', $rid)->whereIn('status', $current)->where('residency_type', 'expat')->count();
         $total = $local + $expat;
         return [
             'type'                 => 'localization',
@@ -1583,7 +1585,7 @@ class WisdomTools
                 'total_payroll' => self::dualMoney($lp['total_payroll'], $rate, 'USD'),
             ];
         } else {
-            $result['last_payroll'] = ['message' => 'No processed payroll found for this resort yet.'];
+            $result['last_payroll'] = ['message' => 'No processed payroll found for this organization yet.'];
         }
 
         $up = $summary['upcoming_payroll'];
@@ -1681,7 +1683,7 @@ class WisdomTools
 
         $rows = Payroll::where('resort_id', $rid)->orderByDesc('start_date')->limit($limit)->get();
         if ($rows->isEmpty()) {
-            return ['message' => 'No payroll records found for this resort yet.'];
+            return ['message' => 'No payroll records found for this organization yet.'];
         }
 
         $list = $rows->map(fn ($p) => [
@@ -1962,7 +1964,7 @@ class WisdomTools
         $in30  = (clone $today)->addDays(30);
 
         $expat = Employee::where('resort_id', $rid)->where('status', 'Active')
-            ->where('nationality', '!=', 'Maldivian')->count();
+            ->where('residency_type', 'expat')->count();
 
         return [
             'expat_employees'             => $expat,
@@ -1987,7 +1989,7 @@ class WisdomTools
 
         // Immigration documents only apply to active expats (non-Maldivian).
         $employees = Employee::where('resort_id', $rid)->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->with('resortAdmin:id,first_name,last_name')
             ->get(['id', 'Emp_id', 'Admin_Parent_id']);
 
@@ -2097,7 +2099,7 @@ class WisdomTools
     {
         $rows = VisaWallets::where('resort_id', $rid)->get(['WalletName', 'Amt']);
         if ($rows->isEmpty()) {
-            return ['message' => 'No immigration wallet configured for this resort.'];
+            return ['message' => 'No immigration wallet configured for this organization.'];
         }
         $wallet = [];
         foreach ($rows as $r) {
@@ -2929,18 +2931,19 @@ class WisdomTools
             Log::warning('Wisdom AI policy search failed', ['error' => $e->getMessage()]);
             return ['error' => 'The policy library is not reachable right now, so no company policy or law text could be checked.'];
         }
-        $passages = fn (array $hits) => array_map(fn ($h) => [
+        $passages = fn (array $hits) => array_map(fn ($h) => array_filter([
             'document' => $h['document'] ?? null,
             'page'     => $h['page'] ?? null,
+            'as_of'    => $h['as_of'] ?? null,   // owner rule 8: the law document's "as of" date, when the library has one
             'text'     => mb_strimwidth((string) ($h['text'] ?? ''), 0, 900, '…'),
-        ], $hits);
+        ], fn ($v) => $v !== null), $hits);
 
         return [
             'company_policy_passages' => $passages($found['company_policy'] ?? []),
             'law_passages'            => $passages($found['law'] ?? []),
             'company_documents_uploaded' => (int) ($found['company_documents'] ?? 0),
             'note' => empty($found['company_documents'])
-                ? 'This resort has not uploaded any company policy documents yet (File Management → a folder named "Company Policies"). Answer from law only and say so.'
+                ? 'This organization has not uploaded any company policy documents yet (File Management → a folder named "Company Policies"). Answer from law only and say so.'
                 : null,
         ];
     }
@@ -3006,7 +3009,8 @@ class WisdomTools
         // Still on probation = probation_status Active / Extended among current staff, whatever the end date says:
         // a passed end date without confirmation means the review is overdue, not that probation ended.
         $current = fn () => $base()->whereIn('status', ['Active', 'Onboarding'])->whereIn('probation_status', ['Active', 'Extended']);
-        $endExpr = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))";
+        $probationMonths = (int) \App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, $rid);
+        $endExpr = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $onProbation = $current()->count();
         $overdue = $current()->whereRaw("{$endExpr} < ?", [$today])->count();
@@ -3223,7 +3227,7 @@ class WisdomTools
         if (!$end) {
             $join = $e->getRawOriginal('joining_date');
             if (!$join) return false;
-            try { $end = Carbon::parse($join)->addMonths(3)->toDateString(); } catch (\Throwable) { return false; }
+            try { $end = Carbon::parse($join)->addMonths((int) \App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, (int) $e->resort_id))->toDateString(); } catch (\Throwable) { return false; }
         }
         try { return Carbon::parse($end)->gte($today); } catch (\Throwable) { return false; }
     }

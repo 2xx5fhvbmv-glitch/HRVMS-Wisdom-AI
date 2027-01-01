@@ -44,8 +44,22 @@
                                         <h3>{{ $page_title }}</h3>
                                     </div>
                                 </div>
+                                <div class="col-auto">
+                                    <select id="discCaseFilter" class="form-select form-select-sm" aria-label="Show cases">
+                                        <option value="0">Open cases</option>
+                                        <option value="1">Closed cases</option>
+                                        <option value="waiting">Waiting for me ({{ $waitingCount }})</option>
+                                    </select>
+                                </div>
                             </div>
                         </div>
+
+                        @if($waitingCount)
+                            <div class="alert alert-warning d-flex justify-content-between align-items-center" id="discWaiting">
+                                <span>{{ $waitingCount }} {{ $waitingCount === 1 ? 'case is' : 'cases are' }} waiting for you to confirm or approve.</span>
+                                <button type="button" class="btn eb-btn-primary btn-sm" id="discShowWaiting">Show</button>
+                            </div>
+                        @endif
 
                         <table id="IndexGrievanceDelegationRule" class="table  w-100">
                             <thead>
@@ -89,19 +103,24 @@
             processing: true,
             serverSide: true,
             order:[[5, 'desc']],
-            ajax: '{{ route("GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex") }}',
+            ajax: {
+                url: '{{ route("GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex") }}',
+                data: function (d) { const show = $('#discCaseFilter').val(); d.closed = show === '1' ? 1 : 0; d.waiting = show === 'waiting' ? 1 : 0; }
+            },
             columns: [
                 { data: 'Disciplinary_Id', name: 'Disciplinary_Id', className: 'text-nowrap' },
                 { data: 'Category_name', name: 'Category_name', className: 'text-nowrap' },
                 { data:'Offence',name:'Offence',className:'text-nowrap'},
                 { data:'EmployeeName',name:'EmployeeName',className:'text-nowrap'},
-                { data:'Status',name:'Status',className:'text-nowrap'},
+                { data:'Status',name:'Status',className:'text-nowrap', render: (d, t, r) => t !== 'display' ? d : $('<i>').text(d).html()
+                    + (r.Overdue ? ' <span class="badge bg-danger">Overdue</span>' : '')
+                    + (r.WaitingForMe ? ' <span class="badge bg-warning text-dark">Waiting for you</span>' : '') },
                 { data:'CreatedAt', name:'created_at', className:'text-nowrap'},
                 { data:'ValidUntil', name:'Expiry_date', className:'text-nowrap'},
                 { data: 'Action', name: 'Action', orderable: false, searchable: false },
             ]
         });
-
-     
+        $('#discShowWaiting').on('click', function () { $('#discCaseFilter').val('waiting').trigger('change'); });
+        $('#discCaseFilter').on('change', function () { DisciplineryCategory.ajax.reload(); });
 </script>
 @endsection

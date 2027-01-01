@@ -10,7 +10,7 @@ class ClinicAppointment extends Model
 {
     use HasFactory;
     public $table='clinic_appointment';
-    public $fillable=['resort_id','employee_id','doctor_id','appointment_category_id','date','time','description','status','created_by','modified_by'];
+    public $fillable=['resort_id','employee_id','doctor_id','appointment_category_id','date','time','description','status','status_reason','created_by','modified_by'];
 
     public static function boot()
     {

@@ -8,6 +8,7 @@ use App\Models\NintyDayPeformanceForm;
 use App\Models\PerformaChildCycle;
 use App\Models\PerformanceTemplateForm;
 use App\Helpers\Common;
+use App\Services\Performance\ReviewForm;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -138,7 +139,7 @@ class PerformanceReviewController extends Controller
         }
 
         $template = $this->getTemplate($effectiveTemplateId);
-        $template = $this->applyRoleGatingToTemplate($template, $role === 'manager' ? 'Manager' : 'Self');
+        $template = $this->applyRoleGatingToTemplate($template, ReviewForm::viewerRole($this->employee, $role !== 'manager'));
 
         $selfData = $childCycle->self_review_data ? json_decode($childCycle->self_review_data, true) : [];
         $managerData = $childCycle->manager_review_data ? json_decode($childCycle->manager_review_data, true) : [];
@@ -176,10 +177,14 @@ class PerformanceReviewController extends Controller
         $childCycle = PerformaChildCycle::join('performance_cycles as pc', 'pc.id', '=', 'performa_child_cycles.Parent_cycle_id')
             ->where('performa_child_cycles.id', $id)
             ->where('pc.resort_id', $this->resort_id)
-            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.Self_Activity_Start_Date', 'pc.Self_Activity_End_Date', 'pc.Manager_Activity_Start_Date', 'pc.Manager_Activity_End_Date', 'pc.Self_Review_Templete', 'pc.Manager_Review_Templete']);
+            ->first(['performa_child_cycles.*', 'pc.Cycle_Name', 'pc.status as CycleStatus', 'pc.Self_Activity_Start_Date', 'pc.Self_Activity_End_Date', 'pc.Manager_Activity_Start_Date', 'pc.Manager_Activity_End_Date', 'pc.Self_Review_Templete', 'pc.Manager_Review_Templete']);
 
         if (!$childCycle) {
             return response()->json(['success' => false, 'message' => 'Review not found.'], 404);
+        }
+
+        if ($childCycle->CycleStatus === 'Cancelled') {
+            return response()->json(['success' => false, 'message' => 'This review cycle has been cancelled.'], 422);
         }
 
         $role = $this->resolveRole($childCycle, forSubmit: true);
@@ -194,6 +199,10 @@ class PerformanceReviewController extends Controller
 
     private function submitSelfReview(PerformaChildCycle $childCycle, Request $request)
     {
+        // Rule 1: each part is submitted once and then locked (only HR reopens).
+        if ($childCycle->self_review_status === 'completed') {
+            return response()->json(['success' => false, 'message' => 'Your self review has already been submitted and is locked. Ask HR to reopen it if a change is needed.'], 422);
+        }
         $window = $this->getWindowStatus($childCycle->Self_Activity_Start_Date, $childCycle->Self_Activity_End_Date);
         if (!$window['open']) {
             return response()->json(['success' => false, 'message' => $window['message']], 422);
@@ -203,7 +212,7 @@ class PerformanceReviewController extends Controller
         $template = $this->getTemplate($effectiveTemplateId);
         $payload = $request->except(['_token']);
 
-        [$payload, $rejectedLabels] = $this->gateSubmittedPayloadByRole($template, $payload, 'Self');
+        [$payload, $rejectedLabels] = $this->gateSubmittedPayloadByRole($template, $payload, ReviewForm::viewerRole($this->employee, true));
         if (!empty($rejectedLabels)) {
             return response()->json(['success' => false, 'message' => 'You are not authorised to fill these fields: ' . implode(', ', $rejectedLabels)], 422);
         }
@@ -252,6 +261,9 @@ class PerformanceReviewController extends Controller
 
     private function submitManagerReview(PerformaChildCycle $childCycle, Request $request)
     {
+        if ($childCycle->manager_review_status === 'completed') {
+            return response()->json(['success' => false, 'message' => 'This manager review has already been submitted and is locked. Ask HR to reopen it if a change is needed.'], 422);
+        }
         if ($childCycle->self_review_status !== 'completed') {
             return response()->json(['success' => false, 'message' => 'The employee has not completed their self review yet.'], 422);
         }
@@ -265,7 +277,7 @@ class PerformanceReviewController extends Controller
         $template = $this->getTemplate($effectiveTemplateId);
         $payload = $request->except(['_token']);
 
-        [$payload, $rejectedLabels] = $this->gateSubmittedPayloadByRole($template, $payload, 'Manager');
+        [$payload, $rejectedLabels] = $this->gateSubmittedPayloadByRole($template, $payload, ReviewForm::viewerRole($this->employee, false));
         if (!empty($rejectedLabels)) {
             return response()->json(['success' => false, 'message' => 'You are not authorised to fill these fields: ' . implode(', ', $rejectedLabels)], 422);
         }
@@ -357,38 +369,7 @@ class PerformanceReviewController extends Controller
 
     private function gateSubmittedPayloadByRole(?array $template, array $payload, string $viewerRole): array
     {
-        if (!$template || empty($template['structure'])) {
-            return [$payload, []];
-        }
-        $rejected = [];
-        $byName = [];
-        foreach ($template['structure'] as $field) {
-            if (!empty($field['name'])) $byName[$field['name']] = $field;
-        }
-        $kept = [];
-        foreach ($payload as $name => $value) {
-            $baseName = $name;
-            if (!isset($byName[$baseName])) {
-                foreach ($byName as $fname => $f) {
-                    if (strpos($name, $fname . '_') === 0) { $baseName = $fname; break; }
-                }
-            }
-            $field = $byName[$baseName] ?? null;
-            $roles = $field ? (array) ($field['responder_roles'] ?? []) : [];
-            $allowed = empty($roles) || $this->roleMatchesViewer($viewerRole, $roles);
-
-            if ($allowed) {
-                $kept[$name] = $value;
-                continue;
-            }
-            $hasRealValue = is_array($value)
-                ? count(array_filter($value, fn ($v) => $v !== null && $v !== ''))
-                : ($value !== null && $value !== '');
-            if ($hasRealValue) {
-                $rejected[] = $field['label'] ?? $baseName;
-            }
-        }
-        return [$kept, array_values(array_unique($rejected))];
+        return ReviewForm::gatePayload($template, $payload, $viewerRole);
     }
 
     private function roleMatchesViewer(string $viewerRole, array $fieldRoles): bool
@@ -429,31 +410,7 @@ class PerformanceReviewController extends Controller
 
     private function validateAgainstTemplate($template, array $payload)
     {
-        $errors = [];
-        if (!$template || empty($template['structure']) || !is_array($template['structure'])) {
-            return $errors;
-        }
-        foreach ($template['structure'] as $idx => $field) {
-            if (empty($field['required'])) continue;
-            $type = $field['type'] ?? null;
-            if (in_array($type, ['header', 'paragraph'])) continue;
-
-            $name = $field['name'] ?? ('field_' . $idx);
-
-            if ($type === 'ratingTable') {
-                $hasAny = false;
-                foreach ($payload as $k => $v) {
-                    if (strpos($k, $name . '_') === 0 && $v !== '' && $v !== null) { $hasAny = true; break; }
-                }
-                if (!$hasAny) $errors[$name] = ($field['label'] ? strip_tags($field['label']) : $name) . ' is required.';
-                continue;
-            }
-
-            $val = $payload[$name] ?? null;
-            $empty = ($val === null || $val === '' || (is_array($val) && count($val) === 0));
-            if ($empty) $errors[$name] = ($field['label'] ? strip_tags($field['label']) : $name) . ' is required.';
-        }
-        return $errors;
+        return ReviewForm::validate($template, $payload);
     }
 
     private function decodeFormStructure($raw)

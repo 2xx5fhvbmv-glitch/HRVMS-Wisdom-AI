@@ -238,7 +238,7 @@
                                         <td>{{ $child->created_at ? $child->created_at->format('d M Y, h:i A') : '-' }}</td>
                                         @if($canAddActual ?? false)
                                             <td>
-                                                <button class="btn perf-btn-critical btn-sm delete-actual-btn" data-id="{{ $child->id }}">Remove</button>
+                                                -
                                             </td>
                                         @endif
                                     </tr>

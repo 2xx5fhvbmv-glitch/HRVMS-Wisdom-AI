@@ -31,6 +31,7 @@ use App\Models\ResortBudgetCost;
 use App\Models\TaEmailTemplate;
 use App\Events\ResortNotificationEvent;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use URL;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -219,6 +220,61 @@ class VacancyController extends Controller
         return [null, $position];
     }
 
+    /** TA audit M4: the employee types the Add/Edit Vacancy form offers. */
+    private const EMPLOYEE_TYPES = ['Permanant', 'Casual/Agency', 'Trainee / Intern', 'Replacement', 'Temporary / Project'];
+
+    /**
+     * TA audit H3: the manning budget row of this position (one of its employees in the approved budget), not the
+     * department's first row. Same lookup getVacancyStatus() shows on the form.
+     */
+    private function positionManningRow($manningresponse, $positionId, $resort_id, string $manningCategory)
+    {
+        $smrParent = $manningresponse ? StoreManningResponseParent::where('Budget_id', $manningresponse->id)->first() : null;
+        if (!$smrParent) {
+            return null;
+        }
+        $positionEmpIds = Employee::where('resort_id', $resort_id)
+            ->where('Position_id', $positionId)
+            ->whereIn('employment_type', Common::manningCategoryEmploymentTypes($manningCategory))
+            ->pluck('id')
+            ->toArray();
+        return StoreManningResponseChild::where('Parent_SMRP_id', $smrParent->id)->whereIn('Emp_id', $positionEmpIds)->first();
+    }
+
+    /**
+     * TA audit M6: minimum-wage alert on the salary this vacancy carries (proposed, else the position's budgeted
+     * salary; budget figures are USD), against the organization's policy amount, raised once per vacancy.
+     */
+    private function minimumWageCheck(Vacancies $vacancy, $notify_person): void
+    {
+        $offered = (float) $vacancy->propsed_salary > 0 ? (float) $vacancy->propsed_salary : (float) $vacancy->budgeted_salary;
+        if (!$notify_person || $offered <= 0) {
+            return;
+        }
+        $minWage = $vacancy->amount_unit === 'MVR'
+            ? PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->resort->resort_id)
+            : PolicyResolver::get('compliance.min_wage_usd', null, null, $this->resort->resort_id);
+        if (!$minWage || $offered >= (float) $minWage) {
+            return;
+        }
+        $title = $vacancy->Getposition->position_title ?? 'position';
+        $description = "Vacancy {$title} (#{$vacancy->id}) has a salary of {$vacancy->amount_unit} " . number_format($offered, 2) . ' below the minimum wage.';
+        $compliance = Compliance::firstOrCreate(
+            [
+                'resort_id' => $this->resort->resort_id,
+                'module_name' => 'Talent Acquisition',
+                'compliance_breached_name' => 'Minimum Wage',
+                'description' => $description,
+            ],
+            ['employee_id' => $this->resort->GetEmployee->id, 'reported_on' => Carbon::now(), 'status' => 'Breached']
+        );
+        if ($compliance->wasRecentlyCreated) {
+            event(new ResortNotificationEvent(Common::nofitication(
+                $this->resort->resort_id, 10, 'Talent Acquisition (Minimum Wage)', $description, 0, $notify_person->id, 'Telent Acquisition (Minimum Wage)'
+            )));
+        }
+    }
+
     public function store(Request $request)
     {
 
@@ -227,15 +283,20 @@ class VacancyController extends Controller
         $isDraft = in_array($request->input('status'), ['Draft', 'Inactive'], true);
 
         $validatedData = $request->validate([
-            'status' => 'required|string',
+            // TA audit H2 (rule 2): Closed / Cancelled only through their own buttons, never typed in.
+            'status' => 'required|string|in:Draft,Inactive,Active',
             'budgeted' => 'required|string',
             'dept_id' => 'required|integer',
             'position' => 'required|string|max:255',
-            'reporting_to' => 'nullable|integer',
+            // TA audit H10: the reporting manager is an employee of this organization.
+            'reporting_to' => ['nullable', 'integer', Rule::exists('employees', 'id')->where('resort_id', Auth::guard('resort-admin')->user()->resort_id)],
             'division_id' => 'nullable|integer',
             'section_id' => 'nullable|integer',
-            'employee_type' => 'nullable|string|max:255',
-            'Total_position_required' => 'required|integer',
+            // TA audit M4: a known employee type and at least one position.
+            'employee_type' => 'nullable|string|in:' . implode(',', self::EMPLOYEE_TYPES),
+            'Total_position_required' => 'required|integer|min:1',
+            // TA audit L2: a real d/m/Y start date, today or later (a draft may leave it empty).
+            'required_starting_date' => 'nullable|required_unless:status,Draft,Inactive|date_format:d/m/Y|after_or_equal:today',
             'new_service_provider' => 'nullable|string|max:255',
             'service_provider' => 'nullable|string|max:255',
             'salary' => 'nullable|numeric',
@@ -381,11 +442,10 @@ class VacancyController extends Controller
             $budgetCosts = ['pension' => 0, 'allowance' => 0, 'medical' => 0, 'accommodation' => 0, 'insurance' => 0];
             $hasServiceCharge = 'NO';
             $hasUniform = 'NO';
-            $amountUnit = 'MVR';
+            $amountUnit = 'USD';   // TA audit M6: the manning budget salary is stored in USD (was labelled MVR)
 
             if ($manningresponse) {
-                $smrParent = StoreManningResponseParent::where('Budget_id', $manningresponse->id)->first();
-                $manning_data = $smrParent ? StoreManningResponseChild::where('Parent_SMRP_id', $smrParent->id)->first() : null;
+                $manning_data = $this->positionManningRow($manningresponse, $positionId, $resort_id, $manningCategory);   // TA audit H3
 
                 $budgeted_salary = $manning_data ? $manning_data->Current_Basic_salary : 0;
                 $proposed_salary = $manning_data ? $manning_data->Proposed_Basic_salary : 0;
@@ -435,6 +495,9 @@ class VacancyController extends Controller
                 }
             }
 
+            // TA audit M11: the vacancy, its approval chain and compliance rows are saved together or not at all.
+            DB::beginTransaction();
+            try {
             // Save vacancy
             $vacancy = new Vacancies();
             $vacancy->Resort_id = $resort_id;
@@ -491,8 +554,6 @@ class VacancyController extends Controller
 
             // Skip notifications, compliance checks, and approval flow for Draft
             if (!$isDraft) {
-                $minWageMVR = 8021; // Minimum wage in MVR
-                $minWageUSD = 520;
                 // Raw rank='3' excludes any resort whose actual HR employee(s)
                 // aren't literally rank 3 (e.g. an HR-department employee
                 // ranked HOD/EXCOM) — same bug class as the hiring-request
@@ -500,29 +561,7 @@ class VacancyController extends Controller
                 // rank=3 and HR-department rank 1/2, same as the dashboard.
                 $notifyPersonId = Common::getResortHrEmployeeIds($this->resort->resort_id)[0] ?? null;
                 $notify_person = $notifyPersonId ? Employee::find($notifyPersonId) : null;
-
-                if($notify_person && ($vacancy->propsed_salary < $minWageMVR && $vacancy->amount_unit == 'MVR' || $vacancy->propsed_salary < $minWageUSD && $vacancy->amount_unit == 'USD')) {
-                        event(new ResortNotificationEvent(Common::nofitication(
-                            $this->resort->resort_id,
-                            10,
-                            'Talent Acquisition (Minimum Wage)',
-                            "Vacancy {$vacancy->Getposition->position_title} has a proposed salary {$vacancy->propsed_salary} below the minimum wage.",
-                            0,
-                            $notify_person->id,
-                            'Telent Acquisition (Minimum Wage)'
-                        )));
-
-                        Compliance::firstOrCreate([
-                            'resort_id' => $this->resort->resort_id,
-                            'employee_id' => $this->resort->GetEmployee->id,
-                            'module_name' => 'Talent Acquisition',
-                            'compliance_breached_name' => 'Minimum Wage',
-                            'description' =>"Vacancy {$vacancy->Getposition->position_title} has a proposed salary {$vacancy->propsed_salary} below the minimum wage.",
-                            'reported_on' => Carbon::now(),
-                            'status' => 'Breached'
-                        ]);
-
-                }
+                $this->minimumWageCheck($vacancy, $notify_person);   // TA audit M6
 
                 $position = ResortPosition::find($vacancy->position);
 
@@ -644,26 +683,23 @@ class VacancyController extends Controller
                 }
             }
 
+            DB::commit();
+            } catch (\Throwable $e) {
+                DB::rollBack();
+                \Log::error('Error adding vacancy', [
+                    'file' => $e->getFile(),
+                    'line' => $e->getLine(),
+                    'message' => $e->getMessage(),
+                ]);
+                return response()->json(['success' => false, 'msg' => 'The vacancy could not be saved. Please try again.']);
+            }
+
             return response()->json([
                 'success' => true,
                 'msg' => $validatedData['status'] === 'Draft' ? 'Vacancy saved as draft.'
                     : ($validatedData['status'] === 'Inactive' ? 'Vacancy saved. Switch it to Active and resubmit when you\'re ready to send it for approval.'
                     : 'Vacancy added successfully.'),
             ]);
-        DB::beginTransaction();
-        try
-        {
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            \Log::error('Error adding vacancy', [
-                'file' => $e->getFile(),
-                'line' => $e->getLine(),
-                'message' => $e->getMessage(),
-                'request_data' => $request->all(),
-            ]);
-            return response()->json(['success' => false, 'msg' => $e->getMessage()]);
-        }
     }
     public function edit($id)
     {
@@ -782,15 +818,20 @@ class VacancyController extends Controller
         $isDraft = in_array($request->input('status'), ['Draft', 'Inactive'], true);
 
         $validatedData = $request->validate([
-            'status' => 'required|string',
+            // TA audit H2 (rule 2): Closed / Cancelled only through their own buttons, never typed in.
+            'status' => 'required|string|in:Draft,Inactive,Active',
             'budgeted' => 'required|string',
             'dept_id' => 'required|integer',
             'position' => 'required|string|max:255',
-            'reporting_to' => 'nullable|integer',
+            // TA audit H10: the reporting manager is an employee of this organization.
+            'reporting_to' => ['nullable', 'integer', Rule::exists('employees', 'id')->where('resort_id', Auth::guard('resort-admin')->user()->resort_id)],
             'division_id' => 'nullable|integer',
             'section_id' => 'nullable|integer',
-            'employee_type' => 'nullable|string|max:255',
-            'Total_position_required' => 'required|integer',
+            // TA audit M4: a known employee type and at least one position.
+            'employee_type' => 'nullable|string|in:' . implode(',', self::EMPLOYEE_TYPES),
+            'Total_position_required' => 'required|integer|min:1',
+            // TA audit L2: a real d/m/Y start date, today or later (a draft may leave it empty).
+            'required_starting_date' => 'nullable|required_unless:status,Draft,Inactive|date_format:d/m/Y|after_or_equal:today',
             'new_service_provider' => 'nullable|string|max:255',
             'service_provider' => 'nullable|string|max:255',
             'salary' => 'nullable|numeric',
@@ -908,11 +949,10 @@ class VacancyController extends Controller
         $budgetCosts = ['pension' => 0, 'allowance' => 0, 'medical' => 0, 'accommodation' => 0, 'insurance' => 0];
         $hasServiceCharge = 'NO';
         $hasUniform = 'NO';
-        $amountUnit = 'MVR';
+        $amountUnit = 'USD';   // TA audit M6: the manning budget salary is stored in USD (was labelled MVR)
 
         if ($manningresponse) {
-            $smrParent = StoreManningResponseParent::where('Budget_id', $manningresponse->id)->first();
-            $manning_data = $smrParent ? StoreManningResponseChild::where('Parent_SMRP_id', $smrParent->id)->first() : null;
+            $manning_data = $this->positionManningRow($manningresponse, $positionId, $resort_id, $manningCategory);   // TA audit H3
             $budgeted_salary = $manning_data ? $manning_data->Current_Basic_salary : 0;
             $proposed_salary = $manning_data ? $manning_data->Proposed_Basic_salary : 0;
 
@@ -953,6 +993,9 @@ class VacancyController extends Controller
             }
         }
 
+        // TA audit M11: the vacancy, its approval chain and compliance rows are saved together or not at all.
+        DB::beginTransaction();
+        try {
         // Update vacancy fields
         $vacancy->budgeted = $validatedData['budgeted'];
         $vacancy->department = $validatedData['dept_id'];
@@ -1021,35 +1064,18 @@ class VacancyController extends Controller
                 // Revert to draft
                 $vacancy->status = 'Draft';
                 $vacancy->save();
+                DB::commit();
                 return response()->json([
                     'success' => false,
                     'msg' => 'Duplicate vacancy found with the same position, department, and service provider.',
                 ]);
             }
 
-            $minWageMVR = 8021;
-            $minWageUSD = 520;
             // Same fix as store(): raw rank='3' excludes HR employees whose
             // actual rank isn't literally 3.
             $notifyPersonId = Common::getResortHrEmployeeIds($this->resort->resort_id)[0] ?? null;
             $notify_person = $notifyPersonId ? Employee::find($notifyPersonId) : null;
-
-            if ($notify_person && ($vacancy->propsed_salary < $minWageMVR && $vacancy->amount_unit == 'MVR' || $vacancy->propsed_salary < $minWageUSD && $vacancy->amount_unit == 'USD')) {
-                event(new ResortNotificationEvent(Common::nofitication(
-                    $this->resort->resort_id, 10, 'Talent Acquisition (Minimum Wage)',
-                    "Vacancy {$vacancy->Getposition->position_title} has a proposed salary {$vacancy->propsed_salary} below the minimum wage.",
-                    0, $notify_person->id, 'Telent Acquisition (Minimum Wage)'
-                )));
-                Compliance::firstOrCreate([
-                    'resort_id' => $this->resort->resort_id,
-                    'employee_id' => $this->resort->GetEmployee->id,
-                    'module_name' => 'Talent Acquisition',
-                    'compliance_breached_name' => 'Minimum Wage',
-                    'description' => "Vacancy {$vacancy->Getposition->position_title} has a proposed salary {$vacancy->propsed_salary} below the minimum wage.",
-                    'reported_on' => Carbon::now(),
-                    'status' => 'Breached'
-                ]);
-            }
+            $this->minimumWageCheck($vacancy, $notify_person);   // TA audit M6
 
             $position = ResortPosition::find($vacancy->position);
             if ($notify_person && $position && $position->is_reserved == 'Yes' && $vacancy->is_required_local == 'No') {
@@ -1140,6 +1166,12 @@ class VacancyController extends Controller
                 \Log::warning('Vacancy notification failed: ' . $e->getMessage());
             }
         }
+        DB::commit();
+        } catch (\Throwable $e) {
+            DB::rollBack();
+            \Log::error('Error updating vacancy', ['vacancy_id' => $vacancy->id, 'line' => $e->getLine(), 'message' => $e->getMessage()]);
+            return response()->json(['success' => false, 'msg' => 'The vacancy could not be saved. Please try again.']);
+        }
 
         return response()->json([
             'success' => true,
@@ -1176,7 +1208,7 @@ class VacancyController extends Controller
     public function getRank(Request $request)
     {
         $positionId = $request->query('positionId');
-        $position = ResortPosition::find($positionId);
+        $position = ResortPosition::where('resort_id', $this->resort->resort_id)->find($positionId);   // TA audit L6
 
         if ($position) {
             $rankId = $position->Rank; // Assume 'rank' field stores the rank ID
@@ -2225,9 +2257,9 @@ class VacancyController extends Controller
         $currentYear = Carbon::now()->year;
         $resort_id = Auth::guard('resort-admin')->user()->resort_id;
 
-        // Get the department of the selected position
-        $position = ResortPosition::find($positionId);
-        $dept_id = $position ? $position->dept_id : null;
+        // Get the department of the selected position (this organization's only — TA audit L6)
+        $position = ResortPosition::where('resort_id', $resort_id)->find($positionId);
+        $dept_id = $position ? $position->dept_id : -1;   // unknown position: match no budget (was: any department's)
         // Which pool the live "Budgeted"/"Out of Budget" verdict reads —
         // the Add Vacancy form must send the employee_type it currently has
         // selected, same resolution as store()/update().
@@ -2278,26 +2310,12 @@ class VacancyController extends Controller
         // Available slots = vacant count minus already-created vacancies
         $availableSlots = max(0, $vacantCount - $existingVacancies);
 
-        $result = StoreManningResponseParent::where('Budget_id',$manningresponse->id)->first();
-        // Get salary data for the specific position (average of employees in that position)
-        $manning_data = null;
-        if ($result) {
-            // Same category scoping as everywhere else in this method's
-            // ManningResponse lookup — without it, a Casual vacancy's
-            // salary figure could average in Permanent employees'
-            // salaries for the same position, and vice versa.
-            $positionEmpIds = Employee::where('resort_id', $resort_id)
-                ->where('Position_id', $positionId)
-                ->whereIn('employment_type', Common::manningCategoryEmploymentTypes($manningCategory))
-                ->pluck('id')
-                ->toArray();
-            $manning_data = StoreManningResponseChild::where('Parent_SMRP_id', $result->id)
-                ->whereIn('Emp_id', $positionEmpIds)
-                ->first();
-        }
+        // Salary data for the specific position (same lookup store()/update() save — TA audit H3).
+        $manning_data = $this->positionManningRow($manningresponse, $positionId, $resort_id, $manningCategory);
 
-        // Determine if the requested vacancy is within budget
-        $status = $requestedVacancy <= $vacantCount ? 'Budgeted' : 'Out of Budget';
+        // Determine if the requested vacancy is within budget — against the slots still free after the existing
+        // vacancies, the same figure store()/update() use to demand a justification (TA audit M7).
+        $status = $requestedVacancy <= $availableSlots ? 'Budgeted' : 'Out of Budget';
         $budgeted_salary = $manning_data ? $manning_data->Current_Basic_salary : 0;
         $proposed_salary = $manning_data ? $manning_data->Proposed_Basic_salary : 0;
 
@@ -3025,7 +3043,7 @@ class VacancyController extends Controller
             $resort_details = Resort::find($resort_id); // Use find() instead of where()->get() for a single result.
             // dd($resort_details);
             if (!$resort_details) {
-                return response()->json(['error' => 'Resort not found'], 404);
+                return response()->json(['error' => 'Organization not found'], 404);
             }
             // End mail code
 
@@ -3202,6 +3220,16 @@ class VacancyController extends Controller
 
         $employeeRankPosition = Common::getEmployeeRankPosition($resort->GetEmployee);
         $role = $employeeRankPosition['position'] ?? null;
+
+        // TA audit M10: Pending (HR) -> Finance -> GM -> Approved / Rejected. Each stage is acted on by its own role
+        // only, and Approved / Rejected are final.
+        $stageOwner = ['Pending' => 'HR', 'Finance' => 'Finance', 'GM' => 'GM'][$vacancy->out_of_budget_status] ?? null;
+        if ($stageOwner === null) {
+            return response()->json(['success' => false, 'msg' => 'This out-of-budget review is already decided.'], 422);
+        }
+        if ($role !== $stageOwner) {
+            return response()->json(['success' => false, 'msg' => 'This request is not awaiting your review stage.'], 403);
+        }
 
         if ($action === 'approve') {
             if ($role !== 'GM') {

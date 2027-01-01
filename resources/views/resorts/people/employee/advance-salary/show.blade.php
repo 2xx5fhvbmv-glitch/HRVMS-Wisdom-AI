@@ -679,7 +679,7 @@ $(document).on('click', '.saveReSchedule', function (e) {
                }
           },
           error: function (xhr) {
-               toastr.error("Something went wrong. Please try again.", "Error", {
+               toastr.error((xhr.responseJSON && xhr.responseJSON.message) || "Something went wrong. Please try again.", "Error", {
                     positionClass: 'toast-bottom-right'
                });
           }

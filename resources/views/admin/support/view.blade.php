@@ -72,21 +72,14 @@
                 </div>
               @endif
 
+              <div class="mt-3">@include('admin.support._ai_transcript')</div>
+
               {{-- Attachments uploaded with the original ticket --}}
-              @php
-                $ticketAttachments = $support->attachments ? json_decode($support->attachments, true) : [];
-              @endphp
-              @if(!empty($ticketAttachments))
+              @if(!empty($support->attachments))
                 <hr class="my-3">
                 <div class="text-muted small mb-2">Attachments</div>
                 <div>
-                  @foreach($ticketAttachments as $attachment)
-                    @if(isset($attachment['Filename']) && isset($attachment['Child_id']))
-                      <a href="javascript:void(0)" class="download-link d-inline-block me-3 mb-1" data-id="{{ base64_encode($attachment['Child_id']) }}">
-                        <i class="fas fa-paperclip"></i> {{ $attachment['Filename'] }}
-                      </a>
-                    @endif
-                  @endforeach
+                  @include('partials._support_files', ['files' => $support->attachments, 'ticketId' => $support->id, 'route' => 'admin.supports.file'])
                 </div>
               @endif
             </div>
@@ -112,7 +105,6 @@
                     $timeLabel = $msgDate
                         ? ($msgDate->isToday() ? $msgDate->format('h:i A') : $msgDate->format('d M Y, h:i A'))
                         : '';
-                    $atts = $msg->attachments ? json_decode($msg->attachments, true) : [];
                   @endphp
                   <div class="chat-msg {{ $isAdmin ? 'right' : '' }}" data-msg-id="{{ $msg->id }}">
                     <div class="img-circle">
@@ -127,26 +119,11 @@
                         <span class="sender">{{ $isAdmin ? $adminFullName : $customerFullName }}</span>
                         <span class="time">{{ $timeLabel }}</span>
                       </div>
-                      <div class="body">{!! nl2br(e(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
-                      @if(!empty($atts))
+                      {{-- Support M1 / rule 7: the support team's reply keeps safe formatting; an employee's text is escaped once. --}}
+                      <div class="body">{!! $msg->sender === 'admin' ? \App\Models\Support::sanitizeReplyHtml(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5)) : nl2br(e(html_entity_decode($msg->message, ENT_QUOTES | ENT_HTML5))) !!}</div>
+                      @if(!empty($msg->attachments))
                         <div class="attachments">
-                          @foreach($atts as $a)
-                            @if(is_array($a) && isset($a['Filename'], $a['Child_id']))
-                              {{-- Wasabi-uploaded file (admin-side replyStore) --}}
-                              <a href="javascript:void(0)" class="download-link" data-id="{{ base64_encode($a['Child_id']) }}">
-                                <i class="fas fa-paperclip"></i> {{ $a['Filename'] }}
-                              </a>
-                            @elseif(is_string($a) && $a !== '')
-                              {{-- Resort-side sendReply stores a filepath.
-                                   Pre-fix rows are 2-segment paths written to
-                                   the local 'public' disk directly; post-fix
-                                   rows are 4-segment paths (ticket/uuid/file)
-                                   written through StorageHelper. --}}
-                              <a href="{{ substr_count($a, '/') > 1 ? \App\Helpers\StorageHelper::temporaryUrl($a) : asset('storage/' . ltrim($a, '/')) }}" target="_blank" class="d-inline-block me-2">
-                                <i class="fas fa-paperclip"></i> {{ basename($a) }}
-                              </a>
-                            @endif
-                          @endforeach
+                          @include('partials._support_files', ['files' => $msg->attachments, 'ticketId' => $support->id, 'route' => 'admin.supports.file'])
                         </div>
                       @endif
                     </div>
@@ -206,8 +183,6 @@
   </section>
 </div>
 
-{{-- File preview modal (existing behaviour) --}}
-@include('partials._file_view_modal')
 @endsection
 
 @section('import-css')
@@ -291,6 +266,7 @@
     var adminInitials = @json($adminInitials);
     var fetchUrl      = '{{ route("admin.supports.fetchMessagesJson", base64_encode($support->id)) }}';
     var replyUrl      = '{{ route("support.email.reply") }}';
+    var fileUrl       = "{{ route('admin.supports.file', [$support->id, '__key__']) }}";
 
     var seenIds = new Set();
     $('#chat-messages .chat-msg').each(function () {
@@ -312,17 +288,8 @@
         if (msg.attachments && msg.attachments.length) {
             atts += '<div class="attachments">';
             msg.attachments.forEach(function (a) {
-                if (!a) return;
-                // Two persisted shapes:
-                //   admin-side replyStore  →  { Filename, Child_id }    (Wasabi)
-                //   resort-side sendReply  →  "support_attachments/X"    (string filepath)
-                if (typeof a === 'object' && a.Filename && a.Child_id) {
-                    atts += '<a href="javascript:void(0)" class="download-link" data-id="' + btoa(String(a.Child_id)) + '"><i class="fas fa-paperclip"></i> ' + escapeHtml(a.Filename) + '</a>';
-                } else if (typeof a === 'string' && a !== '') {
-                    var fileUrl = "{{ asset('storage') }}/" + a.replace(/^\//, '');
-                    var name = a.split('/').pop();
-                    atts += '<a href="' + fileUrl + '" target="_blank" class="d-inline-block me-2"><i class="fas fa-paperclip"></i> ' + escapeHtml(name) + '</a>';
-                }
+                if (!a || !a.key) return;
+                atts += '<a href="' + escapeHtml(fileUrl.replace('__key__', a.key)) + '" target="_blank" rel="noopener" class="d-inline-block me-2"><i class="fas fa-paperclip"></i> ' + escapeHtml(a.name) + '</a>';
             });
             atts += '</div>';
         }
@@ -413,37 +380,6 @@
     $('#adminReplyAttach').on('change', function () {
         var names = Array.from(this.files || []).map(f => f.name).join(', ');
         $('#attachNames').text(names);
-    });
-
-    // Existing file-preview download link (kept verbatim).
-    $(document).on('click', '.download-link', function (e) {
-        e.preventDefault();
-        var childId = $(this).data('id');
-        $('#ViewModeOfFiles').html('<div class="text-center"><p>A file link is being generated. Please wait...</p><div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div></div>');
-        $('#bdVisa-iframeModel-modal-lg').modal('show');
-        $.ajax({
-            url: '{{ route("resort.visa.XpactEmpFileDownload", "__id__") }}'.replace("__id__", childId),
-            type: 'GET',
-            data: { child_id: childId, _token: '{{ csrf_token() }}' },
-            success: function (response) {
-                var fileUrl = response.NewURLshow;
-                $('.downloadLink').attr('href', fileUrl);
-                var mimeType = (response.mimeType || '').toLowerCase();
-                var iframeTypes = ['video/mp4','video/quicktime','video/x-msvideo','application/pdf','text/plain','application/msword','application/vnd.ms-excel'];
-                var imageTypes  = ['image/jpeg','image/png','image/gif'];
-                if (imageTypes.includes(mimeType)) {
-                    $('#ViewModeOfFiles').html('<img src="' + fileUrl + '" class="popupimgFileModule" alt="Image Preview" style="max-width:100%;max-height:70vh;">');
-                } else if (iframeTypes.includes(mimeType)) {
-                    $('#ViewModeOfFiles').html('<iframe style="width:100%;height:100%;" src="' + fileUrl + '" allowfullscreen></iframe>');
-                } else {
-                    $('#bdVisa-iframeModel-modal-lg').modal('hide');
-                }
-            },
-            error: function () {
-                $('#bdVisa-iframeModel-modal-lg').modal('hide');
-                toastr.error('An error occurred while downloading the file.', 'Error', { positionClass: 'toast-bottom-right' });
-            }
-        });
     });
 })();
 </script>

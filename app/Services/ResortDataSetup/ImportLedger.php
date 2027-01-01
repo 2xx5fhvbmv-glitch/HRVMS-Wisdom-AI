@@ -154,6 +154,16 @@ class ImportLedger
         if ($n = DB::table('parent_attendaces')->whereIn('Emp_id', $employeeIds)->where('created_at', '>', $since)->count()) {
             $blockers[] = "{$n} attendance day(s) were recorded for imported staff after the import.";
         }
+        // Rule 4 (QA M3-H3): no undo once payroll exists for them. These tables have no FK to employees.
+        foreach (['payroll_employees' => 'payroll line(s)', 'final_settlements' => 'final settlement(s)',
+                  'payroll_advance' => 'salary advance(s)'] as $table => $what) {
+            if ($n = DB::table($table)->whereIn('employee_id', $employeeIds)->count()) {
+                $blockers[] = "{$n} {$what} exist for imported staff.";
+            }
+        }
+        if ($n = DB::table('duty_rosters')->whereIn('Emp_id', $employeeIds)->where('created_at', '>', $since)->count()) {
+            $blockers[] = "{$n} duty roster(s) were made for imported staff after the import.";
+        }
         return $blockers;
     }
 }

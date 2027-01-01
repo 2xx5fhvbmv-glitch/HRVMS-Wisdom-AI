@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Resorts;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\Resorts\Concerns\PredefinedReportActions;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -251,7 +252,8 @@ class ProbationReportController extends Controller
         // DR-28 have null probation_end_date and only ever matched via the
         // PHP fallback, which the SQL-level date filter never saw — and
         // off-by-one excluded rows landing exactly on the range boundary.
-        $displayEndExprForFilter = 'DATE_SUB(COALESCE(e.probation_end_date, DATE_ADD(e.joining_date, INTERVAL 3 MONTH)), INTERVAL 1 DAY)';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $rid);
+        $displayEndExprForFilter = "DATE_SUB(COALESCE(e.probation_end_date, DATE_ADD(e.joining_date, INTERVAL {$probationMonths} MONTH)), INTERVAL 1 DAY)";
 
         $rows = $this->baseQuery($rid, $scoped)
             ->whereIn('e.probation_status', ['Active', 'Extended', 'Confirmed', 'Failed'])
@@ -275,13 +277,13 @@ class ProbationReportController extends Controller
                 'd.name as dept', 'p.position_title',
                 DB::raw("TRIM(CONCAT(COALESCE(rmra.first_name,''),' ',COALESCE(rmra.last_name,''))) as manager_name"),
             ])
-            ->map(function ($r) use ($rid, $today) {
+            ->map(function ($r) use ($rid, $today, $probationMonths) {
                 // employees.probation_end_date is frequently unset — same as
                 // People\Probation\ProbationController's list column, derive
                 // it as joining_date + 3 months when the explicit column is
                 // empty, instead of falling straight to 'N/A'.
                 $effectiveEnd = $r->probation_end_date
-                    ?: ($r->joining_date ? Carbon::parse($r->joining_date)->addMonths(3)->format('Y-m-d') : null);
+                    ?: ($r->joining_date ? Carbon::parse($r->joining_date)->addMonths($probationMonths)->format('Y-m-d') : null);
                 $days = $this->daysRemaining($effectiveEnd);
 
                 // 'Active'/'Extended' never auto-advances once the end date
@@ -334,7 +336,8 @@ class ProbationReportController extends Controller
         // joining_date + 3 months instead). Filtering on the raw column
         // alone excluded virtually every row — apply the same fallback via
         // SQL so the date-range filter matches what the live page shows.
-        $effectiveEndExpr = 'COALESCE(e.probation_end_date, DATE_ADD(e.joining_date, INTERVAL 3 MONTH))';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $rid);
+        $effectiveEndExpr = "COALESCE(e.probation_end_date, DATE_ADD(e.joining_date, INTERVAL {$probationMonths} MONTH))";
         // from_date/to_date are calendar dates the user typed, meaning "end
         // date shown on screen" — but effectiveEndExpr is the raw
         // end-EXCLUSIVE boundary (one day later than the displayed date, see

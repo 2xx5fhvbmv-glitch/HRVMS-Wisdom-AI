@@ -210,9 +210,19 @@ class LearningCalendarController extends Controller
         // Probationary programs apply to anyone on probation; mandatory programs
         // apply by department / position. Both use the auth user's joining_date as
         // the deadline anchor.
-        $probationary = \App\Models\ProbationaryLearningProgram::with('program')
-            ->where('resort_id', $resort_id)
-            ->get();
+        // L&D rule 7: probation programs only for people currently on probation.
+        // Same "currently on probation" rule as the Probation screen: status Active/Extended
+        // (the column defaults to Active for everyone) AND the probation end date
+        // (or joining date + the organization's probation months) not yet passed.
+        $probationEnd = $emp->probation_end_date
+            ? Carbon::parse($emp->probation_end_date)
+            : ($emp->joining_date ? Carbon::parse($emp->joining_date)->addMonths((int) \App\Services\Policy\PolicyResolver::get('people.probation_months', null, null, $resort_id)) : null);
+        $onProbation = (($emp->employment_type === 'Probationary')
+            || in_array($emp->probation_status, ['Active', 'Extended'], true))
+            && $probationEnd && $probationEnd->gte(Carbon::today());
+        $probationary = $onProbation
+            ? \App\Models\ProbationaryLearningProgram::with('program')->where('resort_id', $resort_id)->get()
+            : collect();
 
         $mandatory = \DB::table('mandatory_learning_programs as mlp')
             ->join('learning_programs as lp', 'lp.id', '=', 'mlp.program_id')
@@ -223,18 +233,14 @@ class LearningCalendarController extends Controller
             ->where(function ($q) use ($emp) {
                 $q->whereNull('mlp.position_id')->orWhere('mlp.position_id', $emp->Position_id);
             })
-            ->select('lp.id as program_id', 'lp.name as program_name', 'mlp.notify_before_days')
-            ->get();
+            ->select('lp.id as program_id', 'lp.name as program_name', 'mlp.complete_within_days', 'mlp.created_at as rule_created_at')
+            ->get()
+            // A program that is also a probation program for this person is shown once (probation).
+            ->reject(fn ($r) => $probationary->contains('program_id', $r->program_id))
+            ->unique('program_id');
 
-        // Programs the user has already completed (Present in any session of that program).
-        $completed = \DB::table('training_attendance as ta')
-            ->join('training_schedules as ts', 'ts.id', '=', 'ta.training_schedule_id')
-            ->where('ts.resort_id', $resort_id)
-            ->where('ta.employee_id', $emp->id)
-            ->where('ta.status', 'Present')
-            ->pluck('ts.training_id')
-            ->unique()
-            ->all();
+        // Programs the user has completed (L&D rule 6: threshold % of the training days, Present or Late).
+        $completed = Common::learningProgramCompletions($resort_id, [$emp->id])[$emp->id] ?? [];
 
         $joining = $emp->joining_date ? Carbon::parse($emp->joining_date) : Carbon::now();
         $events = [];
@@ -244,7 +250,7 @@ class LearningCalendarController extends Controller
             $name = optional($r->program)->name ?? '—';
             $days = (int) ($r->completion_days ?? 0);
             $due  = $days > 0 ? (clone $joining)->addDays($days) : (clone $joining);
-            $isDone = in_array($programId, $completed, true);
+            $isDone = in_array((int) $programId, $completed, true);
             $isOverdue = !$isDone && $due->isPast();
             $color = $isDone ? '#28a745' : ($isOverdue ? '#dc3545' : '#fd7e14');
             $events[] = [
@@ -261,15 +267,17 @@ class LearningCalendarController extends Controller
         }
 
         foreach ($mandatory as $r) {
-            $days = (int) ($r->notify_before_days ?? 0);
-            $due  = $days > 0 ? (clone $joining)->addDays($days) : (clone $joining)->addDays(30);
-            $isDone = in_array($r->program_id, $completed, true);
+            // L&D rule 7: "complete within N days" from the joining date, or — for staff who joined
+            // before the rule existed — from the day the rule was created.
+            $anchor = Common::mandatoryTrainingStart($emp->joining_date, $r->rule_created_at);
+            $due  = (clone $anchor)->addDays((int) ($r->complete_within_days ?: 30));
+            $isDone = in_array((int) $r->program_id, $completed, true);
             $isOverdue = !$isDone && $due->isPast();
             $color = $isDone ? '#28a745' : ($isOverdue ? '#dc3545' : '#fd7e14');
             $events[] = [
                 'title'        => 'My Program: ' . $r->program_name,
-                'session_date' => $joining->toDateString(),
-                'start_date'   => $joining->toDateString(),
+                'session_date' => $anchor->toDateString(),
+                'start_date'   => $anchor->toDateString(),
                 'end_date'     => $due->toDateString(),
                 'start_time'   => '',
                 'end_time'     => '',

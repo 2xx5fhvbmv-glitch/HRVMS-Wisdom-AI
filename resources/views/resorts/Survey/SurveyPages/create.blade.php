@@ -197,7 +197,7 @@
                                 <div class="bg-themeGrayLight sumDisEmp-block">
                                     <div class="card-title mb-md-3">
                                         <h3>Selected Participants</h3>
-                                        <p class="text-muted small mb-0 d-none" id="everyoneLabel">All resort employees are selected (non-editable).</p>
+                                        <p class="text-muted small mb-0 d-none" id="everyoneLabel">All organization employees are selected (non-editable).</p>
                                     </div>
                                     <input type="text" class="form-control" id="searchEmployee" placeholder="Search employees...">
                                     <div class="form-check mt-2 mb-2 select-all-wrap">
@@ -288,13 +288,10 @@
                                     data-parsley-trigger="change" data-parsley-endgreaterthanstart="#startDate_step_3">
                             </div>
                             
-                            <div class="col-sm-6">
+                            {{-- Survey rule 8: recurring surveys are not built yet — every survey is One time, so the box is hidden. --}}
+                            <div class="col-sm-6 d-none">
                                 <label for="recurringSurvey" class="form-label">RECURRING SURVEY</label>
-                                <select class="form-select dd-native-select" id="recurringSurvey" name="recurring_survey"
-                                    data-parsley-required="true"
-                                    data-parsley-required-message="Please select a recurring survey option"
-                                    data-parsley-group="block-2"
-                                    data-parsley-trigger="change">
+                                <select class="form-select dd-native-select" id="recurringSurvey" name="recurring_survey">
                                     <option value="One time">One time</option>
                                     <option value="Daily">Daily</option>
                                     <option value="Weekly">Weekly</option>
@@ -593,6 +590,8 @@
                         $.each(errors.errors, function (key, error) {
                             errorMsg += error + '<br>';
                         });
+                    } else if (errors && errors.message) {
+                        errorMsg = errors.message; // e.g. the publish checklist (what is missing)
                     } else {
                         errorMsg = "An unexpected error occurred.";
                     }
@@ -665,7 +664,7 @@
                             employeeList.append(html);
                         });
                     } else {
-                        employeeList.append("<p class='text-muted'>No employees found for this resort.</p>");
+                        employeeList.append("<p class='text-muted'>No employees found for this organization.</p>");
                     }
                     if (typeof window.syncSelectAllState === 'function') window.syncSelectAllState();
                 },
@@ -700,7 +699,7 @@
                             employeeList.append(html);
                         });
                     } else {
-                        employeeList.append("<p class='text-muted'>No employees found for this resort.</p>");
+                        employeeList.append("<p class='text-muted'>No employees found for this organization.</p>");
                     }
                     if (typeof window.syncSelectAllState === 'function') window.syncSelectAllState();
                 },

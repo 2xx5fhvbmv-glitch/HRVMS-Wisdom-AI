@@ -389,7 +389,7 @@
                 <div class="card mt-4">
                     <div class="card-title">
                         <h3>Job Advertisement Poster</h3>
-                        <p class="text-muted mb-0">Optional. Overrides the resort's default poster for this vacancy only.</p>
+                        <p class="text-muted mb-0">Optional. Overrides the organization's default poster for this vacancy only.</p>
                     </div>
                     <form id="VacancyAdTemplete" enctype="multipart/form-data">
                         @csrf

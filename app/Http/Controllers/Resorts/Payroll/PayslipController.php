@@ -38,6 +38,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Validation\Rule;
 use App\Services\FinalSettlementService;
+use App\Services\Payroll\RamadanAllowance;
 
 use App\Mail\SharePayslipMail; // Import your Mailable class
 use App\Mail\FinalSettlementMail;
@@ -55,8 +56,12 @@ class PayslipController extends Controller
         // P-01: payslips and final settlements are HR/Finance only.
         // approveFinalSettlement/getFinalSettlementApprovalStatus carry their
         // own per-step approver checks the GM must pass through, so they're
-        // excluded from this blanket gate.
-        $this->middleware('payroll.access')->except(['approveFinalSettlement', 'getFinalSettlementApprovalStatus']);
+        // excluded from this blanket gate. The GM is the last approver, so the
+        // list and the review page let the GM in too (abortUnlessSettlementReader),
+        // for settlements that were sent for approval only.
+        $this->middleware('payroll.access')->except(['approveFinalSettlement', 'getFinalSettlementApprovalStatus',
+            'settlementList', 'getSettlements', 'review']);
+        $this->middleware(fn ($request, $next) => \App\Models\ResortSiteSettings::withRun(null, fn () => $next($request)));
 
         $this->resort = Auth::guard('resort-admin')->user();
         if(!$this->resort) return;
@@ -291,6 +296,7 @@ class PayslipController extends Controller
         if (!$payroll) {
             return redirect()->back()->with('error', 'Payslip not found for the selected month and year.');
         }
+        \App\Models\ResortSiteSettings::useRun($payroll);   // shown at the run's own rate; reset by the constructor's middleware
 
         // Generate the payslip view URL dynamically
         return view('resorts.payroll.payslip.payslip', compact('payroll','page_title'));
@@ -337,7 +343,7 @@ class PayslipController extends Controller
             ->first();
 
         if (!$employee || !$employee->resortAdmin) {
-            return response()->json(['success' => false, 'message' => 'Employee not found or not assigned to any resort.']);
+            return response()->json(['success' => false, 'message' => 'Employee not found or not assigned to any organization.']);
         }
 
         $payroll = Payroll::with([
@@ -354,8 +360,10 @@ class PayslipController extends Controller
         ])
             ->where('resort_id', $resort_id)
             ->where('payroll_category', 'Permanent')
-            ->whereMonth('start_date', $month)
-            ->whereYear('end_date', $year)
+            // QA M6: the same period lookup as showPayslip() — by end month/year, or start month/year. Was start
+            // month with END year, so a period spanning a year end (16 Dec - 15 Jan) was "not found".
+            ->where(fn ($q) => $q->where(fn ($q2) => $q2->whereMonth('end_date', $month)->whereYear('end_date', $year))
+                ->orWhere(fn ($q2) => $q2->whereMonth('start_date', $month)->whereYear('start_date', $year)))
             ->whereHas('employees', fn($q) => $q->where('employee_id', $employeeId))
             ->whereIn('status', Payroll::PAYSLIP_STATUSES)
             ->orderByDesc('id')
@@ -364,6 +372,7 @@ class PayslipController extends Controller
         if (!$payroll) {
             return response()->json(['success' => false, 'message' => 'Payroll record not found.']);
         }
+        \App\Models\ResortSiteSettings::useRun($payroll);
 
         try {
             $review = $payroll->reviews->first();
@@ -374,11 +383,15 @@ class PayslipController extends Controller
             $deductionAmount = optional($deductions)->total_deductions ?? 0;
             $serviceAmount = optional($serviceCharge)->amount ?? 0;
 
-            $net_salary = $earnedSalary - $deductionAmount + $serviceAmount;
+            $net_salary = optional($review)->net_salary ?? ($earnedSalary - $deductionAmount + $serviceAmount);
+            // QA M5: the run's figures are in the organization's display currency, not always USD.
+            $siteSettings = \App\Models\ResortSiteSettings::where('resort_id', $resort_id)->first();
+            $currencyCode = ($siteSettings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'USD';
+            $usdToMvr = (float) ($siteSettings->DollertoMVR ?? 0) ?: 15.42;
 
             // Generate PDF
             $pdf = Pdf::loadView('resorts.payroll.payslip.payslip-view', compact(
-                'employee', 'payroll', 'net_salary', 'earnedSalary', 'deductions', 'review', 'serviceCharge'
+                'employee', 'payroll', 'net_salary', 'earnedSalary', 'deductions', 'review', 'serviceCharge', 'currencyCode', 'usdToMvr'
             ));
 
             // Save the PDF temporarily
@@ -538,10 +551,29 @@ class PayslipController extends Controller
             'final_month_days'   => $payrollData['total_days'] ?? 0,
         ];
 
+        // N3: HR may pay this Ramadan's allowance with the settlement; never ticked by the system.
+        $settlementId = (int) FinalSettlement::where('employee_id', $employee->id)->value('id');
+        $employeeMeta['ramadan'] = $this->ramadanOffer($employee, $settlementId) + [
+            'selected' => $settlementId && DB::table('ramadan_allowances')->where('final_settlement_id', $settlementId)->exists(),
+        ];
+
         return response()->json([
             "success" => true,
             "data"    => array_merge($payrollData, $employeeMeta),
         ]);
+    }
+
+    /** N3: the leaver's Ramadan allowance per the benefit grid, for the Ramadan nearest to the last working day. */
+    private function ramadanOffer(Employee $employee, int $settlementId = 0): array
+    {
+        $lastDay = $employee->resignation->last_working_day ?? null;
+        $ramadan = RamadanAllowance::nearest($lastDay ? Carbon::parse($lastDay)->startOfDay() : Carbon::today());
+        $row = RamadanAllowance::rows((int) $employee->resort_id, [$employee->id], $ramadan['year'], null, $settlementId ?: null)->first();
+        return [
+            'year' => $ramadan['year'], 'starts' => $ramadan['starts']->format('d M Y'), 'eligible' => $row['status'] === 'eligible',
+            'reason' => $row['status'] === 'not_covered' ? 'The benefit grid does not include this employee' : $row['reason'],
+            'amount' => $row['amount'], 'currency' => $row['currency'], 'amount_mvr' => $row['amount_mvr'],
+        ];
     }
 
     public function store(Request $request)
@@ -568,14 +600,10 @@ class PayslipController extends Controller
                 'required',
                 Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id),
             ],
-            'pension' => 'required|numeric|min:0',
-            'tax' => 'required|numeric|min:0',
-            'leave_balance' => 'required|numeric|min:0',
-            'leave_encashment' => 'required|numeric|min:0',
-            'loan_payment' => 'required|numeric|min:0',
+            // Basic, earned salary, overtime, allowances, pension, EWT and loan recovery are worked out on the
+            // server below (FinalSettlementService) — the browser's copies of them are ignored (audit H17).
+            // HR's own inputs: service charge, the leave days to pay, extra deduction rows.
             'service_charge' => 'required|numeric|min:0',
-            'basic_salary' => 'required|numeric|min:0',
-            'earned_salary' => 'required|numeric|min:0',
             'payment_mode' => 'nullable|string',
             'reference_no' => 'nullable|string',
             'doc_date' => 'nullable|date',
@@ -588,10 +616,10 @@ class PayslipController extends Controller
             // the review page renders HR's signed-off values instead of
             // re-running the live accrual calc each visit.
             'leave_breakdown_json' => 'nullable|string',
+            'ramadan_allowance' => 'nullable|boolean',   // N3: only whether to pay it; the amount is the grid's
         ]);
 
         $deductions = json_decode($request->input('deductions'), true) ?? [];
-        $earnings = json_decode($request->input('allowances'), true) ?? [];
 
         $employee = Employee::where('id', $validated['select_emp'])
             ->where('resort_id', $this->resort->resort_id)
@@ -618,7 +646,7 @@ class PayslipController extends Controller
 
         $convertedDeductions = [];
         foreach ($deductions as $deduction) {
-            $amount = floatval($deduction['amount']);
+            $amount = max(0, floatval($deduction['amount'] ?? 0));
             $unit   = strtolower($deduction['unit'] ?? strtolower($payCurrency));
             // Store amount IN payCurrency (matches the rest of the row).
             $converted = $toPayCurrency($amount, $unit);
@@ -632,97 +660,103 @@ class PayslipController extends Controller
 
         DB::beginTransaction();
         try {
-            // Pull notice_period_charge from the F&F service since it's not
-            // submitted as a form field. Service emits MVR; convert.
-            $svc = new FinalSettlementService();
-            $calc = $svc->calculateFinalMonthData($employee, $this->resort->resort_id);
-            $noticeChargeStored = round($toPayCurrency($calc['notice_period_charge_mvr'] ?? 0, 'MVR'), 2);
+            // Every computed figure comes from the F&F service (MVR) and is converted to the pay currency here.
+            $calc = (new FinalSettlementService())->calculateFinalMonthData($employee, $this->resort->resort_id);
+            $fromMvr = fn ($mvr) => round($toPayCurrency((float) $mvr, 'MVR'), 2);
 
-            // Earnings — all submitted values are already in display currency
-            // (the F&F page posts what HR sees). leave_encashment is the
-            // headline input the per-row breakdown table summed into; same
-            // currency as the rest.
-            $earnedSalary    = (float) $validated['earned_salary'];
-            $serviceCharge   = (float) $validated['service_charge'];
-            $leaveEncashment = (float) $validated['leave_encashment'];
-            $totalEarnings   = round($earnedSalary + $serviceCharge + $leaveEncashment, 2);
+            // HR's inputs. Service charge is typed in the organization's display currency.
+            $displayUnit = Common::GetResortCurrencySymbol() === '$' ? 'USD' : 'MVR';
+            $serviceCharge = round($toPayCurrency((float) $validated['service_charge'], $displayUnit), 2);
+            // Leave rows: HR chooses the days; the amount is days × the server's daily rate.
+            $leaveRows = json_decode((string) ($validated['leave_breakdown_json'] ?? ''), true);
+            if (is_array($leaveRows) && $leaveRows) {
+                $leaveRows = array_values(array_map(function ($row) use ($calc) {
+                    $days = max(0, (float) ($row['available_days'] ?? 0));
+                    $encashable = ($row['is_encashable'] ?? true) !== false ? max(0, (float) ($row['encashable_days'] ?? $days)) : 0.0;
+                    return [
+                        'leave_type' => (string) ($row['leave_type'] ?? 'Leave'),
+                        'available_days' => $days,
+                        'encashable_days' => $encashable,
+                        'amount_mvr' => round($encashable * (float) ($calc['daily_salary'] ?? 0), 2),
+                        'is_encashable' => $encashable > 0,
+                    ];
+                }, array_filter($leaveRows, 'is_array')));
+                $leaveBalance = array_sum(array_column($leaveRows, 'available_days'));
+                $leaveEncashmentMvr = array_sum(array_column($leaveRows, 'amount_mvr'));
+            } else {
+                $leaveRows = null;
+                $leaveBalance = (float) ($calc['leave_balance'] ?? 0);
+                $leaveEncashmentMvr = (float) ($calc['leave_encashment'] ?? 0);
+            }
 
-            // Deductions — same currency unification. Notice Period Charge is
-            // now included (was silently dropped from the old formula).
-            // Pension/MRPS only applies to Maldivian employees — the F&F
-            // page hides the pension column for foreigners and the review
-            // mirrors that gate. The store endpoint has to honour the same
-            // rule, otherwise the totals on the list page differ from the
-            // review for every foreign employee.
-            $isMaldivian = strtolower((string) ($employee->nationality ?? '')) === 'maldivian';
-            $pensionApplied = $isMaldivian ? (float) $validated['pension'] : 0.0;
+            $earnedSalary    = $fromMvr($calc['proratedBasic'] ?? 0);
+            $otAmount        = $fromMvr($calc['total_ot_amount'] ?? 0);
+            $leaveEncashment = $fromMvr($leaveEncashmentMvr);
+            $allowanceRows   = collect($calc['allowances'] ?? [])->map(fn ($a) => ['id' => $a['id'], 'amount' => $fromMvr($a['converted_amount'] ?? 0)]);
+            $ramadan = !empty($validated['ramadan_allowance']) ? $this->ramadanOffer($employee, (int) ($existing->id ?? 0)) : null;
+            if ($ramadan && !$ramadan['eligible']) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'Ramadan allowance cannot be paid: ' . $ramadan['reason'] . '.'], 422);
+            }
+            $ramadanMvr = (float) ($ramadan['amount_mvr'] ?? 0);
+            $ramadanAllowance = RamadanAllowance::cents((float) $toPayCurrency($ramadanMvr, 'MVR'));
+            $totalEarnings   = round($earnedSalary + $otAmount + $allowanceRows->sum('amount') + $serviceCharge + $leaveEncashment + $ramadanAllowance, 2);
 
+            // EWT on the settlement's taxable pay plus the service charge HR entered and the Ramadan allowance (taxable, as in the run).
+            $serviceMvr = $payCurrency === 'USD' ? $serviceCharge * $usdToMvr : $serviceCharge;
+            $taxMvr = (float) Common::calculateEWT((float) ($calc['taxable_income'] ?? 0) + $serviceMvr + $ramadanMvr, (int) $this->resort->resort_id);
+            $tax = $fromMvr($taxMvr);
+            $pension = $fromMvr($calc['pension'] ?? 0);           // Maldivians only (service)
+            $loanPayment = $fromMvr($calc['loan_recovery'] ?? 0);
+            $noticeChargeStored = $fromMvr($calc['notice_period_charge_mvr'] ?? 0);
             $customDedTotal = collect($convertedDeductions)->sum('amount');
-            $totalDeductions = round(
-                ((float) $validated['tax'])
-                + $pensionApplied
-                + ((float) $validated['loan_payment'])
-                + $noticeChargeStored
-                + $customDedTotal,
-                2
-            );
-
+            $totalDeductions = round($tax + $pension + $loanPayment + $noticeChargeStored + $customDedTotal, 2);
             $netPay = round($totalEarnings - $totalDeductions, 2);
 
             $reference = 'FS-' . now()->format('Ym') . '-' . str_pad($employee->Emp_id, 4, '0', STR_PAD_LEFT);
 
-            // Save or update main final settlement
+            // Saving is always a draft (C1): submit() sends it for approval. A re-save while it is awaiting
+            // approval changes the figures, so the approvals already given no longer apply (H17).
             $finalSettlement = FinalSettlement::updateOrCreate(
                 ['employee_id' => $validated['select_emp']],
                 [
-                    // Zero pension out for foreign employees so the
-                    // review/list rows match the F&F page (which hides
-                    // the pension column for them).
-                    'pension' => $pensionApplied,
-                    'tax' => $validated['tax'],
-                    'leave_balance' => $validated['leave_balance'],
-                    'leave_encashment' => $validated['leave_encashment'],
-                    'loan_payment' => $validated['loan_payment'],
-                    'basic_salary' => $validated['basic_salary'],
-                    // Freeze the day count that justified earned_salary at
-                    // this exact moment — the review page previously showed
-                    // this recomputed live from current attendance, which
-                    // could drift from the frozen dollar amount after the
-                    // fact (e.g. "0 days" next to a non-zero paid amount).
+                    'pension' => $pension,
+                    'employer_pension' => $fromMvr($calc['employer_pension'] ?? 0),
+                    'tax' => $tax,
+                    'leave_balance' => round($leaveBalance, 2),
+                    'leave_encashment' => $leaveEncashment,
+                    'loan_payment' => $loanPayment,
+                    'recovery_schedule_ids' => json_encode($calc['recovery_schedule_ids'] ?? []),
+                    'basic_salary' => $fromMvr($calc['basic_salary_mvr'] ?? 0),
+                    'earned_salary' => $earnedSalary,
+                    'ot_amount' => $otAmount,
+                    'notice_period_charge' => $noticeChargeStored,
                     'worked_days' => $calc['worked_days'] ?? null,
-                    // total_earnings is the FULL gross (earned + service +
-                    // leave encashment + custom), not just the basic-for-N-
-                    // days slice. Was misleading before: list page showed
-                    // "Total Earnings = 0" for an employee paid 426.27.
                     'total_earnings' => $totalEarnings,
-                    'service_charge' => $validated['service_charge'],
+                    'service_charge' => $serviceCharge,
+                    'ramadan_allowance' => $ramadanAllowance,
                     'payment_mode' => $validated['payment_mode'] ?? null,
-                    // Both date columns are MySQL `date` typed. Laravel's
-                    // `nullable|date` validation accepts human-readable
-                    // strings like "21 May 2026" (strtotime parses them),
-                    // but MySQL doesn't — they land as NULL, which is
-                    // exactly why the review page rendered the famous
-                    // "30 Nov -0001" Carbon default. Normalise via a
-                    // local helper so whatever format the form ships
-                    // (ISO, d/m/Y, human-readable) reaches MySQL as Y-m-d.
+                    // Both date columns are MySQL `date` typed; normalise whatever the form ships to Y-m-d.
                     'doc_date'          => $this->normaliseDateForDb($validated['doc_date'] ?? null)
                                             ?? now()->format('Y-m-d'),
                     'reference_no' => $reference,
                     'total_deductions' => $totalDeductions,
                     'net_pay' => $netPay,
                     'last_working_date' => $this->normaliseDateForDb($validated['last_working_date'] ?? null),
-                    // Persist the per-row leave breakdown HR locked in
-                    // on the F&F page. Stored verbatim as-posted (JSON
-                    // string in display currency); the review page
-                    // prefers this snapshot over a fresh getLeaveBalance
-                    // call so Day Off / Annual values don't shift between
-                    // submit and review due to live accrual.
-                    'leave_breakdown_json' => $this->normaliseLeaveBreakdownJson(
-                        $validated['leave_breakdown_json'] ?? null
-                    ),
-                    'status' => 'review'
+                    // Frozen per-row leave breakdown (days HR chose, server amounts) for the review page.
+                    'leave_breakdown_json' => $leaveRows ? json_encode($leaveRows) : null,
+                    'status' => 'draft',
                 ]
             );
+            FinalSettlementApproval::where('final_settlement_id', $finalSettlement->id)->delete();
+
+            // Once per Ramadan, whichever pays it first: the unique key refuses a second one.
+            DB::table('ramadan_allowances')->where('final_settlement_id', $finalSettlement->id)->delete();
+            if ($ramadan) {
+                DB::table('ramadan_allowances')->insert(['resort_id' => $employee->resort_id, 'employee_id' => $employee->id,
+                    'hijri_year' => $ramadan['year'], 'final_settlement_id' => $finalSettlement->id, 'amount' => $ramadan['amount'],
+                    'currency' => $ramadan['currency'], 'created_by' => Auth::guard('resort-admin')->id(), 'created_at' => now(), 'updated_at' => now()]);
+            }
 
             // Refresh deductions
             FinalSettlementDeductions::where('final_settlement_id', $finalSettlement->id)->delete();
@@ -731,21 +765,21 @@ class PayslipController extends Controller
                 FinalSettlementDeductions::create([
                     'final_settlement_id' => $finalSettlement->id,
                     'deduction_id' => $ded['deduction_id'],
-                    'amount' => $ded['amount'], // in MVR
-                    'amount_unit' => 'MVR',
+                    'amount' => $ded['amount'], // in the pay currency
+                    'amount_unit' => $payCurrency,
                 ]);
             }
 
             // Refresh earnings
             FinalSettlementEarnings::where('final_settlement_id', $finalSettlement->id)->delete();
 
-            foreach ($earnings as $earn) {
-                // dd($earn);
+            // The employee's allowances, pro-rated by the service, in the pay currency.
+            foreach ($allowanceRows as $earn) {
                 FinalSettlementEarnings::create([
                     'final_settlement_id' => $finalSettlement->id,
-                    'earning_id' => $earn['id'], // assuming `id` refers to allowance ID
-                    'amount' => $earn['converted_amount'],
-                    'amount_unit' => $earn['unit'] ?? null,
+                    'earning_id' => $earn['id'],
+                    'amount' => $earn['amount'],
+                    'amount_unit' => $payCurrency,
                 ]);
             }
 
@@ -769,10 +803,19 @@ class PayslipController extends Controller
     }
 
 
+    /** HR/Finance read every settlement; the GM only those sent for approval. True when the reader is that GM. */
+    private function abortUnlessSettlementReader(): bool
+    {
+        if (Common::canAccessPayroll()) {
+            return false;
+        }
+        abort_unless((Common::getEmployeeRankPosition($this->resort->GetEmployee)['rank'] ?? null) === 'GM', 403);
+        return true;
+    }
+
     public function review($id)
     {
-        // P-01: dead check removed (see finalsettlement() above) — enforced
-        // by the payroll.access middleware in __construct() now.
+        $asGm = $this->abortUnlessSettlementReader();
         $page_title = 'Review Final Settlement';
         $finalSettlement = FinalSettlement::with([
             'employee.resortAdmin',
@@ -792,6 +835,7 @@ class PayslipController extends Controller
         ->whereHas('employee', function ($q) {
             $q->where('resort_id', $this->resort->resort_id);
         })
+        ->when($asGm, fn ($q) => $q->has('approvals'))
         ->findOrFail($id);
         $today = Carbon::now();
         // dd($finalSettlement->employee->resignation->reason_title->reason);
@@ -902,22 +946,19 @@ class PayslipController extends Controller
                 'message' => 'This settlement is already awaiting approval.',
             ], 422);
         }
+        // Drafts from before the server worked out the figures (or whose figures could not be pre-filled) have no earned salary.
+        if ($finalSettlement->earned_salary === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Open this settlement and save it again first, so its figures are worked out.',
+            ], 422);
+        }
 
         \DB::beginTransaction();
         try {
-            // The review page recomputes Total Earnings/Deductions/Net Pay
-            // live (leave breakdown, custom earnings/deductions rows, etc.)
-            // and posts the final numbers here via hidden fields — persist
-            // whatever the page showed HR right before they clicked
-            // Submit, so the approval chain reviews the same numbers that
-            // get finalized later.
-            $updateData = ['status' => 'review'];
-            foreach (['total_earnings', 'total_deductions', 'net_pay', 'worked_days'] as $field) {
-                if ($request->filled($field) && is_numeric($request->input($field))) {
-                    $updateData[$field] = $request->input($field);
-                }
-            }
-            $finalSettlement->update($updateData);
+            // The figures were worked out and frozen on the server when the settlement was saved (store());
+            // totals posted by the review page are not taken (audit H17).
+            $finalSettlement->update(['status' => 'review']);
 
             $resortId = $this->resort->resort_id;
             $approvalChain = [
@@ -1145,19 +1186,21 @@ class PayslipController extends Controller
                 'finalized_by' => Auth::guard('resort-admin')->user()->id ?? null,
             ]);
 
-            // Mark outstanding loan / salary-advance installments as
-            // Recovered so the next payroll run doesn't double-deduct
-            // them. Only rows whose summed amount was actually included
-            // in the F&F payout (loan_payment > 0).
+            // Mark the loan / salary-advance instalments this settlement recovered as Paid, so the next
+            // payroll run doesn't deduct them again. Only the instalments store() summed into loan_payment
+            // (recovery_schedule_ids); older settlements without that list fall back to every pending one.
+            // The column is enum('Pending','Paid') — the 'Recovered' written before landed as '' (audit M9).
             $loanInPayout = (float) ($finalSettlement->loan_payment ?? 0);
             if ($loanInPayout > 0 && $finalSettlement->employee_id) {
                 $now = now();
+                $recoveredIds = json_decode((string) ($finalSettlement->recovery_schedule_ids ?? ''), true);
                 \DB::table('payroll_recovery_schedule as rs')
                     ->join('payroll_advance as pa', 'pa.id', '=', 'rs.payroll_advance_id')
                     ->where('pa.employee_id', $finalSettlement->employee_id)
                     ->where('rs.status', 'Pending')
+                    ->when(is_array($recoveredIds), fn ($q) => $q->whereIn('rs.id', $recoveredIds))
                     ->update([
-                        'rs.status'             => 'Recovered',
+                        'rs.status'             => 'Paid',
                         'rs.recovery_date'      => $now,
                         'rs.recovered_via'      => 'final_settlement',
                         'rs.final_settlement_id'=> $finalSettlement->id,
@@ -1345,8 +1388,7 @@ class PayslipController extends Controller
 
     public function settlementList()
     {
-        // P-01: dead check removed (see finalsettlement() above) — enforced
-        // by the payroll.access middleware in __construct() now.
+        $this->abortUnlessSettlementReader();
         $page_title = 'Final Settlements';
         $resort_id = $this->resort->resort_id;
          $positions = ResortPosition::where('status','active')->where('resort_id',$resort_id)->get();
@@ -1356,9 +1398,11 @@ class PayslipController extends Controller
 
     public function getSettlements(Request $request)
     {
+        $asGm = $this->abortUnlessSettlementReader();
         $resort_id = $this->resort->resort_id;
 
         $query = FinalSettlement::with(['employee.resortAdmin', 'employee.department', 'employee.position'])
+            ->when($asGm, fn ($q) => $q->has('approvals'))
             ->whereHas('employee', function ($q) use ($resort_id) {
                 $q->where('resort_id', $resort_id);
             });

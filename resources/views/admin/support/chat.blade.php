@@ -46,6 +46,7 @@
               </div>
             </div>
             <div class="billingInvoiceChart-block">
+              @include('admin.support._ai_transcript')
               <div>
                 <div id="chat-messages" class="chat-messages">
                   @foreach($messages as $msg)
@@ -71,13 +72,7 @@
                         <p>{{ $msg->message }}</p>
                         @if($msg->attachment)
                           <div class="attachments">
-                            @foreach(json_decode($msg->attachment, true) as $attachment)
-                              @if(isset($attachment['Filename']) && isset($attachment['Child_id']))
-                                <a href="javascript:void(0)" class="download-link" data-id="{{ base64_encode($attachment['Child_id']) }}">
-                                  {{ $attachment['Filename'] }}
-                                </a>
-                              @endif
-                            @endforeach
+                            @include('partials._support_files', ['files' => $msg->attachment, 'ticketId' => $support->id, 'route' => 'admin.supports.file'])
                           </div>
                         @endif
                       </div>
@@ -121,7 +116,6 @@
       </div>
     </div>
   </section>
-@include('partials._file_view_modal')
 </div>
 @endsection
 
@@ -291,7 +285,6 @@
         flex-direction: column;
         gap: 4px;
     }
-    .attachments a.download-link,
     .attachments a.attachment-link {
         color: #007bff;
         text-decoration: underline;
@@ -345,6 +338,7 @@
         } catch (e) { socket = { emit: function () {}, on: function () {} }; }
         const userId = "{{ Auth::guard('admin')->user()->id }}"; // Admin ID
         const userType = "admin"; // Change dynamically for resort users
+        const supportFileUrl = "{{ route('admin.supports.file', [$support->id, '__key__']) }}";
         const supportId = $("#support_id").val();
         const receiverId = $("#receiver_id").val();
         const receiverName = $("#receiver_name").val();
@@ -405,28 +399,15 @@
                 ? $('<img>').attr({ src: senderImage, alt: 'user' })[0].outerHTML
                 : `<div class="profile-initials">${senderInitials}</div>`;
 
-            // Attachments — server returns { Filename, Child_id }; render as
-            // `.download-link` so the existing click handler picks them up.
+            // Attachments: the server returns { name, key }.
             let attachmentsHtml = "";
             if (data.attachments && data.attachments.length > 0) {
                 attachmentsHtml = `<div class="attachments">`;
                 data.attachments.forEach(file => {
-                    if (!file) return;
-                    if (typeof file === "string") {
-                        if (!/^https:\/\//i.test(file)) return;
-                        attachmentsHtml += `
-                            <a href="${escHtml(file)}" target="_blank" class="attachment-link">
-                                <i class="fa fa-file"></i> ${escHtml(file.split('/').pop())}
-                            </a>`;
-                        return;
-                    }
-                    const filename = file.Filename || file.filename || 'file';
-                    const childId  = file.Child_id || file.child_id;
-                    if (!childId) return;
-                    const encodedId = btoa(String(childId));
+                    if (!file || !file.key || !supportFileUrl) return;
                     attachmentsHtml += `
-                        <a href="javascript:void(0)" class="download-link" data-id="${escHtml(encodedId)}">
-                            <i class="fa fa-file"></i> ${escHtml(filename)}
+                        <a href="${escHtml(supportFileUrl.replace('__key__', file.key))}" target="_blank" rel="noopener" class="attachment-link">
+                            <i class="fa fa-file"></i> ${escHtml(file.name)}
                         </a>`;
                 });
                 attachmentsHtml += `</div>`;
@@ -532,6 +513,10 @@
                         $("#attachment").val("");
                         $("#file-preview-container").hide();
                     }
+                },
+                error: function (xhr) {
+                    const errors = xhr.responseJSON && xhr.responseJSON.errors;
+                    toastr.error(errors ? Object.values(errors)[0][0] : "The message could not be sent. Please try again.", "Error", { positionClass: 'toast-bottom-right' });
                 }
             });
         });
@@ -592,59 +577,6 @@
                     attachments: attachments
                 }, false , 'admin');
             }
-        });
-
-        $(document).on("click", ".download-link", function(e) {
-            e.preventDefault();
-            var childId = $(this).data('id');
-            var $downloadLink = $(this);
-
-            // First, set a loading message
-            $("#ViewModeOfFiles").html('<div class="text-center"><p>A file link is being generated. Please wait...</p><div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div></div>');
-            
-            // Show the modal with the loading message
-            $("#bdVisa-iframeModel-modal-lg").modal('show');
-            
-            $.ajax({
-                url: "{{ route('resort.visa.XpactEmpFileDownload', '__id__') }}".replace('__id__', childId),
-                type: 'GET',
-                data: { child_id: childId, "_token":"{{csrf_token()}}"},
-                success: function(response) 
-                {
-                    let fileUrl = response.NewURLshow;
-                    $(".downloadLink").attr("href", fileUrl);
-                    
-                    let mimeType = response.mimeType.toLowerCase();
-                    let iframeTypes = [
-                                        'video/mp4', 'video/quicktime', 'video/x-msvideo', // Videos
-                                        'application/pdf', 'text/plain',                   // PDF & Text
-                                        'application/msword', 'application/vnd.ms-excel'   // Word & Excel
-                                    ];
-                    let imageTypes = ['image/jpeg', 'image/png', 'image/gif'];
-            
-                    // Clear the loading message and show the actual content
-                    if (imageTypes.includes(mimeType)) 
-                    {
-                        $("#ViewModeOfFiles").html(`
-                            <img src="${fileUrl}" class="popupimgFileModule" onclick="showImage('${fileUrl}')" alt="Image Preview">`);
-                    } 
-                    // If file type is supported for iframe display
-                    else if (iframeTypes.includes(mimeType)) {
-                        $("#ViewModeOfFiles").html(`
-                            <iframe style="width: 100%; height: 100%;" src="${fileUrl}" allowfullscreen></iframe>
-                        `);
-                    } 
-                    else {
-                        $("#bdVisa-iframeModel-modal-lg").modal('hide');
-                        // window.location.href = fileUrl; // Triggers download automatically
-                    }
-                },
-                error: function(xhr, status, error) 
-                {
-                    $("#bdVisa-iframeModel-modal-lg").modal('hide');
-                    toastr.error("An error occurred while downloading the file.", "Error", { positionClass: 'toast-bottom-right' });
-                }
-            });
         });
     });
     function removeAttachment() {

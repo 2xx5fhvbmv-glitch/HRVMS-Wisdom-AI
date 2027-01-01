@@ -168,40 +168,33 @@ class ApplicantsController extends Controller
             return response()->json(['success' => false, 'message' => 'Could not prepare the job description for analysis.']);
         }
 
-        // 4) Call the Wisdom AI ATS scorer (JD PDF + CV PDF -> {score})
-        $jdTmp = tempnam(sys_get_temp_dir(), 'wai_jd_') . '.pdf';
-        $cvTmp = tempnam(sys_get_temp_dir(), 'wai_cv_') . '.pdf';
-        file_put_contents($jdTmp, $jdPdf);
-        file_put_contents($cvTmp, $cvBytes);
-
+        // 4) Call the Wisdom AI ATS scorer (JD PDF + CV PDF -> {score}). Same CV + same JD = same answer:
+        //    cached per resort by sha256 of both (AiProcessingCache; failures are not cached).
         $url  = rtrim((string) config('services.ai_service.url'), '/') . '/score_resume';
-        $curl = curl_init();
-        curl_setopt_array($curl, [
-            CURLOPT_URL            => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => [
-                'job_description' => curl_file_create($jdTmp, 'application/pdf', 'job_description.pdf'),
-                'resume'          => curl_file_create($cvTmp, 'application/pdf', 'cv.pdf'),
-            ],
-            CURLOPT_HTTPHEADER     => ['X-Internal-Key: ' . config('services.wisdom_ai.internal_key'), 'Accept: application/json'],
-            CURLOPT_TIMEOUT        => 120,
-            CURLOPT_CONNECTTIMEOUT => 5,
-        ]);
-        $response = curl_exec($curl);
-        $errno    = curl_errno($curl);
-        $err      = curl_error($curl);
-        $httpCode = (int) curl_getinfo($curl, CURLINFO_HTTP_CODE);
-        curl_close($curl);
-        @unlink($jdTmp);
-        @unlink($cvTmp);
+        $data = \App\Services\AiProcessingCache::remember($resort_id, 'ai_service.score_resume',
+            hash('sha256', $cvBytes) . '|' . hash('sha256', ($positionTitle ?: '') . '|' . $jd->jobdescription),
+            function () use ($url, $jdPdf, $cvBytes) {
+                try {
+                    $resp = \Illuminate\Support\Facades\Http::withHeaders(['X-Internal-Key' => (string) config('services.wisdom_ai.internal_key')])
+                        ->acceptJson()->connectTimeout(5)->timeout(120)
+                        ->attach('job_description', $jdPdf, 'job_description.pdf', ['Content-Type' => 'application/pdf'])
+                        ->attach('resume', $cvBytes, 'cv.pdf', ['Content-Type' => 'application/pdf'])
+                        ->post($url);
+                } catch (\Throwable $e) {
+                    \Log::warning("WAI score_resume failed (url={$url}): " . $e->getMessage());
+                    return ['__error' => 'unavailable'];
+                }
+                if ($resp->status() >= 400 || !is_array($resp->json())) {
+                    \Log::warning("WAI score_resume failed (url={$url}, http={$resp->status()}): " . substr($resp->body(), 0, 300));
+                    return ['__error' => 'unavailable'];
+                }
+                return isset($resp->json()['score']) ? $resp->json() : ['__error' => 'unexpected'];
+            }, null, ['feature' => 'ai_service.score_resume', 'provider' => 'ai_service', 'record_call' => true]);
 
-        if ($errno !== 0 || !$response || $httpCode >= 400) {
-            \Log::warning("WAI score_resume failed (url={$url}, http={$httpCode}): ".($err ?: $response));
+        if (($data['__error'] ?? null) === 'unavailable') {
             return response()->json(['success' => false, 'message' => 'The Wisdom AI service is unavailable right now. Please try again shortly.']);
         }
 
-        $data  = json_decode($response, true);
         $score = isset($data['score']) ? (int) $data['score'] : null;
         if ($score === null) {
             return response()->json(['success' => false, 'message' => 'The AI returned an unexpected response.']);
@@ -236,19 +229,13 @@ class ApplicantsController extends Controller
      */
     private function getApplicantFileBytes($path)
     {
-        $driver   = config('settings.storage_driver');
-        $diskName = $driver === 'local' ? 'local' : ($driver === 'wasabi' ? 'wasabi' : 's3');
+        // TA audit M12: through StorageHelper only (was raw Storage::disk / public_path() fallbacks).
         try {
-            $disk = \Illuminate\Support\Facades\Storage::disk($diskName);
-            if ($disk->exists($path)) return $disk->get($path);
-        } catch (\Throwable $e) { /* fall through to local fallbacks */ }
-        if (file_exists(public_path($path))) return file_get_contents(public_path($path));
-        try {
-            if (\Illuminate\Support\Facades\Storage::disk('local')->exists('public/'.$path)) {
-                return \Illuminate\Support\Facades\Storage::disk('local')->get('public/'.$path);
-            }
-        } catch (\Throwable $e) { /* ignore */ }
-        return null;
+            return \App\Helpers\StorageHelper::bytes($path);
+        } catch (\Throwable $e) {
+            \Log::warning('Applicant file read failed: ' . $e->getMessage());
+            return null;
+        }
     }
 
     public function GetVacnacyWiseApplicants(Request $request)
@@ -822,31 +809,48 @@ class ApplicantsController extends Controller
             . "Notes:\n" . ($notes ?: 'None') . "\n\n"
             . "Comments:\n" . ($comments->isNotEmpty() ? $comments->map(fn($c, $i) => ($i + 1) . ". " . $c)->implode("\n") : 'None');
 
+        // Same notes + comments = same summary: cached per resort by sha256 of the exact prompt
+        // (AiProcessingCache logs a hit to ai_usage; the real call is logged below with its tokens).
+        $model = \App\Services\Ai\AiModels::for('ta.applicant_summary');
         try {
-            $resp = Http::withToken($key)
-                ->withHeaders([
-                    'HTTP-Referer' => config('app.url', 'https://app.thewisdom.ai'),
-                    'X-Title'      => 'HRVMS Wisdom AI',
-                ])
-                ->timeout(30)
-                ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
-                    'model'       => config('services.openrouter.model'),
-                    'messages'    => [
-                        ['role' => 'system', 'content' => 'You are a concise, factual HR analyst.'],
-                        ['role' => 'user', 'content' => $prompt],
-                    ],
-                    'temperature' => 0.3,
-                    'max_tokens'  => 300,
-                ]);
+            $result = \App\Services\AiProcessingCache::remember((int) $this->resort->resort_id, 'ta.applicant_summary', $prompt,
+                function () use ($key, $model, $prompt) {
+                    $started = microtime(true);
+                    $resp = Http::withToken($key)
+                        ->withHeaders([
+                            'HTTP-Referer' => config('app.url', 'https://app.thewisdom.ai'),
+                            'X-Title'      => 'HRVMS Wisdom AI',
+                        ])
+                        ->timeout(30)
+                        ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
+                            'model'       => $model,
+                            'messages'    => [
+                                ['role' => 'system', 'content' => 'You are a concise, factual HR analyst.'],
+                                ['role' => 'user', 'content' => $prompt],
+                            ],
+                            'temperature' => 0.3,
+                            'max_tokens'  => 300,
+                            'usage'       => ['include' => true],
+                        ]);
+                    $analysis = $resp->successful() ? trim($resp->json('choices.0.message.content') ?? '') : '';
+                    \App\Services\Ai\AiUsage::record(array_filter(\App\Services\Ai\AiUsage::fromOpenRouter((array) $resp->json()), fn ($v) => $v !== null) + [
+                        'resort_id'   => (int) $this->resort->resort_id,
+                        'feature'     => 'ta.applicant_summary',
+                        'provider'    => 'openrouter',
+                        'model'       => $model,
+                        'duration_ms' => (int) ((microtime(true) - $started) * 1000),
+                        'status'      => $analysis !== '' ? 'ok' : 'error',
+                    ]);
+                    if (!$resp->successful()) {
+                        return ['__error' => 'AI service error (HTTP ' . $resp->status() . ').'];
+                    }
+                    return $analysis !== '' ? ['analysis' => $analysis] : ['__error' => 'AI returned an empty response.'];
+                }, $model, ['feature' => 'ta.applicant_summary', 'provider' => 'openrouter']);
 
-            if (!$resp->successful()) {
-                return response()->json(['success' => false, 'message' => 'AI service error (HTTP ' . $resp->status() . ').']);
+            if (isset($result['__error'])) {
+                return response()->json(['success' => false, 'message' => $result['__error']]);
             }
-
-            $analysis = trim($resp->json('choices.0.message.content') ?? '');
-            if (empty($analysis)) {
-                return response()->json(['success' => false, 'message' => 'AI returned an empty response.']);
-            }
+            $analysis = $result['analysis'];
 
             $applicant->ai_analysis = $analysis;
             $applicant->ai_analysis_generated_at = now();
@@ -883,7 +887,11 @@ class ApplicantsController extends Controller
                     WHERE Applicant_id = applicant_form_data.id
                 )');
         })
-        ->leftJoin('work_experience_applicant_form as t3', 't3.id', '=', 'applicant_form_data.id')
+        // TA audit M8: the applicant's own latest job (was joined on t3.id = applicant id, i.e. someone else's row).
+        ->leftJoin('work_experience_applicant_form as t3', function ($join) {
+            $join->on('t3.applicant_form_id', '=', 'applicant_form_data.id')
+                ->whereRaw('t3.id = (SELECT MAX(id) FROM work_experience_applicant_form WHERE applicant_form_id = applicant_form_data.id)');
+        })
         ->leftJoin('countries as t2', 't2.id', '=', 'applicant_form_data.country')
         ->leftJoin('vacancies as t4', 't4.id', '=', 'applicant_form_data.Parent_v_id')
         ->leftJoin('resort_positions as t5', 't5.id', '=', 't4.position')
@@ -1340,9 +1348,11 @@ class ApplicantsController extends Controller
         // Get all booked interview slots for this resort on this date (across all interviewers)
         $interviewerId = $this->resort->id;
         $resortId = $this->resort->resort_id;
+        // TA audit M1 (rule 10): only this interviewer's or this candidate's bookings block a slot.
         $bookedSlots = ApplicantInterViewDetails::where('InterViewDate', $InterviewDate)
             ->whereIn('Status', ['Pending Review', 'Invitation Sent', 'Slot Booked'])
             ->where('resort_id', $resortId)
+            ->where(fn ($q) => $q->where('interviewer_id', $interviewerId)->orWhere('Applicant_id', $ApplicantID))
             ->get();
         // dd($bookedSlots);
 
@@ -1392,7 +1402,7 @@ class ApplicantsController extends Controller
             $resort_details = Resort::find($Resort_id); // Use find() instead of where()->get() for a single result.
             // dd($resort_details);
             if (!$resort_details) {
-                return response()->json(['error' => 'Resort not found'], 404);
+                return response()->json(['error' => 'Organization not found'], 404);
             }
 
             // Every Applicant_form_data::find($ApplicantID) below is otherwise
@@ -1431,37 +1441,16 @@ class ApplicantsController extends Controller
             $interviewerEmployeeId = $this->resort->GetEmployee->id ?? null;
             $resortTime = $request->ResortInterviewtime ?? $request->MalidivanManualTime1;
             $applicantTime = $request->ApplicantInterviewtime ?? $request->ApplicantManualTime1;
-            $interviewDate = Carbon::createFromFormat('Y-m-d', $request->TimeSlotsFormdate)->format('Y-m-d');
-
-            // Validate time against all resort-wide bookings (not just current interviewer)
-            $timeToCheck = $request->MalidivanManualTime1 ?? $resortTime;
-            if ($timeToCheck) {
-                $existingBookings = ApplicantInterViewDetails::where('InterViewDate', $interviewDate)
-                    ->whereIn('Status', ['Pending Review', 'Invitation Sent', 'Slot Booked'])
-                    ->where('resort_id', $Resort_id)
-                    ->get();
-
-                foreach ($existingBookings as $booking) {
-                    $bookedTimes = array_map('trim', explode(',', $booking->ResortInterviewtime));
-                    $timesToCheck = array_map('trim', explode(',', $timeToCheck));
-                    foreach ($timesToCheck as $t) {
-                        if (in_array($t, $bookedTimes)) {
-                            $bookedByName = '';
-                            if ($booking->interviewer_id) {
-                                $interviewer = \App\Models\ResortAdmin::select('first_name', 'last_name')
-                                    ->where('id', $booking->interviewer_id)->first();
-                                if ($interviewer) {
-                                    $bookedByName = ' by ' . ucwords($interviewer->first_name . ' ' . $interviewer->last_name);
-                                }
-                            }
-                            return response()->json([
-                                'success' => false,
-                                'message' => 'Time slot ' . $t . ' is already booked' . $bookedByName . ' for another candidate.',
-                            ]);
-                        }
-                    }
-                }
+            // TA audit L1 (rule 10): a real Y-m-d date, today or later (a bad format used to throw a 500).
+            $dateCheck = Validator::make($request->all(), ['TimeSlotsFormdate' => 'required|date_format:Y-m-d|after_or_equal:today']);
+            if ($dateCheck->fails()) {
+                return response()->json(['success' => false, 'message' => 'Pick an interview date from today onwards.'], 422);
             }
+            $interviewDate = $request->TimeSlotsFormdate;
+            $timeToCheck = $request->MalidivanManualTime1 ?? $resortTime;
+
+            // TA audit L8: everything written below (the next-round status row, the interview row) is one transaction.
+            DB::beginTransaction();
 
             // If current status is "Complete", create a new Sortlisted status for the next round
             $currentStatus = ApplicantWiseStatus::find($ApplicantStatus_id);
@@ -1504,6 +1493,42 @@ class ApplicantsController extends Controller
                 }
             }
 
+            // TA audit M3 (rule 10): a sent or booked interview is changed only through Reschedule, which tells the candidate.
+            $openInterview = ApplicantInterViewDetails::where('resort_id', $Resort_id)->where('Applicant_id', $ApplicantID)
+                ->where('ApplicantStatus_id', $ApplicantStatus_id)->whereIn('Status', ['Invitation Sent', 'Slot Booked'])->exists();
+            if ($openInterview) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'An invitation for this round was already sent. Use Reschedule to change it, so the candidate is told.'], 422);
+            }
+
+            // TA audit M1 (rule 10): a clash is only the same interviewer or the same candidate at an overlapping
+            // time (slots are 30 minutes); different interviewers may both use 10:00.
+            if ($timeToCheck) {
+                $toMinutes = function ($t) {
+                    $c = date_parse(trim((string) $t));
+                    return ($c['hour'] === false) ? null : $c['hour'] * 60 + (int) $c['minute'];
+                };
+                $wanted = array_filter(array_map($toMinutes, explode(',', $timeToCheck)), fn ($m) => $m !== null);
+                $existingBookings = ApplicantInterViewDetails::where('resort_id', $Resort_id)
+                    ->where('InterViewDate', $interviewDate)
+                    ->whereIn('Status', ['Pending Review', 'Invitation Sent', 'Slot Booked'])
+                    ->where(fn ($q) => $q->where('interviewer_id', $interviewerId)->orWhere('Applicant_id', $ApplicantID))
+                    ->where(fn ($q) => $q->where('Applicant_id', '!=', $ApplicantID)->orWhere('ApplicantStatus_id', '!=', $ApplicantStatus_id))
+                    ->get();
+                foreach ($existingBookings as $booking) {
+                    // A booked interview holds its chosen time; a pending/sent one holds every offered time.
+                    foreach (array_filter(array_map($toMinutes, explode(',', (string) $booking->ResortInterviewtime)), fn ($m) => $m !== null) as $b) {
+                        foreach ($wanted as $w) {
+                            if (abs($w - $b) < 30) {
+                                DB::rollBack();
+                                $who = (int) $booking->Applicant_id === (int) $ApplicantID ? 'this candidate already has an interview' : 'the interviewer already has another interview';
+                                return response()->json(['success' => false, 'message' => 'Time ' . sprintf('%02d:%02d', intdiv($w, 60), $w % 60) . ' clashes: ' . $who . ' at that time.']);
+                            }
+                        }
+                    }
+                }
+            }
+
             // Update or create Applicant Interview Details
             $ApplicantInterViewDetails = ApplicantInterViewDetails::updateOrCreate(
                 [
@@ -1530,6 +1555,7 @@ class ApplicantsController extends Controller
             // Fetch applicant form data
             $Applicant_form_data = Applicant_form_data::find($ApplicantID);
             if (!$Applicant_form_data) {
+                DB::rollBack();
                 return response()->json(['error' => 'Applicant data not found'], 404);
             }
 
@@ -1794,11 +1820,13 @@ class ApplicantsController extends Controller
             return response()->json(['success' => false, 'message' => 'This interview cannot be rescheduled.'], 422);
         }
 
-        // Same resort-wide double-booking rule as InterviewRequest(), minus this interview's own slot.
+        // Same double-booking rule as InterviewRequest() (TA audit M1: same interviewer or same candidate only),
+        // minus this interview's own slot.
         $wanted = array_map('trim', explode(',', $request->ResortInterviewtime));
         $others = ApplicantInterViewDetails::where('resort_id', $this->resort->resort_id)
             ->where('InterViewDate', $request->TimeSlotsFormdate)
             ->where('id', '!=', $interview->id)
+            ->where(fn ($q) => $q->where('interviewer_id', $interview->interviewer_id)->orWhere('Applicant_id', $interview->Applicant_id))
             ->whereIn('Status', ['Pending Review', 'Invitation Sent', 'Slot Booked'])
             ->get();
         foreach ($others as $other) {
@@ -1891,7 +1919,7 @@ class ApplicantsController extends Controller
 
 
         if (!$resort_details) {
-            return response()->json(['error' => 'Resort not found'], 404);
+            return response()->json(['error' => 'Organization not found'], 404);
         }
         $ApplicantID  =   base64_decode($request->ApplicantID);
         $applicantstatusid = $request->applicantstatusid;
@@ -1949,6 +1977,22 @@ class ApplicantsController extends Controller
         $finalRoundRank = Common::getFinalRoundRank($vacancyRank);
         $positionRounds = Common::getInterviewRoundsForPosition($vacancyRank);
 
+        // TA audit H4 (rule 3): only the pipeline steps, only from the applicant's current (latest) status row and
+        // only in order. Offer/contract statuses are written by their own endpoints and the candidate's reply.
+        $current = $ApplicantWiseStatus->status;
+        $isLatestRow = (int) ApplicantWiseStatus::where('Applicant_id', $applicant->id)->max('id') === (int) $ApplicantWiseStatus->id;
+        $allowed = match (true) {
+            !$isLatestRow, in_array($current, ['Rejected', 'Contract Accepted'], true) => [],
+            (int) $ApplicantWiseStatus->As_ApprovedBy === 0 => ['Sortlisted', 'Rejected'],
+            $current === 'Sortlisted' => ['Round', 'Rejected'],
+            $current === 'Round' => ['Complete', 'Rejected'],
+            $current === 'Complete' => (int) $ApplicantWiseStatus->As_ApprovedBy === (int) $finalRoundRank ? ['Selected', 'Rejected'] : ['Round', 'Rejected'],
+            default => ['Rejected'],   // Selected / offer / contract stages: HR may still reject
+        };
+        if (!in_array($Rank, $allowed, true)) {
+            return response()->json(['success' => false, 'message' => 'This step is not allowed from the applicant\'s current stage (' . ($current ?: 'none') . ').'], 422);
+        }
+
         // Determine Approved_By dynamically from interviewRound
         if ($interviewRound == "HRShortlisted") {
             $Approved_By = 3; // Always HR rank for HR shortlisting
@@ -1962,6 +2006,26 @@ class ApplicantsController extends Controller
                     $Approved_By = (int) $rankKey;
                     break;
                 }
+            }
+        }
+
+        // H4: a round is completed by its own round, and the next round is exactly the one after it (no skipping).
+        $roundKeys = array_map('intval', array_keys($positionRounds));
+        if ($Rank === 'Complete' && (int) $Approved_By !== (int) $ApplicantWiseStatus->As_ApprovedBy) {
+            return response()->json(['success' => false, 'message' => 'Only the current interview round can be completed.'], 422);
+        }
+        // Reviewer: from Sortlisted only the round that row is waiting for (the sidebar's rule), never a later one.
+        if ($Rank === 'Round' && $current === 'Sortlisted') {
+            $expected = in_array((int) $ApplicantWiseStatus->As_ApprovedBy, $roundKeys, true)
+                ? (int) $ApplicantWiseStatus->As_ApprovedBy : ($roundKeys[0] ?? null);
+            if ($expected !== null && (int) $Approved_By !== $expected) {
+                return response()->json(['success' => false, 'message' => 'Interview rounds must be held in order.'], 422);
+            }
+        }
+        if ($Rank === 'Round' && $current === 'Complete') {
+            $idx = array_search((int) $ApplicantWiseStatus->As_ApprovedBy, $roundKeys, true);
+            if ($idx === false || ($roundKeys[$idx + 1] ?? null) !== (int) $Approved_By) {
+                return response()->json(['success' => false, 'message' => 'The next interview round must follow the one just completed.'], 422);
             }
         }
 
@@ -2180,39 +2244,25 @@ class ApplicantsController extends Controller
         if ($guard = $this->requireHrAccess()) return $guard;
         $id = base64_decode($request->base64_id);
 
-        DB::beginTransaction();
-        try
-        {
-            $Applicant_form_data = Applicant_form_data::where('resort_id', $this->resort->resort_id)->find($id);
-            if (!$Applicant_form_data) {
-                DB::rollBack();
-                return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
-            }
-            $Applicant_form_data->delete();
-                DB::table('applicant_form_job_assessment')::where('applicant_form_id',$Applicant_form_data->id)->delete();
-                DB::table('applicant_inter_view_details')::where('Applicant_id',$Applicant_form_data->id)->delete();
-                DB::table('applicant_languages')::where('applicant_form_id',$Applicant_form_data->id)->delete();
-                DB::table('education_applicant_form')::where('Applicant_id',$Applicant_form_data->id)->delete();
-                DB::table('work_experience_applicant_form')::where('applicant_form_id',$Applicant_form_data->id)->delete();
-
-                DB::commit();
+        // TA audit H8: the old body called DB::table(...)::where() (a PHP error), so nobody could be removed.
+        $Applicant_form_data = Applicant_form_data::where('resort_id', $this->resort->resort_id)->find($id);
+        if (!$Applicant_form_data) {
+            return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
+        }
+        // Rule 6 (H7): a hired applicant's offer and contract stay as the hiring record.
+        if (\App\Services\TalentAcquisition\ApplicantData::isHired($Applicant_form_data->id)) {
+            return response()->json(['success' => false, 'message' => 'This applicant was hired, so their record cannot be deleted.'], 422);
+        }
+        try {
+            \App\Services\TalentAcquisition\ApplicantData::deleteApplicant($Applicant_form_data);
             return response()->json([
                 'success' => true,
                 'message' => 'Applicant successfully removed from the Talent Pool!..',
-
             ]);
+        } catch (\Exception $e) {
+            \Log::emergency("destoryApplicant: " . $e->getMessage() . " Line: " . $e->getLine());
+            return response()->json(['success' => false, 'message' => 'Failed to remove the applicant.'], 500);
         }
-        catch (\Exception $e)
-        {
-            DB::rollBack();
-            \Log::emergency("File: " . $e->getFile());
-            \Log::emergency("Line: " . $e->getLine());
-            \Log::emergency("Message: " . $e->getMessage());
-            return response()->json(['error' => 'Failed to Upload  data'], 500);
-        }
-
-
-
     }
 
     public function GetDateclickWiseUpcomingInterview(Request $request)
@@ -2581,11 +2631,10 @@ class ApplicantsController extends Controller
             // plain whereIn() never matches NULL, so those legitimately-
             // unscoped rows silently vanished for every non-full-access
             // user, not just the cross-department ones this was meant to
-            // block. orWhereNull keeps the security fix while still
-            // showing applicants nobody's actually scoped away from anyone.
-            $Applicant_form_data1->where(function ($q) use ($scopedDeptIds) {
-                $q->whereIn('t5.dept_id', $scopedDeptIds)->orWhereNull('t5.dept_id');
-            });
+            // block. (Since TA audit M9 those rows are HR/GM only.)
+            // TA audit M9: applicants outside any department (no vacancy/position) are HR/GM only — this branch
+            // runs only for scoped users, so they see their own departments' applicants and nothing else.
+            $Applicant_form_data1->whereIn('t5.dept_id', $scopedDeptIds);
         }
 
         // Apply filters
@@ -2766,7 +2815,11 @@ class ApplicantsController extends Controller
                     WHERE Applicant_id = applicant_form_data.id
                 )');
         })
-        ->leftJoin('work_experience_applicant_form as t3', 't3.id', '=', 'applicant_form_data.id')
+        // TA audit M8: the applicant's own latest job (was joined on t3.id = applicant id, i.e. someone else's row).
+        ->leftJoin('work_experience_applicant_form as t3', function ($join) {
+            $join->on('t3.applicant_form_id', '=', 'applicant_form_data.id')
+                ->whereRaw('t3.id = (SELECT MAX(id) FROM work_experience_applicant_form WHERE applicant_form_id = applicant_form_data.id)');
+        })
         ->leftJoin('countries as t2', 't2.id', '=', 'applicant_form_data.country')
         ->leftJoin('vacancies as t4', 't4.id', '=', 'applicant_form_data.Parent_v_id')
         ->leftJoin('resort_positions as t5', 't5.id', '=', 't4.position')
@@ -2820,11 +2873,10 @@ class ApplicantsController extends Controller
             // plain whereIn() never matches NULL, so those legitimately-
             // unscoped rows silently vanished for every non-full-access
             // user, not just the cross-department ones this was meant to
-            // block. orWhereNull keeps the security fix while still
-            // showing applicants nobody's actually scoped away from anyone.
-            $Applicant_form_data1->where(function ($q) use ($scopedDeptIds) {
-                $q->whereIn('t5.dept_id', $scopedDeptIds)->orWhereNull('t5.dept_id');
-            });
+            // block. (Since TA audit M9 those rows are HR/GM only.)
+            // TA audit M9: applicants outside any department (no vacancy/position) are HR/GM only — this branch
+            // runs only for scoped users, so they see their own departments' applicants and nothing else.
+            $Applicant_form_data1->whereIn('t5.dept_id', $scopedDeptIds);
         }
 
         if (!empty($searchTerm)) {
@@ -3111,10 +3163,6 @@ class ApplicantsController extends Controller
             abort(404, 'No files found!');
         }
 
-        $storageDriver = config('settings.storage_driver');
-        $diskName = $storageDriver === 'local' ? 'local' : ($storageDriver === 'wasabi' ? 'wasabi' : 's3');
-        $disk = \Illuminate\Support\Facades\Storage::disk($diskName);
-
         $candidateName = trim($applicant->first_name . ' ' . $applicant->last_name) ?: 'Candidate';
         $position = $applicant->position_title ?: 'Application';
         $zipName = Str::slug($candidateName . ' ' . $position) . '.zip';
@@ -3132,10 +3180,11 @@ class ApplicantsController extends Controller
         $usedNames = [];
         $addedCount = 0;
         foreach ($entries as $entry) {
-            if (!$disk->exists($entry['path'])) {
+            $bytes = \App\Helpers\StorageHelper::bytes($entry['path']);
+            if ($bytes === null) {
                 continue;
             }
-            $extension = pathinfo($entry['path'], PATHINFO_EXTENSION) ?: 'pdf';
+            $extension = pathinfo(preg_replace('/\.enc$/', '', $entry['path']), PATHINFO_EXTENSION) ?: 'pdf';
             $name = $entry['label'] . '.' . $extension;
             // Avoid collisions (e.g. two "Other Document" entries sharing a
             // label after slugging isn't an issue here since labels are
@@ -3146,7 +3195,7 @@ class ApplicantsController extends Controller
             } else {
                 $usedNames[$name] = 1;
             }
-            $zip->addFromString($name, $disk->get($entry['path']));
+            $zip->addFromString($name, $bytes);
             $addedCount++;
         }
         $zip->close();
@@ -3329,6 +3378,21 @@ class ApplicantsController extends Controller
         return $tempDocx;
     }
 
+    /**
+     * TA audit H5 (rule 3): null when the posted status row is the applicant's current (latest) one and in one of
+     * $allowed; otherwise the reason to refuse. A Rejected applicant gets nothing further.
+     */
+    private function stageRefusal(int $applicantId, $statusId, array $allowed): ?string
+    {
+        $latest = ApplicantWiseStatus::where('Applicant_id', $applicantId)->orderByDesc('id')->first();
+        if (!$latest || (int) $latest->id !== (int) $statusId) {
+            return 'This applicant has moved on since this screen was loaded. Refresh and try again.';
+        }
+        return in_array($latest->status, $allowed, true)
+            ? null
+            : 'This step is not allowed from the applicant\'s current stage (' . ($latest->status ?: 'none') . ').';
+    }
+
     public function sendOfferLetter(Request $request)
     {
         if ($guard = $this->requireHrAccess()) return $guard;
@@ -3355,6 +3419,10 @@ class ApplicantsController extends Controller
         // The status row written below must be this applicant's (it was any id, any resort).
         if (!ApplicantWiseStatus::where('id', $applicant_status_id)->where('Applicant_id', $applicant->id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Applicant status not found.'], 404);
+        }
+        // TA audit H5 (rule 3): an offer only follows Selected (or replaces an offer still waiting), on the current row.
+        if ($why = $this->stageRefusal($applicant->id, $applicant_status_id, ['Selected', 'Offer Letter Sent'])) {
+            return response()->json(['success' => false, 'message' => $why], 422);
         }
 
         DB::beginTransaction();
@@ -3407,6 +3475,7 @@ class ApplicantsController extends Controller
                 $fileBytes = $file->get();
                 $filePath = ApplicantOfferContract::storeFile($resort_id, 'offer_letter', (int) $applicant_id, $fileBytes, $fileExt);
             } else {
+                DB::rollBack();   // TA audit L3
                 return response()->json(['success' => false, 'message' => 'No template configured and no file uploaded. Please configure a template in TA Configuration or upload a PDF.'], 422);
             }
 
@@ -3474,7 +3543,11 @@ class ApplicantsController extends Controller
         } catch (\Exception $e) {
             DB::rollBack();
             \Log::emergency("sendOfferLetter error: " . $e->getMessage());
-            return response()->json(['success' => false, 'message' => 'Failed to send offer letter: ' . $e->getMessage()], 500);
+            // TA audit L3: no orphan encrypted file when the mail or the save failed, and no raw error to the browser.
+            if (!empty($filePath)) {
+                try { \App\Helpers\StorageHelper::delete($filePath); } catch (\Throwable $ignored) {}
+            }
+            return response()->json(['success' => false, 'message' => 'Failed to send the offer letter. Please try again or contact support.'], 500);
         }
     }
 
@@ -3510,6 +3583,14 @@ class ApplicantsController extends Controller
         $vacancyPosition = Vacancies::where('id', $applicant->Parent_v_id)->where('Resort_id', $resort_id)->value('position');
         if (!Common::canAssignToPosition($vacancyPosition)) {
             return response()->json(['success' => false, 'message' => 'Only the HR head or the master admin can send a contract for an HR position.'], 403);
+        }
+        // TA audit H5 (rule 3): a contract only follows an accepted offer (or replaces a contract still waiting).
+        if ($why = $this->stageRefusal($applicant->id, $applicant_status_id, ['Offer Letter Accepted', 'Contract Sent'])) {
+            return response()->json(['success' => false, 'message' => $why], 422);
+        }
+        // TA audit C2 (rule 4): the contract salary is the saved Salary Allocation; none = no contract.
+        if (!ApplicantSalaryAllocation::where('applicant_id', $applicant->id)->where('resort_id', $resort_id)->where('basic_salary', '>', 0)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Save the Salary Allocation for this applicant before sending the contract.'], 422);
         }
 
         DB::beginTransaction();
@@ -3561,6 +3642,7 @@ class ApplicantsController extends Controller
                 $fileBytes = $file->get();
                 $filePath = ApplicantOfferContract::storeFile($resort_id, 'contract', (int) $applicant_id, $fileBytes, $fileExt);
             } else {
+                DB::rollBack();   // TA audit L3
                 return response()->json(['success' => false, 'message' => 'No template configured and no file uploaded. Please configure a template in TA Configuration or upload a PDF.'], 422);
             }
 
@@ -3626,7 +3708,11 @@ class ApplicantsController extends Controller
         } catch (\Exception $e) {
             DB::rollBack();
             \Log::emergency("sendContract error: " . $e->getMessage());
-            return response()->json(['success' => false, 'message' => 'Failed to send contract: ' . $e->getMessage()], 500);
+            // TA audit L3: no orphan encrypted file when the mail or the save failed, and no raw error to the browser.
+            if (!empty($filePath)) {
+                try { \App\Helpers\StorageHelper::delete($filePath); } catch (\Throwable $ignored) {}
+            }
+            return response()->json(['success' => false, 'message' => 'Failed to send the contract. Please try again or contact support.'], 500);
         }
     }
 
@@ -3643,7 +3729,7 @@ class ApplicantsController extends Controller
         if ($guard = $this->requireHrAccess()) return $guard;
         $validator = Validator::make($request->all(), [
             'applicant_id' => 'required',
-            'consent_expiry_date' => 'required|date',
+            'consent_expiry_date' => 'required|date|after:today',   // TA audit L4
         ]);
 
         if ($validator->fails()) {
@@ -3654,6 +3740,10 @@ class ApplicantsController extends Controller
         $applicant = Applicant_form_data::where('resort_id', $this->resort->resort_id)->find($applicant_id);
         if (!$applicant) {
             return response()->json(['success' => false, 'message' => 'Applicant not found.'], 404);
+        }
+        // TA audit C1 (rule 5): a refusal is final — a new request must not reset it to pending.
+        if ($applicant->consent_status === 'rejected' || $applicant->data_purged_at) {
+            return response()->json(['success' => false, 'message' => 'This applicant refused consent; their data is being removed and cannot be kept.'], 422);
         }
 
         $token = Str::uuid()->toString();
@@ -3783,17 +3873,14 @@ class ApplicantsController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized.'], 403);
         }
 
-        DB::beginTransaction();
+        // Rule 6 (TA audit H7): a hired applicant cannot be deleted; anyone else goes with their stored files.
+        if (\App\Services\TalentAcquisition\ApplicantData::isHired($applicant->id)) {
+            return response()->json(['success' => false, 'message' => 'This applicant was hired, so their record cannot be deleted.'], 422);
+        }
         try {
-            ApplicantWiseStatus::where('Applicant_id', $applicant_id)->delete();
-            ApplicantInterViewDetails::where('Applicant_id', $applicant_id)->delete();
-            ApplicantOfferContract::where('applicant_id', $applicant_id)->delete();
-            $applicant->delete();
-
-            DB::commit();
+            \App\Services\TalentAcquisition\ApplicantData::deleteApplicant($applicant);
             return response()->json(['success' => true, 'message' => 'Applicant deleted successfully!']);
         } catch (\Exception $e) {
-            DB::rollBack();
             \Log::emergency("Delete talent pool applicant error: " . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'Failed to delete applicant.'], 500);
         }

@@ -10,6 +10,7 @@ use URL;
 use Auth;
 use Carbon\Carbon;
 use App\Helpers\Common;
+use App\Services\CaseDeadlines;
 use App\Models\GrievanceCategory;
 use App\Models\GrivanceSubmissionModel;
 use App\Models\GrievanceNonRetaliation;
@@ -76,21 +77,10 @@ class DashboardController extends Controller
         $pendingCases = $pendingGrievance + $pendingDisciplinary;
         $closedCases  = $resolvedCase;
 
-        // Expired Offense — any open case (grievance OR disciplinary) older
-        // than 30 days. Disciplinary uses created_at as the filing date.
-        $expiredGrievance = $cases
-            ->whereNotIn('status', ['resolved', 'rejected'])
-            ->filter(function ($c) {
-                return $c->Grivance_date_time
-                    && Carbon::parse($c->Grivance_date_time)->lt(Carbon::now()->subDays(30));
-            })->count();
-        $expiredDisciplinary = $disciplinary
-            ->filter(function ($d) {
-                $st = strtolower((string) $d->status);
-                if (in_array($st, ['resolved', 'rejected'], true)) return false;
-                return $d->created_at && Carbon::parse($d->created_at)->lt(Carbon::now()->subDays(30));
-            })->count();
-        $expiredOffense = $expiredGrievance + $expiredDisciplinary;
+        // Expired Offense — open cases (grievance or disciplinary) past their due date: the dates the daily reminder,
+        // the lists' Overdue badge and the timelines below use (N3).
+        $slaMap = CaseDeadlines::days((int) $resort_id);
+        $expiredOffense = $cases->concat($disciplinary)->filter(fn ($c) => CaseDeadlines::isOverdue($c, $slaMap))->count();
 
         $DelegatedCases   = $cases->where('Assigned', 'Yes')->count();
         $PendingApprovals = $cases->where('SentToGM', 'Yes')->where('Gm_Decision', 'Pending')->count();
@@ -125,11 +115,8 @@ class DashboardController extends Controller
         // Latest 3 active cases for the "Case Timelines" panel — union of
         // grievance + disciplinary so the panel doesn't sit empty when a
         // resort only has disciplinary cases (and vice versa).
-        // Deadline = filed_at + N days, where N comes from the resort's
-        // grivance_resoultion_time_line_models row (per-priority SLA).
-        // For disciplinary, the row's own Expiry_date wins when it's a
-        // real date; otherwise we fall back to the same priority SLA.
-        $slaMap = $this->resolveSlaMap($resort_id);
+        // Deadline = CaseDeadlines (Settings days per priority). A disciplinary case's Expiry_date is how long the
+        // action stays valid, not when the case is due.
 
         $grievanceTimelines = GrivanceSubmissionModel::with('category')
             ->where('resort_id', $resort_id)
@@ -138,10 +125,9 @@ class DashboardController extends Controller
             ->limit(5)
             ->get()
             ->map(function ($c) use ($slaMap) {
-                $filed = $c->Grivance_date_time ? Carbon::parse($c->Grivance_date_time) : ($c->created_at ?? null);
+                $filed = CaseDeadlines::start($c);
                 if (!$filed) return null;
-                $filed = $filed instanceof Carbon ? $filed : Carbon::parse($filed);
-                $deadline = $this->slaDeadline($filed, $c->Priority, $slaMap);
+                $deadline = CaseDeadlines::due($c, $slaMap);
                 return [
                     'name'         => 'Grievance — ' . (optional($c->category)->Category_Name ?? 'Untitled'),
                     'filed_date'   => $filed->format('d M Y'),
@@ -159,9 +145,9 @@ class DashboardController extends Controller
             ->limit(5)
             ->get()
             ->map(function ($d) use ($slaMap) {
-                $filed = $d->created_at instanceof Carbon ? $d->created_at : ($d->created_at ? Carbon::parse($d->created_at) : null);
+                $filed = CaseDeadlines::start($d);
                 if (!$filed) return null;
-                $deadline = $this->disciplinaryDeadline($filed, $d->Priority, $d->Expiry_date, $slaMap);
+                $deadline = CaseDeadlines::due($d, $slaMap);
                 $catName  = optional($d->category)->DisciplinaryCategoryName ?? 'Untitled';
                 $offence  = optional($d->offence)->OffensesName;
                 $label    = 'Disciplinary — ' . $catName . ($offence ? ' (' . $offence . ')' : '');
@@ -315,22 +301,14 @@ class DashboardController extends Controller
         $openCases    = $openGrievance + $openDisciplinary;
         $pendingCases = $pendingGrievance + $pendingDisciplinary;
         $closedCases  = $resolvedCase;
-        $expiredOffense = $cases
-                ->whereNotIn('status', ['resolved', 'rejected'])
-                ->filter(fn($c) => $c->Grivance_date_time && Carbon::parse($c->Grivance_date_time)->lt(Carbon::now()->subDays(30)))
-                ->count()
-            + $disciplinary
-                ->filter(function ($d) {
-                    $st = strtolower((string) $d->status);
-                    if (in_array($st, ['resolved', 'rejected'], true)) return false;
-                    return $d->created_at && Carbon::parse($d->created_at)->lt(Carbon::now()->subDays(30));
-                })->count();
+        // Expired Offense — open cases (grievance or disciplinary) past their due date: the dates the daily reminder,
+        // the lists' Overdue badge and the timelines below use (N3).
+        $slaMap = CaseDeadlines::days((int) $resort_id);
+        $expiredOffense = $cases->concat($disciplinary)->filter(fn ($c) => CaseDeadlines::isOverdue($c, $slaMap))->count();
 
         $DelegatedCases   = $cases->where('Assigned', 'Yes')->count();
         $PendingApprovals = $cases->where('SentToGM', 'Yes')->where('Gm_Decision', 'Pending')->count();
-        $retaliationReports = GrievanceNonRetaliation::where('resort_id', $resort_id)
-            ->when($deptId, fn($q) => $q->where('Dept_id', $deptId))
-            ->count();
+        $retaliationReports = GrievanceNonRetaliation::where('resort_id', $resort_id)->count(); // settings table, no department
 
         // See the HR_Dashobard() confidential-cases comment above — same fix.
         $confidentialCases   = $cases->whereIn('Grivance_Submission_Type', ['Yes', 'No']);
@@ -349,7 +327,6 @@ class DashboardController extends Controller
         // HOD/EXCOM Case Timelines — union of grievance + disciplinary
         // restricted to the dept's own employees so the panel matches
         // the rest of this dashboard's scope. Same SLA source as HR.
-        $slaMap = $this->resolveSlaMap($resort_id);
 
         $grievanceTimelines = $grievanceQuery->with('category')
             ->whereNotIn('status', ['resolved', 'rejected'])
@@ -357,10 +334,9 @@ class DashboardController extends Controller
             ->limit(5)
             ->get()
             ->map(function ($c) use ($slaMap) {
-                $filed = $c->Grivance_date_time ? Carbon::parse($c->Grivance_date_time) : ($c->created_at ?? null);
+                $filed = CaseDeadlines::start($c);
                 if (!$filed) return null;
-                $filed = $filed instanceof Carbon ? $filed : Carbon::parse($filed);
-                $deadline = $this->slaDeadline($filed, $c->Priority, $slaMap);
+                $deadline = CaseDeadlines::due($c, $slaMap);
                 return [
                     'name'         => 'Grievance — ' . (optional($c->category)->Category_Name ?? 'Untitled'),
                     'filed_date'   => $filed->format('d M Y'),
@@ -377,9 +353,9 @@ class DashboardController extends Controller
             ->limit(5)
             ->get()
             ->map(function ($d) use ($slaMap) {
-                $filed = $d->created_at instanceof Carbon ? $d->created_at : ($d->created_at ? Carbon::parse($d->created_at) : null);
+                $filed = CaseDeadlines::start($d);
                 if (!$filed) return null;
-                $deadline = $this->disciplinaryDeadline($filed, $d->Priority, $d->Expiry_date, $slaMap);
+                $deadline = CaseDeadlines::due($d, $slaMap);
                 $catName  = optional($d->category)->DisciplinaryCategoryName ?? 'Untitled';
                 $offence  = optional($d->offence)->OffensesName;
                 return [
@@ -517,6 +493,7 @@ class DashboardController extends Controller
 
         $generatedAt = \Carbon\Carbon::parse($cached['generated_at']);
         $insights = $cached['insights'];
+        $insights = \App\Helpers\Common::applyDashboardAi($insights); // AI text stored by the queued job, if done
         $insights['_meta'] = [
             'generated_at'   => $generatedAt,
             'can_regenerate' => (int) $generatedAt->diffInHours($now, true) >= $cooldownHours,
@@ -579,28 +556,13 @@ class DashboardController extends Controller
 
         // --- Card 2: SLA compliance & overdue ----------------------------------
         try {
-            $slaMap = $this->resolveSlaMap((int) $resortId);
-            $overdue = 0; $dueSoon = 0; $openCount = 0;
-            $grievances = GrivanceSubmissionModel::where('resort_id', $resortId)->get(['status', 'Priority', 'Grivance_date_time', 'created_at']);
-            foreach ($grievances as $c) {
-                if (in_array(strtolower((string) $c->status), $closedStatuses, true)) continue;
-                $openCount++;
-                $filed = $c->Grivance_date_time ? \Carbon\Carbon::parse($c->Grivance_date_time) : ($c->created_at ? \Carbon\Carbon::parse($c->created_at) : null);
-                if (!$filed) continue;
-                $deadline = $this->slaDeadline($filed, $c->Priority, $slaMap);
-                if ($deadline->lt($now)) $overdue++;
-                elseif ($deadline->lte($now->copy()->addDays(3))) $dueSoon++;
-            }
-            $disc = \App\Models\disciplinarySubmit::where('resort_id', $resortId)->get(['status', 'Priority', 'Expiry_date', 'created_at']);
-            foreach ($disc as $d) {
-                if (in_array(strtolower((string) $d->status), $closedStatuses, true)) continue;
-                $openCount++;
-                $filed = $d->created_at ? \Carbon\Carbon::parse($d->created_at) : null;
-                if (!$filed) continue;
-                $deadline = $this->disciplinaryDeadline($filed, $d->Priority, $d->Expiry_date, $slaMap);
-                if ($deadline->lt($now)) $overdue++;
-                elseif ($deadline->lte($now->copy()->addDays(3))) $dueSoon++;
-            }
+            $slaMap = CaseDeadlines::days((int) $resortId);
+            $open = GrivanceSubmissionModel::where('resort_id', $resortId)->whereNotIn('status', $closedStatuses)->get(['id', 'status', 'Priority', 'created_at'])
+                ->concat(\App\Models\disciplinarySubmit::where('resort_id', $resortId)->whereNotIn('status', $closedStatuses)->get(['id', 'status', 'Priority', 'created_at', 'approval_decided_at']));
+            $openCount = $open->count();
+            $overdue = $open->filter(fn ($c) => CaseDeadlines::isOverdue($c, $slaMap))->count();
+            $dueSoon = $open->filter(fn ($c) => !CaseDeadlines::isOverdue($c, $slaMap)
+                && CaseDeadlines::due($c, $slaMap)?->lte($now->copy()->addDays(3)))->count();
             $durations = [];
             foreach (GrivanceSubmissionModel::where('resort_id', $resortId)->where('status', 'resolved')->get(['created_at', 'updated_at']) as $c) {
                 if ($c->created_at && $c->updated_at) $durations[] = (int) \Carbon\Carbon::parse($c->created_at)->diffInDays(\Carbon\Carbon::parse($c->updated_at), true);
@@ -674,47 +636,6 @@ class DashboardController extends Controller
         );
 
         return $insights;
-    }
-
-    /**
-     * Per-resort SLA in days, keyed by Priority. Source of truth is
-     * grivance_resoultion_time_line_models (one row per resort). Returns
-     * sane defaults (High 7 / Medium 14 / Low 28) when the resort hasn't
-     * configured one yet, so the timeline panel always shows something.
-     */
-    private function resolveSlaMap(int $resort_id): array
-    {
-        $row = DB::table('grivance_resoultion_time_line_models')
-            ->where('resort_id', $resort_id)
-            ->first();
-
-        return [
-            'High'   => (int) ($row->HighPriority   ?? 7),
-            'Medium' => (int) ($row->MediumPriority ?? 14),
-            'Low'    => (int) ($row->LowPriority    ?? 28),
-        ];
-    }
-
-    private function slaDeadline(Carbon $filed, ?string $priority, array $slaMap): Carbon
-    {
-        $days = $slaMap[$priority ?? 'Medium'] ?? $slaMap['Medium'];
-        return (clone $filed)->addDays(max(1, $days));
-    }
-
-    /**
-     * Disciplinary deadline. Prefers the row's own Expiry_date when it's a
-     * real date; falls back to the priority-based SLA otherwise (older
-     * rows without Expiry_date set, or '0000-00-00').
-     */
-    private function disciplinaryDeadline(Carbon $filed, ?string $priority, $expiry, array $slaMap): Carbon
-    {
-        if ($expiry && $expiry !== '0000-00-00' && $expiry !== '0000-00-00 00:00:00') {
-            try {
-                $dt = $expiry instanceof Carbon ? $expiry : Carbon::parse($expiry);
-                if ($dt->year > 1) return $dt;
-            } catch (\Exception $e) { /* fall through to SLA */ }
-        }
-        return $this->slaDeadline($filed, $priority, $slaMap);
     }
 
     private function progressPct(Carbon $filed, Carbon $deadline): int

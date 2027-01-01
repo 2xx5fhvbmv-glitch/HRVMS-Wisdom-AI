@@ -67,7 +67,7 @@ class Handler extends ExceptionHandler
             if (!$user || !$user->is_master_admin || $user->GetEmployee) {
                 return null;
             }
-            $message = 'This page works for employees only. As the resort admin, set up the structure and page access — your HR Director then works in the modules.';
+            $message = 'This page works for employees only. As the organization admin, set up the structure and page access — your HR Director then works in the modules.';
             return $request->expectsJson() || $request->ajax()
                 ? response()->json(['success' => false, 'message' => $message, 'msg' => $message], 403)
                 : redirect()->route('resort.Page.Permission', ['notice' => 'employee-only']);

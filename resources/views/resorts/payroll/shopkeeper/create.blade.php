@@ -67,7 +67,7 @@
                             @php
                                 $skParts = preg_split('/\s+/', trim($shopkeeper->name));
                                 $skInitials = strtoupper(($skParts[0][0] ?? '') . (isset($skParts[1]) ? $skParts[1][0] : '')) ?: '?';
-                                $skPhoto = !empty($shopkeeper->profile_photo) ? asset(config('settings.ShopkeeperProfile_folder') . '/' . $shopkeeper->profile_photo) : null;
+                                $skPhoto = !empty($shopkeeper->profile_photo) ? $shopkeeper->profilePhotoUrl() : null;
                             @endphp
                             <tr>
                                 <td class="sk-idx">{{ $index + 1 }}</td>

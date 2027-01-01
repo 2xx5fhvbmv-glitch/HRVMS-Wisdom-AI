@@ -46,6 +46,11 @@ return [
     | every push notification with no visible error beyond an FCM 401 in the
     | log. Routing through config() here fixes that regardless of caching.
     */
+    // Mobile push driver: fcm (default) | null | log (on-prem without Google — see docs/on-prem-install.md).
+    'push' => [
+        'driver' => env('PUSH_DRIVER', 'fcm'),
+    ],
+
     'fcm' => [
         'project_id' => env('FCM_PROJECT_ID'),
         'service_account_email' => env('FCM_SERVICE_ACCOUNT_EMAIL'),
@@ -61,7 +66,8 @@ return [
     */
     'openrouter' => [
         'key'      => env('OPENROUTER_API_KEY'),
-        'model'    => env('OPENROUTER_MODEL', 'meta-llama/llama-3.3-70b-instruct'),
+        // No default (Wisdom AI owner rule 7): set OPENROUTER_MODEL=anthropic/claude-haiku-5.5; Wisdom AI refuses when it is empty.
+        'model'    => env('OPENROUTER_MODEL'),
         'base_url' => env('OPENROUTER_BASE_URL', 'https://openrouter.ai/api/v1'),
         'max_tokens' => (int) env('OPENROUTER_MAX_TOKENS', 2000),   // answers with tables need ~1-2k; 800 cut them off
         // Hidden reasoning budget for reasoning models (low | medium | high; empty = provider default).
@@ -69,6 +75,34 @@ return [
         // Vision/PDF-capable model for in-app visa document extraction
         // (replaces the external PaddleOCR service). Must accept PDF/image input.
         'vision_model' => env('OPENROUTER_VISION_MODEL', 'google/gemini-2.5-flash'),
+        // Model tiering (App\Services\Ai\AiModels::for($task)): small/fast model for extraction, classification and
+        // routine drafting, the heavier one only for synthesis. 'standard' = 'model' above, 'vision' = 'vision_model'
+        // above; 'fast' falls back to 'model' while OPENROUTER_MODEL_FAST is unset, so nothing changes until it is set.
+        'tiers' => [
+            'fast' => env('OPENROUTER_MODEL_FAST'),
+        ],
+        'tasks' => [
+            'visa.extract'          => 'vision',
+            'ta.applicant_summary'  => 'fast',
+            'data_setup.mapping'    => 'fast',
+            'wisdom.chat'           => 'standard',
+            // Wave C applied AI (App\Services\Ai\AiComplete)
+            'visa.forecast_narrative' => 'fast',
+            'visa.xpat_filter'      => 'fast',
+            'visa.receipt_read'     => 'vision',
+            'leave.ticket_read'     => 'vision',
+            'leave.seasonal_summary' => 'fast',
+            'leave.risk_brief'      => 'fast',
+            'files.classify'        => 'vision',
+            'onboarding.concierge'  => 'fast',   // Wave D: employee onboarding Q&A (decision 4: cheap, policy-only)
+            'payroll.commentary'    => 'fast',
+            'people.workforce_health' => 'fast',
+            'people.exit_letter'    => 'standard',
+            // Wave C part 2b (compliance / support)
+            'compliance.top_risks'  => 'fast',
+            'support.triage'        => 'fast',
+            'support.handoff_summary' => 'fast',
+        ],
     ],
 
     /*
@@ -131,7 +165,8 @@ return [
         'max_in_flight' => 2,
         // Monthly AI spend cap per resort in USD (resorts.wisdom_monthly_budget
         // overrides). Null = no cap. Alert mail goes out at 80%.
-        'resort_monthly_budget' => env('WISDOM_RESORT_MONTHLY_BUDGET'),
+        // USD per organization per month (owner rule 4); a per-organization value in the admin console overrides it.
+        'resort_monthly_budget' => env('WISDOM_RESORT_MONTHLY_BUDGET', 10),
         'budget_alert_email'    => env('WISDOM_BUDGET_ALERT_EMAIL'),
     ],
     // Browser-side Maps JS key (public by design — restrict it to the app's domains in Google Cloud).

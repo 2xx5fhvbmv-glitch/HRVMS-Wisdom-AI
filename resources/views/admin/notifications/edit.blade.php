@@ -120,10 +120,10 @@
                 
                 <div class="col-sm-3">
                     <div class="form-group">
-                        <label>Resorts <span class="red-mark">*</span></label>
+                        <label>Organizations <span class="red-mark">*</span></label>
                         <select name="resorts[]" id="resorts" class="select-2-gen form-control" data-parsley-errors-container="#div-resorts" required multiple>
                             <option disabled>Select a value</option>
-                            <option value="all">All Resorts</option> <!-- Add this option for 'All Resorts' -->
+                            <option value="all">All Organizations</option> <!-- Add this option for 'All Resorts' -->
                             @foreach($resorts as $resort)
                                 <option value="{{ $resort->id }}" @if(in_array($resort->id, $data->resorts->pluck('id')->toArray() ?? [])) selected @endif>{{ $resort->resort_name }}</option>
                             @endforeach

@@ -18,7 +18,7 @@ class Payroll extends Model
      * API\PayrollController and Resorts\Payroll\PayslipController — filters on this one list.
      */
     const PAYSLIP_STATUSES = ['locked'];
-    protected $fillable = ['resort_id','payroll_category','start_date', 'end_date', 'status' ,'total_payroll','total_employees','draft_date','payment_date','city_ledger_file','payroll_unit'];
+    protected $fillable = ['resort_id','payroll_category','start_date', 'end_date', 'status' ,'total_payroll','total_employees','draft_date','payment_date','city_ledger_file','payroll_unit','fx_rate','fx_currency'];
 
     public static function boot(){
         parent::boot();
@@ -47,6 +47,12 @@ class Payroll extends Model
         return Carbon::parse($value)->setTimezone($timezone)->format($format);
       }
     }  
+
+    /** What one unit of this run's figures is worth in MVR, at the run's own rate. */
+    public function mvrPerUnit(float $liveRate = 15.42): float
+    {
+        return $this->fx_currency === 'MVR' ? 1.0 : ((float) $this->fx_rate ?: $liveRate);
+    }
 
     public function timeAndAttendances()
     {

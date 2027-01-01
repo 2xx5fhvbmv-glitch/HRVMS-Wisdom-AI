@@ -21,6 +21,11 @@ class BonusConfigController extends Controller
     public function index()
     {
         if (!$this->resort) return abort(403, 'Unauthorized');
+        // Rule 9: the bonus page is visible only to HR, the GM and heads.
+        $rank = (int) optional($this->resort->GetEmployee)->rank;
+        if (!Common::hasFullDataAccess() && !in_array($rank, [1, 2, 8], true)) {
+            return abort(403, 'Only HR, the GM and heads can view bonus settings.');
+        }
 
         $page_title = 'Bonus Configuration';
         $resort_id  = $this->resort->resort_id;
@@ -62,9 +67,11 @@ class BonusConfigController extends Controller
 
         $validator = Validator::make($request->all(), [
             'rank'             => 'required|integer',
-            'bonus_percentage' => 'nullable|numeric|min:0|max:1000',
-            'month'            => 'nullable|string|max:20',
-            'year'             => 'nullable|integer|min:2000|max:2100',
+            'bonus_percentage' => 'required|numeric|between:0,100',
+            'month'            => ['required', \Illuminate\Validation\Rule::in(['January','February','March','April','May','June','July','August','September','October','November','December'])],
+            'year'             => 'required|integer|min:2000|max:2100',
+        ], [
+            'month.in' => 'Please pick a month from the list.',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'errors' => $validator->errors()], 422);

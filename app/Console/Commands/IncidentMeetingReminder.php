@@ -77,6 +77,9 @@ class IncidentMeetingReminder extends Command
                 $shouldSendReminder = $today === $reminderDate->toDateString();
             }
 
+            // QA 18-L3: also remind on the day of the meeting.
+            $shouldSendReminder = $shouldSendReminder || $today === $meetingDate->toDateString();
+
             if ($shouldSendReminder) {
                 $this->info("Sending reminder for meeting ID {$meeting->id} scheduled on {$meetingDate->toDateString()}");
 

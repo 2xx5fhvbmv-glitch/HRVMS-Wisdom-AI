@@ -172,6 +172,7 @@ class DashboardController extends Controller
 
         $generatedAt = \Carbon\Carbon::parse($cached['generated_at']);
         $insights = $cached['insights'];
+        $insights = \App\Helpers\Common::applyDashboardAi($insights); // AI text stored by the queued job, if done
         $insights['_meta'] = [
             'generated_at'   => $generatedAt,
             'can_regenerate' => (int) $generatedAt->diffInHours($now, true) >= $cooldownHours,
@@ -1041,14 +1042,14 @@ class DashboardController extends Controller
             })
             ->join('incidents_investigation as ii', 'incidents.id', '=', 'ii.incident_id')
             ->where('incidents.resort_id', $this->resort->resort_id)
-            ->select('ii.id', 'incidents.incident_name', 'ii.preventive_measures', 'ii.updated_at');
+            ->select('ii.id', 'incidents.incident_name', 'incidents.preventive_measures', 'ii.updated_at', 'ii.created_at');
     
             // Optional: Apply search filter
             if ($request->has('searchTerm') && !empty($request->searchTerm)) {
                 $searchTerm = $request->searchTerm;
                 $query->where(function ($q) use ($searchTerm) {
                     $q->where('incidents.incident_name', 'like', "%$searchTerm%")
-                      ->orWhere('ii.preventive_measures', 'like', "%$searchTerm%");
+                      ->orWhere('incidents.preventive_measures', 'like', "%$searchTerm%");
                 });
             }
                 
@@ -1059,6 +1060,8 @@ class DashboardController extends Controller
                 ->make(true);
         }
     
-        return view('resorts.incident.incident.preventive_measures');
+        $page_title = 'Preventive Measures List';
+        $dataRoute = 'incident.hod.preventive'; // the HOD's own department only
+        return view('resorts.incident.incident.preventive_measures', compact('page_title', 'dataRoute'));
     }
 }

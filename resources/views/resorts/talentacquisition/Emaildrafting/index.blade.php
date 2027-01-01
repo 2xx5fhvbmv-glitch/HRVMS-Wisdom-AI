@@ -108,7 +108,7 @@
                         <ul>
                             <li><code class="insert-placeholder" data-placeholder="@{{candidate_name}}">@{{candidate_name}}</code> - The name of the candidate</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{position_title}}">@{{position_title}}</code> - The position title</li>
-                            <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the resort</li>
+                            <li><code class="insert-placeholder" data-placeholder="@{{resort_name}}">@{{resort_name}}</code> - The name of the organization</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{interview_type}}">@{{interview_type}}</code> - The user's interview type</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{interview_date}}">@{{interview_date}}</code> - The user's interview date</li>
                             <li><code class="insert-placeholder" data-placeholder="@{{interview_time}}">@{{interview_time}}</code> - The user's interview time</li>

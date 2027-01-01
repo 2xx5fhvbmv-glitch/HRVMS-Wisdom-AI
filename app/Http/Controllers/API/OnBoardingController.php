@@ -87,17 +87,13 @@ class OnBoardingController extends Controller
             $EmployeeItineraries->pickup_employee_phone     =   $pickupEmployee->personal_phone ?? '';
             $EmployeeItineraries->pickup_employee_profile   =   $pickupEmployee ? Common::getResortUserPicture($pickupEmployee->Admin_Parent_id) : '';
             $pickupSelfiImage                               =   Employee::where('id', $EmployeeItineraries->pickup_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
-            $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$pickupSelfiImage?->Emp_id;
-            $EmployeeItineraries->pick_up_view_selfie_image =   asset('/' . $dynamic_path . '/' . $pickupSelfiImage?->selfie_image)  ?? '';
+            $EmployeeItineraries->pick_up_view_selfie_image =   $this->selfieUrl($pickupSelfiImage?->selfie_image);
             $EmployeeItineraries->medical_employee_name     =   $medicalEmployee ? "{$medicalEmployee->first_name} {$medicalEmployee->last_name}" : '';
             $EmployeeItineraries->medical_employee_phone    =   $medicalEmployee->personal_phone ?? '';
             $EmployeeItineraries->medical_employee_profile  =   $medicalEmployee ? Common::getResortUserPicture($medicalEmployee->Admin_Parent_id) : '';
 
             $medicalEmpSelfiImage                           =   Employee::where('id', $EmployeeItineraries->accompany_medical_employee_id)->where('resort_id', $this->resort_id)->select('selfie_image','Emp_id')->first();
-            $employeeSelfiePath                             =   config('settings.employeeSelfie');
-            $dynamic_path                                   =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$medicalEmpSelfiImage?->Emp_id;
-            $EmployeeItineraries->medical_view_selfie_image =   asset('/' . $dynamic_path . '/' . $medicalEmpSelfiImage?->selfie_image)  ?? '';
+            $EmployeeItineraries->medical_view_selfie_image =   $this->selfieUrl($medicalEmpSelfiImage?->selfie_image);
 
             // Extracted into shared private helpers — reused as-is by the
             // dedicated Employee-Accommodation and Employee-Key-Contacts
@@ -133,6 +129,8 @@ class OnBoardingController extends Controller
             // but was never called from this, the main dashboard.
             $EmployeeItineraries->download_all               =   $this->resolveItineraryDownloads($EmployeeItineraries);
             $EmployeeItineraries->facility_tour_categories_image  =   $this->resolveFacilityTourCategories();
+            // W4: track (expat/local), skipped steps, readiness, team directory, roommates, do's & don'ts, pickup chat.
+            $EmployeeItineraries->onboarding_track           =   \App\Services\OnboardingService::pack($employee);
 
             return response()->json([
                 'success'                                   => true,
@@ -146,6 +144,54 @@ class OnBoardingController extends Controller
             \Log::error($e->getMessage());
             return response()->json(['success' => false, 'message' => 'Server error'], 500);
         }
+    }
+
+    /**
+     * Onboarding concierge (decision 4): the new hire asks a question, answered only from their onboarding pack and
+     * the resort's Company Policies; otherwise "please ask HR". Own employee only, needs an onboarding itinerary.
+     */
+    public function concierge(Request $request)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $request->validate(['question' => 'required|string|min:3|max:500']);
+        $employee = $this->user->GetEmployee;
+        if (!$employee || !\App\Services\OnboardingService::itinerary($employee)) {
+            return response()->json(['success' => false, 'message' => 'Onboarding data not found'], 404);
+        }
+        return response()->json(['success' => true, 'data' => \App\Services\OnboardingConcierge::ask($employee, (string) $request->question)]);
+    }
+
+    /** Opt-in from the concierge's "ask HR" reply: an HR ticket with the exchange as transcript (+ handoff summary). */
+    public function conciergeSendToHr(Request $request)
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $request->validate(['question' => 'required|string|min:3|max:500']);
+        $employee = $this->user->GetEmployee;
+        if (!$employee || !\App\Services\OnboardingService::itinerary($employee)) {
+            return response()->json(['success' => false, 'message' => 'Onboarding data not found'], 404);
+        }
+        $id = \App\Services\OnboardingConcierge::sendToHr($employee, (string) $request->question);
+        return response()->json(['success' => true, 'message' => 'Sent to HR.', 'ticket_id' => $id], 201);
+    }
+
+    /**
+     * W4 onboarding track for the caller (own employee only): expat/local, skipped steps, readiness, team directory
+     * with photos, roommates, do's & don'ts (expat), pickup chat.
+     */
+    public function onboardingTrack()
+    {
+        if (!Auth::guard('api')->check()) {
+            return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+        }
+        $employee = $this->user->GetEmployee;
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
+        }
+        return response()->json(['success' => true, 'data' => \App\Services\OnboardingService::pack($employee)]);
     }
 
     /**
@@ -456,13 +502,7 @@ class OnBoardingController extends Controller
 
                 $name                                   =   $user ? $user->first_name . ' ' . $user->last_name : '';
                 $profile_picture                        =   $user ? Common::getResortUserPicture($user->Admin_Parent_id) : '';
-                $employeeSelfiePath                     =   config('settings.employeeSelfie');
-                $dynamic_path                           =   $employeeSelfiePath . '/' . $this->user->resort->resort_id.'/'.$user->Emp_id;
-                $pickUpViewSelfieImage                  =   '';
-                
-                if ($user->selfie_image != null || $user->selfie_image != '') {
-                    $pickUpViewSelfieImage              =   asset('/' . $dynamic_path . '/' . $user->selfie_image);
-                }
+                $pickUpViewSelfieImage                  =   $this->selfieUrl($user?->selfie_image);   // audit M6 L3
 
                 // Pickup Task — was gated on arrival_date >= today, so a
                 // still-Pending (never actioned) task whose date had simply
@@ -575,6 +615,12 @@ class OnBoardingController extends Controller
             }
 
             $statusMap = ['approve' => 'Approved', 'reject' => 'Rejected', 'complete' => 'Completed'];
+            // Audit M6 L4: Pending -> Approved / Rejected, then Approved -> Completed only.
+            $current = $itinerary->{$statusColumn} ?: 'Pending';
+            $allowed = ['Pending' => ['approve', 'reject'], 'Approved' => ['complete']];
+            if (!in_array($request->action, $allowed[$current] ?? [], true)) {
+                return response()->json(['success' => false, 'message' => "This task is {$current}; it cannot be " . $statusMap[$request->action] . ' now.'], 422);
+            }
             $itinerary->{$statusColumn} = $statusMap[$request->action];
             $itinerary->save();
 
@@ -702,6 +748,22 @@ class OnBoardingController extends Controller
         
     }
 
+    /**
+     * Audit M6 L3: the selfie link comes from the stored file (File Management child file,
+     * through StorageHelper via Common::GetAWSFile), not an asset() path of an old folder layout.
+     */
+    private function selfieUrl($stored): string
+    {
+        if (empty($stored)) {
+            return '';
+        }
+        $file = json_decode((string) $stored, true);
+        if (is_array($file) && !empty($file['Child_id'])) {
+            return (string) (Common::GetAWSFile($file['Child_id'], $this->resort_id)['NewURLshow'] ?? '');
+        }
+        return \App\Helpers\StorageHelper::exists((string) $stored) ? (string) \App\Helpers\StorageHelper::temporaryUrl((string) $stored) : '';
+    }
+
     public function sendSelfiImage(Request $request)
     {
         if (!Auth::guard('api')->check()) {
@@ -729,19 +791,17 @@ class OnBoardingController extends Controller
                 // "Undefined variable" error before ever reaching AWS.
                 $status     =   Common::AWSEmployeeFileUpload($this->resort_id,$file, $employee->Emp_id,$SubFolder,true);
 
-                if ($status['status'] == false) {
+                // Audit M6 L3: no file id = a failed upload ($filePath was undefined, a 500).
+                if ($status['status'] == false || empty($status['Chil_file_id'])) {
                     return response()->json([
                         'success'   =>  false, 
                         'message'   =>  'File upload failed: ' . ($status['msg'] ?? 'Unknown error')
                     ], 400);
-                } else {
-                    if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id'])) {
-                        $filename   =   $file->getClientOriginalName();
-                        $filePath   =   ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                    }
                 }
-                
-                $storeSelfie->selfie_image = $filePath;
+                $filePath   =   ['Filename' => $file->getClientOriginalName(), 'Child_id' => $status['Chil_file_id']];
+
+                // Stored as JSON (the column is text, an array could not be saved); read back by selfieUrl().
+                $storeSelfie->selfie_image = json_encode($filePath);
                 $storeSelfie->save();
 
                 // Identity-verification content — HR needs to know it's
@@ -1365,8 +1425,8 @@ class OnBoardingController extends Controller
             $addItem($itinerary->arrival_date, $itinerary->arrival_time, 'Airport Pickup', $itinerary->pickup_status, 'entry_pass_file');
             $addItem($itinerary->arrival_date, $itinerary->arrival_time, 'Hotel Drop (' . $itinerary->hotel_name . ')', null, 'flight_ticket_file');
             $addItem($itinerary->domestic_flight_date, $itinerary->domestic_departure_time, 'Domestic Flight', null, 'domestic_flight_ticket');
-            $addItem($itinerary->speedboat_date, $itinerary->speedboat_departure_time, 'Resort Transportation (Speedboat)', null);
-            $addItem($itinerary->seaplane_date, $itinerary->seaplane_departure_time, 'Resort Transportation (Seaplane)', null);
+            $addItem($itinerary->speedboat_date, $itinerary->speedboat_departure_time, 'Organization Transportation (Speedboat)', null);
+            $addItem($itinerary->seaplane_date, $itinerary->seaplane_departure_time, 'Organization Transportation (Seaplane)', null);
             $addItem($itinerary->medical_date, $itinerary->approx_time, 'Work Permit Medical (' . $itinerary->medical_type . ')', $itinerary->medical_escort_status);
 
             $meetings = EmployeeItinerariesMeeting::where('employee_itinerary_id', $itinerary->id)->get();

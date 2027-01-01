@@ -73,7 +73,7 @@ class PositionConfigController extends Controller
                     ->where('employee_category', $request->employee_category),
             ],
         ], [
-            'dept_id.exists' => 'That department does not belong to your resort.',
+            'dept_id.exists' => 'That department does not belong to your organization.',
             'section_id.exists' => 'That section does not belong to the chosen department.',
             'position_title.unique' => 'This position already exists for this department and category.',
         ]);

@@ -634,18 +634,15 @@ class ResortModulePagesSeeder extends Seeder
               "type"            => "normal",
               "place_order"     => "4"
             ],
-           // "Permission" submenu hidden — feature not in current scope.
-           // The route + controller still exist; re-enable by uncommenting
-           // and running the matching down() in
-           // 2026_05_10_225514_hide_file_manage_permission_submenu.
-           // [
-           //   "page_name"       => "Permission",
-           //   "Module_Id"       => "16",
-           //   "internal_route"  => "FileManage.Permission",
-           //   "TypeOfPage"      => "InsideOfMenu",
-           //   "type"            => "normal",
-           //   "place_order"     => "3"
-           // ],
+           // FM M4 (rule 8): re-enabled for the HR head (migration 2026_12_31_1002_reenable_file_permission_page).
+           [
+              "page_name"       => "Permission",
+              "Module_Id"       => "16",
+              "internal_route"  => "FileManage.Permission",
+              "TypeOfPage"      => "InsideOfMenu",
+              "type"            => "normal",
+              "place_order"     => "3"
+           ],
            [
               "page_name"       => "Employees Documents",
               "Module_Id"       => "16",
@@ -1013,6 +1010,14 @@ class ResortModulePagesSeeder extends Seeder
                 "TypeOfPage"      => "InsideOfMenu",
                 "type"            => "normal",
                 "place_order"     => "3"
+              ],
+            [   // F6, live DBs: 2026_12_16_160100_add_my_tasks_menu_page
+                "page_name"       => "My Tasks",
+                "Module_Id"       => "4",
+                "internal_route"  => "resort.tasks.index",
+                "TypeOfPage"      => "InsideOfMenu",
+                "type"            => "normal",
+                "place_order"     => "2"
               ]
         ];
 

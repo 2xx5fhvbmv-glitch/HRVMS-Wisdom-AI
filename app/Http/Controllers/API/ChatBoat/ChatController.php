@@ -34,6 +34,9 @@ class ChatController extends Controller
 // for sender_id and type_id (receiver_id) in the Conversation table.
 // Therefore, we are using the ResortAdmin table's ID to retrieve the employee details.
 
+     /** Receipts of the chat list's last messages, loaded once by index(). */
+     private $lastReceipts;
+
      public function index(Request $request){
      
           $resort = $this->resort;
@@ -61,41 +64,30 @@ class ChatController extends Controller
               // loaded on every panel open, so it pays the same N+1 cost.
               $pictures = Common::getResortUserPicturesBatch($chatWithEmp->pluck('id')->all());
 
+              // Module 15 L4: last message and unread count for every person in one grouped query each (was 3 per row).
+              $lastIdByPartner = (clone $mine)
+                         ->selectRaw('CASE WHEN sender_id = ? THEN type_id ELSE sender_id END AS partner, MAX(id) AS mid', [$resort->id])
+                         ->groupBy('partner')->pluck('mid', 'partner');
+              $unreadByPartner = ChatMessageRead::where('chat_message_read.user_id', $resort->id)
+                         ->where('chat_message_read.status', 'Unread')
+                         ->join('conversation as c', 'c.id', '=', 'chat_message_read.conversation_id')
+                         ->whereNull('c.deleted_at')
+                         ->where('c.resort_id', $resort->resort_id)->where('c.type', 'individual')->where('c.type_id', $resort->id)
+                         ->groupBy('c.sender_id')->selectRaw('c.sender_id, COUNT(*) AS n')->pluck('n', 'c.sender_id');
+
               $chatWithEmp = $chatWithEmp
-                         ->map(function ($ResortAdmin) use ($resort, $pictures) {
-
-                              // Correctly group the conditions for the last message query
-                              // The last message between the caller and this person, either direction — never their chats with others.
-                              $lastMessage = Conversation::where('resort_id', $resort->resort_id)
-                                   ->where('type', 'individual')
-                                   ->where(function ($q) use ($ResortAdmin, $resort) {
-                                        $q->where(fn ($x) => $x->where('sender_id', $resort->id)->where('type_id', $ResortAdmin->id))
-                                          ->orWhere(fn ($x) => $x->where('sender_id', $ResortAdmin->id)->where('type_id', $resort->id));
-                                   })
-                                   ->latest('created_at')->latest('id')
-                                   ->first();
-
-                              // Correct unread count query
-                              $unreadCount = ChatMessageRead::where('user_id', $resort->id)
-                                   ->where('status', 'Unread')
-                                   ->whereHas('conversation', function ($query) use ($resort, $ResortAdmin) {
-                                        $query->where('resort_id', $resort->resort_id)
-                                             ->where('type', 'individual')
-                                             ->where('sender_id',$ResortAdmin->id)
-                                             ->where('type_id', $resort->id);
-                                   })->count();
-
-                              $last = $this->lastMessagePayload($lastMessage, $resort);
+                         ->map(function ($ResortAdmin) use ($pictures, $lastIdByPartner, $unreadByPartner) {
+                              $unreadCount = (int) ($unreadByPartner[$ResortAdmin->id] ?? 0);
+                              // last_msg / last_message_time / last_message are filled below, once the
+                              // last messages of every chat (people and groups) are loaded in one query.
                               return [
+                                   '_mid' => $lastIdByPartner[$ResortAdmin->id] ?? 0,
                                    'id' => $ResortAdmin->id,
                                    'name' => $ResortAdmin->first_name . ' ' . $ResortAdmin->last_name,
                                    'last_seen' => $ResortAdmin->updated_at,
                                    'last_seen_at' => $ResortAdmin->last_seen_at ? Carbon::parse($ResortAdmin->last_seen_at)->toIso8601String() : null,
                                    'profile' => $pictures[$ResortAdmin->id] ?? Common::getResortUserPicture($ResortAdmin->id),
                                    'gender' => $ResortAdmin->gender,
-                                   'last_msg' => $this->lastMessagePreview($last),
-                                   'last_message_time' => optional($lastMessage)->created_at,
-                                   'last_message' => $last,
                                    'unread_count' => $unreadCount,
                                    'type' => 'individual',
                               ];
@@ -112,22 +104,36 @@ class ChatController extends Controller
                $creators = ResortAdmin::where('resort_id', $resort->resort_id)
                       ->whereIn('id', $groups->pluck('created_by')->filter()->unique())
                       ->get()->keyBy('id');
+               // Module 15 L4 + H3: one grouped query each; the last message is the newest since the caller joined.
+               $lastIdByGroup = Conversation::where('conversation.resort_id', $resort->resort_id)
+                      ->where('conversation.type', 'group')
+                      ->join('chat_group_member as m', fn ($j) => $j->on('m.chat_group_id', '=', 'conversation.type_id')
+                           ->where('m.user_id', $resort->id)->whereNull('m.deleted_at'))
+                      ->whereColumn('conversation.created_at', '>=', 'm.joined_at')
+                      ->groupBy('conversation.type_id')
+                      ->selectRaw('conversation.type_id, MAX(conversation.id) AS mid')->pluck('mid', 'conversation.type_id');
+               $unreadByGroup = ChatMessageRead::where('chat_message_read.user_id', $resort->id)
+                      ->where('chat_message_read.status', 'Unread')
+                      ->join('conversation as c', 'c.id', '=', 'chat_message_read.conversation_id')
+                      ->whereNull('c.deleted_at')
+                      ->where('c.resort_id', $resort->resort_id)->where('c.type', 'group')->where('c.sender_id', '!=', $resort->id)
+                      ->whereIn('c.type_id', $groups->pluck('id'))
+                      ->groupBy('c.type_id')->selectRaw('c.type_id, COUNT(*) AS n')->pluck('n', 'c.type_id');
+               $lastMessages = Conversation::whereIn('id', $lastIdByPartner->values()->merge($lastIdByGroup->values())->all())->get()->keyBy('id');
+               // Receipts of every last message in one query (lastMessagePayload used to run one per row).
+               $this->lastReceipts = ChatMessageRead::whereIn('conversation_id', $lastMessages->keys())->get(['conversation_id', 'status', 'delivered_at'])->groupBy('conversation_id');
+               $chatWithEmp = $chatWithEmp->map(function ($row) use ($resort, $lastMessages) {
+                      $m = $lastMessages[$row['_mid']] ?? null;
+                      $row['last_message'] = $this->lastMessagePayload($m, $resort);
+                      $row['last_msg'] = $this->lastMessagePreview($row['last_message']);
+                      $row['last_message_time'] = optional($m)->created_at;
+                      unset($row['_mid']);
+                      return $row;
+               });
                $chatInGroups = $groups
-                      ->map(function ($group) use ($resort, $creators) {
-                               $lastMessage = Conversation::where('resort_id', $resort->resort_id)
-                                      ->where('type', 'group')
-                                      ->where('type_id', $group->id)
-                                      ->latest('created_at')->latest('id')
-                                      ->first();
-
-                                   $unreadCount = ChatMessageRead::where('user_id', $resort->id)
-                                        ->where('status', 'Unread')
-                                        ->whereHas('conversation', function ($query) use ($resort, $group) {
-                                             $query->where('resort_id', $resort->resort_id)
-                                                  ->where('type', 'group')
-                                                  ->where('sender_id','!=',$resort->id)
-                                                  ->where('type_id', $group->id);
-                                        })->count();
+                      ->map(function ($group) use ($resort, $creators, $lastMessages, $lastIdByGroup, $unreadByGroup) {
+                               $lastMessage = $lastMessages[$lastIdByGroup[$group->id] ?? 0] ?? null;
+                               $unreadCount = (int) ($unreadByGroup[$group->id] ?? 0);
 
                               $last = $this->lastMessagePayload($lastMessage, $resort);
                               return [
@@ -186,7 +192,7 @@ class ChatController extends Controller
                'sender_id' => (int) $m->sender_id,
                'created_at' => optional($m->created_at)->toIso8601String(),
                'read_status' => $mine
-                    ? ConversationController::receiptStatus(ChatMessageRead::where('conversation_id', $m->id)->get(['status', 'delivered_at']))['read_status']
+                    ? ConversationController::receiptStatus($this->lastReceipts->get($m->id, collect()))['read_status']
                     : null,
           ];
      }
@@ -211,7 +217,8 @@ class ChatController extends Controller
           // One-to-one chat is unrestricted for every user regardless of
           // department, position, rank, or reporting line (Chat Module spec
           // §2/§14) — department scoping only applies to group creation.
-          $employees = Employee::where('resort_id', $resort->resort_id);
+          // Module 15 M1 (rule 6): only people still working here can be picked.
+          $employees = Employee::where('resort_id', $resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES);
 
                $employees->with('resortAdmin',function($query) use ($resort) {
                     $query->where('id','!=' ,$resort->id);
@@ -338,9 +345,11 @@ class ChatController extends Controller
           }
           try {
                DB::beginTransaction();
-               $conversation = Conversation::where('type', 'group')
-                    ->where('type_id', $group->id)
-                    ->delete();
+               $messages = Conversation::where('resort_id', $resort->resort_id)->where('type', 'group')->where('type_id', $group->id);
+               // Module 15 L3: the per-recipient receipts go with the messages. Attachments stay: they are
+               // filed in the sender's File Management folder (AWSEmployeeFileUpload), which owns them.
+               ChatMessageRead::whereIn('conversation_id', (clone $messages)->pluck('id'))->delete();
+               $messages->delete();
 
                $group->groupMembers()->delete();
                $group->delete();
@@ -375,6 +384,7 @@ class ChatController extends Controller
                $permission = $this->resolveChatGroupPermission($resort);
 
                $newMemberList = Employee::where('resort_id', $resort->resort_id)
+                    ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES) // Module 15 M1
                     ->when(!$permission['unrestricted'], fn($q) => $q->where('Dept_id', $permission['dept_id']))
                     ->with('resortAdmin',function($query) use ($resort, $members) {
                          $query->whereNotIn('id', $members);
@@ -576,6 +586,7 @@ class ChatController extends Controller
           }
 
           $employees = Employee::where('resort_id', $resort->resort_id)
+               ->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES) // Module 15 M1
                ->when(!$permission['unrestricted'], fn($q) => $q->where('Dept_id', $permission['dept_id']))
                ->with('resortAdmin', fn($query) => $query->where('id', '!=', $resort->id))
                ->get();

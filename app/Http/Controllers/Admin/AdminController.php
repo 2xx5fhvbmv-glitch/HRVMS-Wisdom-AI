@@ -213,6 +213,16 @@ class AdminController extends Controller
   public function store(Request $request)
   {
     $this->assertAssignableRole($request->input('role_id'));
+    // QA M3-L2: same password rule as change password, plus name and a unique email (was only the DB's unique key).
+    $v = \Validator::make($request->all(), [
+      'first_name' => 'required|string|max:255',
+      'last_name' => 'nullable|string|max:255',
+      'email' => 'required|email|max:255|unique:admins,email',
+      'password' => ['required', 'confirmed', \Illuminate\Validation\Rules\Password::min(12)->mixedCase()->numbers()->uncompromised()],
+    ]);
+    if ($v->fails()) {
+      return response()->json(['success' => false, 'msg' => $v->errors()->first()]);
+    }
     try {
       $input = $request->except(['_token']);
       if (Auth::guard('admin')->user()->type !== 'super') {

@@ -78,6 +78,9 @@ class SurveyController extends Controller
      * results (including Confidential names) but never able to
      * create/edit/delete/publish a survey.
      */
+    /** Survey rule 3: Anonymous answers stay hidden until this many people have answered. */
+    private const ANONYMOUS_MIN_RESPONSES = 5;
+
     private function isSurveyManager(): bool
     {
         if (!$this->resort) return false;
@@ -87,7 +90,57 @@ class SurveyController extends Controller
         $emp = $this->resort->GetEmployee ?? null;
         if (!$emp) return false;
 
-        return (int) ($emp->rank ?? 0) === 3; // Rank 3 = HR only.
+        // Survey rule 1 (H1): the HR Director (EXCOM, rank 1) and HR Head (HOD, rank 2) of the HR
+        // department manage surveys. Other HR staff and the GM only read results.
+        return in_array((int) ($emp->rank ?? 0), [1, 2], true) && Common::isHRDepartment($emp->Dept_id ?? null);
+    }
+
+    /**
+     * Rule 6 checklist for publishing (M2/N3): the first missing item, or null. A draft only needs a title.
+     * $empIds are the participants already cut to the organization.
+     */
+    private function publishChecklistError(Request $request, array $empIds): ?string
+    {
+        if (trim((string) $request->survey_title) === '') {
+            return 'Please enter a survey title.';
+        }
+        if ($request->Status !== 'Publish') {
+            return null;
+        }
+        try {
+            $start = Carbon::createFromFormat('!d/m/Y', (string) $request->startDate);
+            $end = Carbon::createFromFormat('!d/m/Y', (string) $request->endDate);
+        } catch (\Throwable $e) {
+            return 'Please choose a start date and an end date.';
+        }
+        if ($start->lt(Carbon::today())) {
+            return 'The start date cannot be in the past.';
+        }
+        if ($end->lt($start)) {
+            return 'The end date cannot be before the start date.';
+        }
+        $count = 0;
+        foreach ((array) $request->AddQuestion as $type => $questions) {
+            foreach ((array) $questions as $qIndex => $texts) {
+                foreach ((array) $texts as $text) {
+                    if (trim((string) $text) === '') {
+                        return 'Every question needs its text.';
+                    }
+                    $count++;
+                    $options = $type === 'multiple' ? ($request->CheckBoxOption[$qIndex] ?? []) : ($type === 'radio' ? ($request->RadioOption[$qIndex] ?? []) : null);
+                    if ($options !== null && count(array_filter(array_map('trim', (array) $options), 'strlen')) < 2) {
+                        return 'Every choice question needs at least 2 options.';
+                    }
+                }
+            }
+        }
+        if ($count === 0) {
+            return 'Please add at least one question.';
+        }
+        if (empty($empIds)) {
+            return 'Please select at least one participant.';
+        }
+        return null;
     }
 
     /**
@@ -115,6 +168,10 @@ class SurveyController extends Controller
     }
     public function index()
     {
+        // Survey rule 1: only the HR Director / HR Head (and the master admin) get the create form.
+        if (!$this->isSurveyManager()) {
+            return abort(403, 'Only the HR Director and HR Head can create surveys.');
+        }
         $emp = Employee::join('resort_admins as t1', "t1.id", "=", "employees.Admin_Parent_id")
                             ->join('resort_positions as t2', "t2.id", "=", "employees.Position_id")
                             ->select(
@@ -155,6 +212,9 @@ class SurveyController extends Controller
     {
         if (Common::checkRouteWisePermission('Survey.Surveylist', config('settings.resort_permissions.create')) == false) {
             return abort(403, 'Unauthorized access');
+        }
+        if (!$this->isSurveyManager()) {
+            return abort(403, 'Only the HR Director and HR Head can edit surveys.');
         }
 
         $rawId = base64_decode($id);
@@ -242,6 +302,9 @@ class SurveyController extends Controller
 
         $request->validate([
             'survey_privacy_type' => 'required|in:Neutral,Confidential,Anonymous',
+            // H5 / rule 7: only the real statuses — a survey is saved as a draft or published.
+            'Status' => 'required|in:SaveAsDraft,Publish',
+            'survey_title' => 'required|string|max:191',
         ]);
 
         $rawId = base64_decode($id);
@@ -282,6 +345,7 @@ class SurveyController extends Controller
             if (empty($Emp_id) && $request->selectParticipants === 'Everyone') {
                 $Emp_id = Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
                     ->where('ra.resort_id', $this->resort->resort_id)
+                    ->where('employees.status', 'Active') // rule 6: "Everyone" = active employees
                     ->pluck('employees.id')
                     ->map(fn($eid) => base64_encode($eid))
                     ->values()
@@ -300,6 +364,10 @@ class SurveyController extends Controller
             if (empty($Emp_id)) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'Please select at least one participant.'], 422);
+            }
+            if ($checklist = $this->publishChecklistError($request, $Emp_id)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $checklist], 422);
             }
 
             $survey->update([
@@ -456,6 +524,9 @@ class SurveyController extends Controller
 
         $request->validate([
             'survey_privacy_type' => 'required|in:Neutral,Confidential,Anonymous',
+            // H5 / rule 7: only the real statuses — a survey is saved as a draft or published.
+            'Status' => 'required|in:SaveAsDraft,Publish',
+            'survey_title' => 'required|string|max:191',
         ]);
 
         DB::beginTransaction();
@@ -484,6 +555,7 @@ class SurveyController extends Controller
                 if (empty($Emp_id) && $request->selectParticipants === 'Everyone') {
                     $Emp_id = Employee::join('resort_admins as ra', 'ra.id', '=', 'employees.Admin_Parent_id')
                         ->where('ra.resort_id', $this->resort->resort_id)
+                        ->where('employees.status', 'Active') // rule 6: "Everyone" = active employees
                         ->pluck('employees.id')
                         ->map(fn($id) => base64_encode($id))
                         ->values()
@@ -502,6 +574,10 @@ class SurveyController extends Controller
                 if (empty($Emp_id)) {
                     DB::rollBack();
                     return response()->json(['success' => false, 'message' => 'Please select at least one participant.'], 422);
+                }
+                if ($checklist = $this->publishChecklistError($request, $Emp_id)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => $checklist], 422);
                 }
 
                 $survey =ParentSurvey::create(["resort_id"=>$this->resort->resort_id,
@@ -580,6 +656,11 @@ class SurveyController extends Controller
                     }
                     SurveyEmployee::create(["Emp_id" => $employeeId, "Parent_survey_id" => (int) $survey->id]);
 
+                    // H4 / rule 5: a draft is silent; participants are told when HR publishes.
+                    if ($request->Status !== 'Publish') {
+                        continue;
+                    }
+
                     try {
                         event(new ResortNotificationEvent(Common::nofitication(
                             $this->resort->resort_id,
@@ -644,17 +725,18 @@ class SurveyController extends Controller
 
         $id = base64_decode($id);
 
-        $parent = ParentSurvey::join("resort_admins as t2","t2.id","=","parent_surveys.created_by")
-                                ->join('employees as t1',"t1.Admin_Parent_id","=","t2.id")
-                             
+        // M4: LEFT joins — a survey created by the master admin (no employee row) must open.
+        $parent = ParentSurvey::leftJoin("resort_admins as t2","t2.id","=","parent_surveys.created_by")
                                 ->where("parent_surveys.id",$id)
                                 ->where("parent_surveys.resort_id",$this->resort->resort_id)
                                 ->first(['parent_surveys.*','t2.first_name','t2.last_name','t2.id as ParentId'] );
                                  if (!$parent) {
                                      return abort(404, 'Survey not found.');
                                  }
-                                 $parent->EmployeeName = ucfirst($parent->first_name . ' ' .  $parent->last_name);
-                                 $parent->profileImg = Common::getResortUserPicture($parent->Parentid);
+                                 $parent->EmployeeName = trim($parent->first_name . ' ' . $parent->last_name) !== '' ? ucfirst($parent->first_name . ' ' .  $parent->last_name) : 'Master admin';
+                                 $parent->profileImg = Common::getResortUserPicture($parent->ParentId);
+                                 // H5 / rule 7: once answered, the survey cannot go back to Draft.
+                                 $parent->has_answers = SurveyResult::where('Parent_survey_id', $parent->id)->exists();
 
 
         $Question  =     SurveyQuestion::where("Parent_survey_id",$id)->get();                             
@@ -704,8 +786,9 @@ class SurveyController extends Controller
                         ->orwhere('survey_privacy_type', 'LIKE', "%$search%");
                         
                         if ($searchDate) {
-                            $query->orWhereRaw("STR_TO_DATE(Start_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"])
-                                  ->orWhereRaw("STR_TO_DATE(End_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"]);
+                            // L2: the columns hold Y-m-d dates.
+                            $query->orWhereDate('Start_date', $searchDate)
+                                  ->orWhereDate('End_date', $searchDate);
                         } else {
                             $query->orWhere('Start_date', 'LIKE', "%$search%")
                                   ->orWhere('End_date', 'LIKE', "%$search%");
@@ -807,6 +890,11 @@ class SurveyController extends Controller
                 DB::rollBack();
                 return response()->json(['error' => 'Survey not found.'], 404);
             }
+            // H5 / rule 7: a survey with answers is never deleted — HR can close it instead.
+            if (SurveyResult::where('Parent_survey_id', $survey->id)->exists()) {
+                DB::rollBack();
+                return response()->json(['error' => 'This survey already has answers and cannot be deleted. Close it instead.', 'message' => 'This survey already has answers and cannot be deleted. Close it instead.'], 422);
+            }
             $participantIds = SurveyEmployee::where("Parent_survey_id",$id)->pluck('Emp_id')->all();
             $survey->delete();
             SurveyQuestion::where("Parent_survey_id",$id)->delete();
@@ -848,6 +936,9 @@ class SurveyController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized access'], 403);
         }
 
+        // H5 / rule 7: only the real statuses.
+        $request->validate(['status' => 'required|in:SaveAsDraft,Publish,Complete']);
+
         $id = base64_decode($request->id);
         $status = $request->status;
         DB::beginTransaction();
@@ -859,6 +950,26 @@ class SurveyController extends Controller
                if (!$survey) {
                    DB::rollBack();
                    return response()->json(['success' => false, 'message' => 'Survey not found.'], 404);
+               }
+               $hasAnswers = SurveyResult::where('Parent_survey_id', $survey->id)->exists();
+               if ($status === 'SaveAsDraft' && $hasAnswers) {
+                   DB::rollBack();
+                   return response()->json(['success' => false, 'message' => 'This survey already has answers and cannot go back to Draft.'], 422);
+               }
+               if ($status === 'Publish' && $survey->Status === 'SaveAsDraft') {
+                   // Rule 6 checklist on publish, from what the draft holds.
+                   $missing = null;
+                   if (trim((string) $survey->Surevey_title) === '') $missing = 'Please enter a survey title.';
+                   elseif (!$survey->Start_date || !$survey->End_date || $survey->End_date < $survey->Start_date) $missing = 'The end date cannot be before the start date.';
+                   elseif ($survey->Start_date < Carbon::today()->toDateString()) $missing = 'The start date is in the past. Edit the draft first.';
+                   elseif (!SurveyQuestion::where('Parent_survey_id', $survey->id)->exists()) $missing = 'Please add at least one question.';
+                   elseif (SurveyQuestion::where('Parent_survey_id', $survey->id)->whereIn('Question_Type', ['Single-Choice', 'Multi-Choice'])->get()
+                       ->contains(fn ($q) => count(json_decode((string) $q->Total_Option_Json, true) ?: []) < 2)) $missing = 'Every choice question needs at least 2 options.';
+                   elseif (!SurveyEmployee::where('Parent_survey_id', $survey->id)->exists()) $missing = 'Please select at least one participant.';
+                   if ($missing) {
+                       DB::rollBack();
+                       return response()->json(['success' => false, 'message' => $missing], 422);
+                   }
                }
                $survey->Status = $status;
                $survey->save();
@@ -991,8 +1102,9 @@ class SurveyController extends Controller
                         $query->where('Surevey_title', 'LIKE', "%$search%")
                                 ->orwhere('survey_privacy_type', 'LIKE', "%$search%"); 
                         if ($searchDate) {
-                            $query->orWhereRaw("STR_TO_DATE(Start_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"])
-                                  ->orWhereRaw("STR_TO_DATE(End_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"]);
+                            // L2: the columns hold Y-m-d dates.
+                            $query->orWhereDate('Start_date', $searchDate)
+                                  ->orWhereDate('End_date', $searchDate);
                         } else {
                             $query->orWhere('Start_date', 'LIKE', "%$search%")
                                   ->orWhere('End_date', 'LIKE', "%$search%");
@@ -1086,8 +1198,9 @@ class SurveyController extends Controller
                         $query->where('Surevey_title', 'LIKE', "%$search%")
                                 ->orwhere('survey_privacy_type', 'LIKE', "%$search%");
                         if ($searchDate) {
-                            $query->orWhereRaw("STR_TO_DATE(Start_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"])
-                                  ->orWhereRaw("STR_TO_DATE(End_date, '%d/%m/%Y') LIKE ?", ["%$searchDate%"]);
+                            // L2: the columns hold Y-m-d dates.
+                            $query->orWhereDate('Start_date', $searchDate)
+                                  ->orWhereDate('End_date', $searchDate);
                         } else {
                             $query->orWhere('Start_date', 'LIKE', "%$search%")
                                   ->orWhere('End_date', 'LIKE', "%$search%");
@@ -1162,40 +1275,37 @@ class SurveyController extends Controller
             if (!$ParentSurvey) {
                 return response()->json(['success' => false, 'message' => 'Survey not found.'], 404);
             }
-            $notificationTitle = ' Survey Request';
-            $notificationMessage = "Survey request for '{$ParentSurvey->Surevey_title}' has been submitted for feedback. "
-                . "Dates: " . Common::formatDate($ParentSurvey->Start_date) . " to " . Common::formatDate($ParentSurvey->End_date) . ". "
-                . "Please participate in the survey. If you have already participated, kindly ignore this message.";
-            
-            $moduleName = "Survey";
-            $SurveyEmployee = SurveyEmployee::where("Parent_survey_id",$ParentSurvey->id)->get();
-            foreach($SurveyEmployee as $e)
-            {
-                event(new ResortNotificationEvent(Common::nofitication(
-                    $this->resort->resort_id, 
-                    10, 
-                    $notificationTitle, 
-                    $notificationMessage, 
-                    'Survey', 
-                    $e->Emp_id, 
-                    $moduleName
-                )));
-                 // mobile Notification pending 
-
+            // M5 / rule 9: only for a live survey (published, inside its dates) …
+            $today = Carbon::today()->toDateString();
+            if (!in_array($ParentSurvey->Status, ['Publish', 'OnGoing'], true)
+                || ($ParentSurvey->Start_date && $ParentSurvey->Start_date > $today)
+                || ($ParentSurvey->End_date && $ParentSurvey->End_date < $today)) {
+                return response()->json(['success' => false, 'message' => 'Reminders can only be sent for a published survey that is open today.'], 422);
             }
-         return response()->json([
+            // … and only to the people who have not completed it, in-app plus push (same as the daily reminder job).
+            $pendingIds = SurveyEmployee::where('Parent_survey_id', $ParentSurvey->id)->where('emp_status', 'no')
+                ->pluck('Emp_id')->map(fn ($v) => (int) $v)->all();
+            if (empty($pendingIds)) {
+                return response()->json(['success' => false, 'message' => 'Everyone has already completed this survey.'], 422);
+            }
+            try {
+                Common::notifyEmployees(
+                    $this->resort->resort_id,
+                    $pendingIds,
+                    'Survey Reminder',
+                    "Reminder: please complete the survey '{$ParentSurvey->Surevey_title}' by " . Common::formatDate($ParentSurvey->End_date) . ".",
+                    'Survey',
+                    (int) $ParentSurvey->id,
+                    'survey-assigned'
+                );
+            } catch (\Exception $e) {
+                \Log::warning('Survey reminder failed: ' . $e->getMessage());
+                return response()->json(['success' => false, 'message' => 'The reminder could not be sent. Please try again.'], 500);
+            }
+            return response()->json([
                 'success' => true,
-                'message' => 'Survey Nofication Successfully Sent',
+                'message' => 'Reminder sent to ' . count($pendingIds) . ' participant(s) who have not completed the survey.',
             ], 200);
-            try{     }
-        catch (\Exception $e)
-        {
-            DB::rollBack();
-            \Log::emergency("File: " . $e->getFile());
-            \Log::emergency("Line: " . $e->getLine());
-            \Log::emergency("Message: " . $e->getMessage());
-            return response()->json(['error' => 'Failed to Delete Survey'], 500);
-        }
     }
     public function GetPendingParticipants(Request $request)
     {
@@ -1292,6 +1402,8 @@ class SurveyController extends Controller
         // looks at this page. Excluding it here is why expired surveys
         // never showed up.
         $deadlineEnd = Carbon::today()->addDays(3)->format('Y-m-d');
+        // L3: only surveys that still have someone pending, ending from 30 days ago (overdue) to 3 days ahead.
+        $deadlineStart = Carbon::today()->subDays(30)->format('Y-m-d');
 
         $ParentSurvey = ParentSurvey::join('survey_employees as t1', 't1.Parent_survey_id', '=', 'parent_surveys.id')
             ->join('employees as t2', 't2.id', '=', 't1.Emp_id')
@@ -1299,6 +1411,8 @@ class SurveyController extends Controller
             ->where('parent_surveys.resort_id', $this->resort->resort_id)
             ->whereIn('parent_surveys.Status', ['Publish', 'OnGoing', 'Complete'])
             ->where('parent_surveys.End_date', '<=', $deadlineEnd)
+            ->where('parent_surveys.End_date', '>=', $deadlineStart)
+            ->havingRaw("SUM(CASE WHEN t1.emp_status = 'no' THEN 1 ELSE 0 END) > 0")
             ->select(
                 'parent_surveys.id',
                 'parent_surveys.Status',
@@ -1381,17 +1495,16 @@ class SurveyController extends Controller
             return abort(403, 'Unauthorized access');
         }
         $id = base64_decode($id);
-        $ParentSurvey = ParentSurvey::join("resort_admins as t2","t2.id","=","parent_surveys.created_by")
-                                ->join('employees as t1',"t1.Admin_Parent_id","=","t2.id")
-                             
+        // M4: LEFT join — a survey created by the master admin must open.
+        $ParentSurvey = ParentSurvey::leftJoin("resort_admins as t2","t2.id","=","parent_surveys.created_by")
                                 ->where("parent_surveys.id",$id)
                                 ->where("parent_surveys.resort_id",$this->resort->resort_id)
                                 ->first(['parent_surveys.*','t2.first_name','t2.last_name','t2.id as ParentId'] );
                                  if (!$ParentSurvey) {
                                      return abort(404, 'Survey not found.');
                                  }
-                                 $ParentSurvey->profileImg = Common::getResortUserPicture($ParentSurvey->Parentid);
-                                 $ParentSurvey->EmployeeName = ucfirst($ParentSurvey->first_name . ' ' .  $ParentSurvey->last_name);
+                                 $ParentSurvey->profileImg = Common::getResortUserPicture($ParentSurvey->ParentId);
+                                 $ParentSurvey->EmployeeName = trim($ParentSurvey->first_name . ' ' . $ParentSurvey->last_name) !== '' ? ucfirst($ParentSurvey->first_name . ' ' .  $ParentSurvey->last_name) : 'Master admin';
                                  $ParentSurvey->startDate = \Carbon\Carbon::parse($ParentSurvey->Start_date)->format('d M Y');
                                  $ParentSurvey->endDate = \Carbon\Carbon::parse($ParentSurvey->End_date)->format('d M Y');
     
@@ -1419,7 +1532,10 @@ class SurveyController extends Controller
             }
         
             $totalHours += $time->hour + ($time->minute / 60) + ($time->second / 3600);
+            $timedCount = ($timedCount ?? 0) + 1;
         }
+        // M3: "Avg. Completion Time" is the average per respondent with a time, not the sum.
+        $totalHours = !empty($timedCount) ? $totalHours / $timedCount : 0;
         $hours = floor($totalHours);
         $minutes = round(($totalHours - $hours) * 60);
         $formattedTime = sprintf('%02d hours %02d mins', $hours, $minutes);
@@ -1543,9 +1659,18 @@ class SurveyController extends Controller
             }
         }
 
+        // M1 / rule 3: an Anonymous survey shows only counts until at least 5 people have answered.
+        $smallGroupHidden = $privacy === 'Anonymous' && $TotalResponed < self::ANONYMOUS_MIN_RESPONSES;
+        if ($smallGroupHidden) {
+            $ResponedEmp = collect();
+            $respondentAnswers = [];
+            $ratingChartLabels = $ratingChartData = $optionChartLabels = $optionChartData = [];
+            $optionChartQuestion = null;
+        }
+
         $page_title = "Survey Results";
         $id = base64_encode($id);
-        return  view('resorts.Survey.SurveyPages.Result',compact('id','page_title','ResponedEmp','responseRate','formattedTime','TotalResponed','ParentSurvey','showRespondentIdentity','privacy','ratingChartLabels','ratingChartData','optionChartQuestion','optionChartLabels','optionChartData','respondentAnswers'));
+        return  view('resorts.Survey.SurveyPages.Result',compact('id','page_title','ResponedEmp','responseRate','formattedTime','TotalResponed','ParentSurvey','showRespondentIdentity','privacy','ratingChartLabels','ratingChartData','optionChartQuestion','optionChartLabels','optionChartData','respondentAnswers','smallGroupHidden'));
 
     }
 
@@ -1559,9 +1684,8 @@ class SurveyController extends Controller
         $survey_id  = base64_decode($request->id);
         $respondent_id  = base64_decode($request->respondent);
 
-        $ParentSurvey = ParentSurvey::join("resort_admins as t2","t2.id","=","parent_surveys.created_by")
-                                    ->join('employees as t1',"t1.Admin_Parent_id","=","t2.id")
-                                
+        // M4: LEFT join — a survey created by the master admin must export.
+        $ParentSurvey = ParentSurvey::leftJoin("resort_admins as t2","t2.id","=","parent_surveys.created_by")
                                     ->where("parent_surveys.id",$survey_id)
                                     ->where("parent_surveys.resort_id",$this->resort->resort_id)
                                     ->first(['parent_surveys.*','t2.first_name','t2.last_name','t2.id as ParentId'] );
@@ -1595,7 +1719,10 @@ class SurveyController extends Controller
                 }
             
                 $totalHours += $time->hour + ($time->minute / 60) + ($time->second / 3600);
+                $timedCount = ($timedCount ?? 0) + 1;
             }
+            // M3: average per respondent with a time, not the sum.
+            $totalHours = !empty($timedCount) ? $totalHours / $timedCount : 0;
             $hours = floor($totalHours);
             $minutes = round(($totalHours - $hours) * 60);
   
@@ -1688,8 +1815,8 @@ class SurveyController extends Controller
             $i++;
         }
 
-            // dd($array);
-        $data = $array;
+        // M1 / rule 3: an Anonymous survey exports only counts until at least 5 people have answered.
+        $data = ($privacy === 'Anonymous' && $TotalResponed < self::ANONYMOUS_MIN_RESPONSES) ? [] : $array;
     
         return Excel::download(new SurveyResultExport($surveyName, $totalRespondents, $responseRate, $avgCompletionTime, $data), 'SurveyResultExport.xlsx');
 
@@ -1706,15 +1833,15 @@ class SurveyController extends Controller
         }
 
         $decodedId = base64_decode($id);
-        $parent = ParentSurvey::join('resort_admins as t2', 't2.id', '=', 'parent_surveys.created_by')
-            ->join('employees as t1', 't1.Admin_Parent_id', '=', 't2.id')
+        // M4: LEFT join — a survey created by the master admin must download.
+        $parent = ParentSurvey::leftJoin('resort_admins as t2', 't2.id', '=', 'parent_surveys.created_by')
             ->where('parent_surveys.id', $decodedId)
             ->where('parent_surveys.resort_id', $this->resort->resort_id)
             ->first(['parent_surveys.*', 't2.first_name', 't2.last_name', 't2.id as ParentId']);
         if (!$parent) {
             return abort(404, 'Survey not found.');
         }
-        $parent->EmployeeName = ucfirst($parent->first_name . ' ' . $parent->last_name);
+        $parent->EmployeeName = trim($parent->first_name . ' ' . $parent->last_name) !== '' ? ucfirst($parent->first_name . ' ' . $parent->last_name) : 'Master admin';
         $parent->profileImg = Common::getResortUserPicture($parent->ParentId);
 
         $Question = SurveyQuestion::where('Parent_survey_id', $decodedId)->get();

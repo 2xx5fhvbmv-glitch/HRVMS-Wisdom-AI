@@ -422,7 +422,7 @@
                             <div class="col-12">
                                 <label for="Receipt_number" class="form-label">Receipt Number</label>
                                 <input type="text" class="form-control" id="Receipt_number" name="Receipt_number"
-                                    placeholder="Enter Receipt Number"
+                                    placeholder="Enter Receipt Number" required data-parsley-required-message="Please enter the receipt number."
                                     data-parsley-errors-container="#div-Receipt_number">
                             </div>
                         </div>

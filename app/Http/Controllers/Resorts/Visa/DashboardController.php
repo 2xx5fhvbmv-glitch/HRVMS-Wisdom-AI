@@ -59,7 +59,7 @@ class DashboardController extends Controller
         $Position = ResortPosition::where('resort_id', $this->resort->resort_id)->get();
 
         $XpatEmployeeCount = Employee::where('resort_id', $this->resort->resort_id)
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->where(function ($q) {
                 $q->whereNull('status')
                   ->orWhereIn('status', ['Active', 'Probationary']);
@@ -68,11 +68,26 @@ class DashboardController extends Controller
 
         // Resort name for the Reconciliation card heading (was hardcoded
         // "Four Season's"). Falls back gracefully if the relation is missing.
-        $resortName = optional(optional($this->resort)->resort)->resort_name ?? 'Resort';
+        $resortName = optional(optional($this->resort)->resort)->resort_name ?? 'Organization';
 
         $visaInsights = $this->getCachedVisaInsights($this->resort->resort_id);
 
-        return view('resorts.Visa.dashboard.hrdashboard',compact('page_title','Position','VisaWallets','VisaXpactAmounts','reconiliation','DetermineSeverity','XpatEmployeeCount','resortName','visaInsights'));
+        // 30/60/90-day visa cash-flow forecast (deterministic), scoped to the viewer's departments.
+        $cashFlow = null;
+        if (Common::canAccessVisa()) { // visa costs: HR / Finance / GM only
+            try {
+                $deptIds = Common::getScopedDepartmentIds();
+                $cashFlow = \Cache::remember('visa:cashflow:' . $this->resort->resort_id . ':' . md5(json_encode($deptIds)), 600, // a few queries per expat; 10 min is fresh enough
+                    fn () => \App\Services\Visa\CashFlowForecast::forResort((int) $this->resort->resort_id, $deptIds));
+            } catch (\Throwable $e) {
+                \Log::warning('visa cash-flow forecast failed: ' . $e->getMessage());
+            }
+        }
+        $canSeeFees = Common::canAccessVisa(); // GM reads the fee and ledger pages; only HR / Finance save
+        // Wave C: plain-English summary of the forecast (stored AI text, else computed; the AI runs in a queued job).
+        $cashFlowNarrative = $cashFlow ? \App\Services\Visa\VisaAi::forecastNarrative((int) $this->resort->resort_id, $cashFlow) : null;
+
+        return view('resorts.Visa.dashboard.hrdashboard',compact('page_title','Position','VisaWallets','VisaXpactAmounts','reconiliation','DetermineSeverity','XpatEmployeeCount','resortName','visaInsights','cashFlow','canSeeFees','cashFlowNarrative'));
     }
 
     /**
@@ -108,6 +123,7 @@ class DashboardController extends Controller
 
         $generatedAt = \Carbon\Carbon::parse($cached['generated_at']);
         $insights = $cached['insights'];
+        $insights = \App\Helpers\Common::applyDashboardAi($insights); // AI text stored by the queued job, if done
         $insights['_meta'] = [
             'generated_at'   => $generatedAt,
             'can_regenerate' => (int) $generatedAt->diffInHours($now, true) >= $cooldownHours,
@@ -322,7 +338,9 @@ class DashboardController extends Controller
         catch (\Exception $e)
         {
             DB::rollback();
-            return redirect()->back()->with('error', 'Something went wrong. Please try again later.');
+            \Log::warning('Visa Xpat amount update failed: ' . $e->getMessage());
+            // AJAX caller: JSON, not a redirect (L2).
+            return response()->json(['success' => false, 'msg' => 'Something went wrong. Please try again later.'], 500);
         }
 
     }
@@ -507,7 +525,7 @@ class DashboardController extends Controller
     {
     
         $id = base64_decode($request->id);
-        $VisaNationality = VisaNationality::where('resort_id', $this->resort->resort_id)->where('id', $id)->first();
+        $VisaNationality = VisaNationality::where('resort_id', $this->resort->resort_id)->where('id', $id)->firstOrFail();
         $natioanlityWiseEmp_count = Common::applyNationalityMatch(
                                                     Employee::with(['resortAdmin', 'position', 'department',])
                                                         ->where('resort_id', $this->resort->resort_id)
@@ -630,7 +648,7 @@ class DashboardController extends Controller
         // the "top 3" cutoff is tie-inclusive — see below.
         $allCounts = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->whereNotNull('nationality')
             ->where('nationality', '!=', '')
             ->selectRaw('nationality, COUNT(*) as Count')
@@ -651,7 +669,7 @@ class DashboardController extends Controller
 
         $totalActiveEmployees = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->whereNotNull('nationality')
             ->where('nationality', '!=', '')
             ->count();
@@ -926,7 +944,7 @@ class DashboardController extends Controller
         // changed tab-to-tab and did not match the actual expat total).
         $Totalemployees = Employee::where('resort_id', $resort_id)
             ->where('status', 'Active')
-            ->where('nationality', '!=', 'Maldivian')
+            ->where('residency_type', 'expat')
             ->count();
 
         $row='<div class="tab-pane fade show active" id="'.$flag.'" role="tabpanel" aria-labelledby="'.$flag.'">

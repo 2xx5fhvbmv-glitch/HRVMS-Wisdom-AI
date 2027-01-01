@@ -182,13 +182,18 @@ class MaintananceContorller extends Controller
         $descriptionIssues = $request->descriptionIssues;
         $priority = isset($request->priority)? $request->priority:'Low';
 
-        $dateString = '17/01/2025';
-        $date = DateTime::createFromFormat('d/m/Y', $request->date);
-        $date = isset($request->date) ? $date->format('Y-m-d') :  date('Y-m-d');
+        // M4: d/m/Y from the date picker, else Y-m-d; an unreadable date is a validation error, never a fatal.
+        $date = date('Y-m-d');
+        if ($request->filled('date')) {
+            $parsed = DateTime::createFromFormat('!d/m/Y', $request->date) ?: DateTime::createFromFormat('!Y-m-d', $request->date);
+            if (!$parsed) {
+                return response()->json(['success' => false, 'errors' => ['date' => ['Please pick a valid date.']]], 422);
+            }
+            $date = $parsed->format('Y-m-d');
+        }
         $path_path = config('settings.MaintanceRequest') . '/' . Auth::guard('resort-admin')->user()->resort->resort_id;
 
    
-        $rank= Common::FindResortHR( Auth::guard('resort-admin')->user());
 
         $collection = [
             'resort_id' => $this->resort->resort_id,
@@ -215,7 +220,8 @@ class MaintananceContorller extends Controller
         $validator = Validator::make($request->all(), [
                 'Video' => 'nullable|file|mimes:mp4,mov|max:7168',
                 'Image' => 'nullable|file|mimes:jpg,jpeg,png,gif,svg,webp,heic,heif|max:1024',
-                'item_id' => 'nullable',
+                'item_id' => ['nullable', \Illuminate\Validation\Rule::exists('inventory_modules', 'id')->where('resort_id', $this->resort->resort_id)],
+                'priority' => 'nullable|in:Low,Medium,High',
                 'building_id' => ['required', \Illuminate\Validation\Rule::exists('building_models', 'id')->where('resort_id', $this->resort->resort_id)],
                 'descriptionIssues' => 'required',
                 'FloorNo' => 'nullable',
@@ -270,87 +276,36 @@ class MaintananceContorller extends Controller
             if(isset($m_id->id))
             {
 
-                $status = ['Open','Assinged','In-Progress','Resolvedawaiting','Closed'];
+                $status = ['Open',\App\Support\MaintenanceStatus::STEP_ASSIGNED,'In-Progress',\App\Support\MaintenanceStatus::STEP_AWAITING,'Closed'];
 
                     ChildMaintananceRequest::create([
                         'maintanance_request_id' => $m_id->id,
                         'resort_id' => $this->resort->resort_id,
                         'ApprovedBy' =>0,
                         'Status' =>'pending',
-                        'rank'=> $rank,
+                        'rank'=> null,   // was the HR head's whole Employee object written into an int column (L3)
                         'date'=>date('Y-m-d'),
                     ]);
 
-                    // Notify HR about new maintenance request
-                    $hrEmployees = Employee::where('resort_id', $this->resort->resort_id)->whereIn('rank', [3])->pluck('id');
-                    foreach ($hrEmployees as $hrId) {
-                        $this->createNotification($hrId, 'Maintenance Request', 'New maintenance request submitted: ' . $descriptionIssues, $m_id->id);
-                    }
-
             }
 
-            // Send push notification to employees in the building
+            // Rule 3 (H5/H6): a new request goes to the HR head and all HR staff and to the Engineering head — not to
+            // the building's residents (that was a broadcast of the requester's own words; HR rank 3 alone missed the HR head).
             try {
-                $buildingName = \App\Models\BuildingModel::where('resort_id', $this->resort->resort_id)->find($building_id)->BuildingName ?? 'Building';
-                $title = 'Maintenance Event - ' . $buildingName;
-                $body = $descriptionIssues;
-                $moduleName = 'Accommodation';
-
-                // Get employees assigned to this building
-                $query = \App\Models\AssingAccommodation::join('available_accommodation_models as a', 'a.id', '=', 'assing_accommodations.available_a_id')
-                    ->join('employees as e', 'e.id', '=', 'assing_accommodations.emp_id')
-                    ->where('a.BuildingName', $building_id)
-                    ->where('assing_accommodations.resort_id', $this->resort->resort_id)
-                    ->where('assing_accommodations.emp_id', '!=', 0);
-
-                // If floor specified, filter by floor
-                if (!empty($FloorNo)) {
-                    $query->where('a.Floor', $FloorNo);
-                }
-                // If room specified, filter by room
-                if (!empty($RoomNo)) {
-                    $query->where('a.RoomNo', $RoomNo);
-                }
-
-                // Get employee IDs for in-app notifications
-                $buildingEmployeeIds = (clone $query)->pluck('e.id')->unique()->toArray();
-
-                // Create in-app notifications for building employees
-                $buildingModel = \App\Models\BuildingModel::where('resort_id', $this->resort->resort_id)->find($building_id);
-                $locationText = $buildingModel ? $buildingModel->BuildingName : 'Building';
-                foreach ($buildingEmployeeIds as $empId) {
-                    $this->createNotification($empId, 'Maintenance Event', 'New event in ' . $locationText . ': ' . $descriptionIssues, $m_id->id);
-                }
-
-                // Notify HR employees
-                $hrEmployees = Employee::where('resort_id', $this->resort->resort_id)->whereIn('rank', [3])->pluck('id');
-                foreach ($hrEmployees as $hrId) {
-                    if (!in_array($hrId, $buildingEmployeeIds)) {
-                        $this->createNotification($hrId, 'Maintenance Event', 'New event in ' . $locationText . ': ' . $descriptionIssues, $m_id->id);
-                    }
-                }
-
-                // Notify event creator if not already notified
                 $creatorId = Auth::guard('resort-admin')->user()->GetEmployee->id ?? null;
-                if ($creatorId && !in_array($creatorId, $buildingEmployeeIds) && !$hrEmployees->contains($creatorId)) {
-                    $this->createNotification($creatorId, 'Maintenance Event', 'Event created in ' . $locationText . ': ' . $descriptionIssues, $m_id->id);
+                $recipients = array_diff(array_unique(array_merge(Common::getResortHrEmployeeIds($this->resort->resort_id), Common::engineeringHeadIds($this->resort->resort_id))), [$creatorId]);
+                foreach ($recipients as $empId) {
+                    $this->createNotification($empId, 'Maintenance Request', 'New maintenance request submitted: ' . $descriptionIssues, $m_id->id);
                 }
-
-                $deviceTokens = $query->whereNotNull('e.device_token')
-                    ->where('e.device_token', '!=', '')
-                    ->pluck('e.device_token')
-                    ->unique()
-                    ->toArray();
-
-                if (!empty($deviceTokens)) {
-                    Common::sendPushNotificationForMobile($deviceTokens, $title, $body, $moduleName, 'pending', null, null, null);
+                if ((int) $collection['Raised_By'] && (int) $collection['Raised_By'] !== (int) $creatorId) {
+                    $this->createNotification($collection['Raised_By'], 'Maintenance Request', 'A maintenance request was raised for you.', $m_id->id);
                 }
             } catch (\Exception $e) {
-                \Log::warning('Push notification failed for maintenance event: ' . $e->getMessage());
+                \Log::warning('Maintenance request notification failed: ' . $e->getMessage());
             }
 
             DB::commit();
-            return response()->json(['success' => true, 'message' => 'Event created successfully'], 200);
+            return response()->json(['success' => true, 'message' => 'Maintenance request created successfully'], 200);
 
         } catch (\Exception $e) {
             DB::rollBack();
@@ -376,10 +331,18 @@ class MaintananceContorller extends Controller
         if (!Employee::where('id', $HOD_id)->where('resort_id', $this->resort->resort_id)->exists()) {
             return response()->json(['success' => false, 'message' => 'Employee not found'], 404);
         }
+        // Rule 2 (H4): only a Pending request is approved and sent on, and only to the Engineering head (rule 1, M5).
+        if ($mainRequest->Status !== 'pending') {
+            return response()->json(['success' => false, 'message' => 'Only a pending request can be approved and forwarded.'], 422);
+        }
+        if (!in_array((int) $HOD_id, Common::engineeringHeadIds($this->resort->resort_id), true)) {
+            return response()->json(['success' => false, 'message' => 'Forward the request to the Engineering department\'s EXCOM or HOD.'], 422);
+        }
 
         DB::beginTransaction();
         try{
-            $mainRequest->update(['Status'=>'Open','date'=>date('Y-m-d'),'Assigned_To'=>$HOD_id]);
+            // 'date' is the requested date: kept, so the request's age isn't reset (M7).
+            $mainRequest->update(['Status'=>'Open','Assigned_To'=>$HOD_id]);
             ChildMaintananceRequest::where("maintanance_request_id",$task_id)->where('resort_id', $this->resort->resort_id)->update(['ApprovedBy'=>$this->resort->GetEmployee->id,'Status'=>'Open']);
             ChildMaintananceRequest::create([
                 'maintanance_request_id' => $task_id,
@@ -394,6 +357,7 @@ class MaintananceContorller extends Controller
             // Notify HOD (createNotification() now sends the push too)
             try {
                 $this->createNotification($HOD_id, 'Maintenance Forwarded', 'A maintenance request has been forwarded to you: ' . ($mainRequest->descriptionIssues ?? ''), $task_id);
+                $this->createNotification($mainRequest->Raised_By, 'Maintenance Approved', 'Your maintenance request has been approved and sent to Engineering.', $task_id);
             } catch (\Exception $e) {
                 \Log::warning('Notification failed: ' . $e->getMessage());
             }
@@ -724,7 +688,7 @@ class MaintananceContorller extends Controller
                     {
                         return '<span class="badge badge-themeWarning">Assigned</span>';
                     }
-                    elseif($row->Status=='ResolvedAwaiting')
+                    elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                     {
                         return '<span class="badge badge-info">Resolved Awaiting</span>';
                     }
@@ -740,15 +704,9 @@ class MaintananceContorller extends Controller
         }
 
         $Employee = Employee::join('resort_admins','resort_admins.id',"=",'employees.Admin_Parent_id')
-                            ->join('resort_departments as rd', 'rd.id', '=', 'employees.Dept_id')
                             ->where('employees.resort_id', $this->resort->resort_id)
-                            ->where(function($q) {
-                                $q->where('rd.name', 'like', '%engineer%')
-                                  ->orWhere('rd.name', 'like', '%maintenance%')
-                                  ->orWhere('rd.name', 'like', '%technical%');
-                            })
-                            ->whereIn('employees.rank', [1, 2])
-                            ->where('employees.status', 'Active')
+                            // Rule 1: the Engineering head(s), same lookup the forward action checks
+                            ->whereIn('employees.id', Common::engineeringHeadIds($this->resort->resort_id) ?: [0])
                             ->get(['employees.*','resort_admins.first_name','resort_admins.last_name']);
         $ResortDepartment = ResortDepartment::where('resort_id', $this->resort->resort_id)->get();
 
@@ -772,22 +730,25 @@ class MaintananceContorller extends Controller
 
         $reason = $request->reason;
         $id = base64_decode($request->task_id);
+        $msgF = 'Failed to reject the request';
 
+        // M4: unknown id is a 404, not a fatal; rule 2 (H4): reject only from Pending.
+        $mainRequest = MaintanaceRequest::where("resort_id",$this->resort->resort_id)->where("id",$id)->first();
+        if (!$mainRequest) {
+            return response()->json(['success' => false, 'message' => 'Maintenance request not found'], 404);
+        }
+        if ($mainRequest->Status !== 'pending') {
+            return response()->json(['success' => false, 'message' => 'Only a pending request can be rejected.'], 422);
+        }
 
         DB::beginTransaction();
         try
         {
-            $mainRequest = MaintanaceRequest::where("resort_id",$this->resort->resort_id)->where("id",$id)->first();
             $mainRequest->update(['Status'=>'Rejected',"RejactionReason"=>$reason]);
 
-            // Notify the employee who raised the request
+            // Notify the employee who raised the request (createNotification() sends the push too, with decoded tokens)
             try {
                 $this->createNotification($mainRequest->Raised_By, 'Maintenance Rejected', 'Your maintenance request has been rejected. Reason: ' . $reason, $id);
-
-                $raisedBy = Employee::find($mainRequest->Raised_By);
-                if ($raisedBy && $raisedBy->device_token) {
-                    Common::sendPushNotificationForMobile([$raisedBy->device_token], 'Maintenance Request Rejected', 'Your request has been rejected. Reason: ' . $reason, 'Accommodation', 'Rejected', null, null, null);
-                }
             } catch (\Exception $e) {
                 \Log::warning('Push notification failed: ' . $e->getMessage());
             }
@@ -834,6 +795,19 @@ class MaintananceContorller extends Controller
             }
         }
 
+        // Rule 2 (H4): hold only from Pending or Approved (Open); close only a Done request, with a written reason.
+        if ($flag == 'On-Hold' && !in_array($mainRequest->Status, ['pending', 'Open'], true)) {
+            return response()->json(['success' => false, 'message' => 'Only a pending or approved request can be put on hold.'], 422);
+        }
+        if ($flag != 'On-Hold') {
+            if (!in_array($mainRequest->Status, [\App\Support\MaintenanceStatus::AWAITING], true)) {
+                return response()->json(['success' => false, 'message' => 'Only a finished repair waiting for the requester can be closed.'], 422);
+            }
+            if (trim((string) $request->input('reason')) === '') {
+                return response()->json(['success' => false, 'errors' => ['reason' => ['Please give a reason for closing on the requester\'s behalf.']]], 422);
+            }
+        }
+
         if($flag=='On-Hold')
         {
             $msgs ='The request has been successfully placed on hold.';
@@ -855,6 +829,7 @@ class MaintananceContorller extends Controller
                 // Clearing hold_expiry_notified_at lets a fresh hold on a
                 // previously-expired request fire the expiry notice again.
                 $mainRequest->update([
+                    'status_before_hold' => $mainRequest->Status,   // M8: the hold returns it here
                     'Status' => $status,
                     'ReasonOnHold' => $reason,
                     'hold_until' => $request->input('hold_until'),
@@ -867,6 +842,14 @@ class MaintananceContorller extends Controller
                 $mainRequest->update(['Status'=>$status]);
 
                 ChildMaintananceRequest::where("maintanance_request_id",$task_id)->where('resort_id', $this->resort->resort_id)->update(['Status'=>'Closed']);
+                ChildMaintananceRequest::create([
+                    'maintanance_request_id' => $task_id,
+                    'resort_id' => $this->resort->resort_id,
+                    'ApprovedBy' => $this->resort->GetEmployee->id ?? 0,
+                    'Status' => 'Closed',
+                    'comments' => 'Closed by HR for the requester: ' . trim((string) $request->input('reason')),
+                    'date' => date('Y-m-d'),
+                ]);
 
             }
 
@@ -875,14 +858,7 @@ class MaintananceContorller extends Controller
             try {
                 $notifType = $flag == 'On-Hold' ? 'Maintenance On Hold' : 'Maintenance Resolved';
                 $notifMsg = $flag == 'On-Hold' ? 'Your maintenance request has been placed on hold.' : 'Your maintenance request has been resolved and closed.';
-                $this->createNotification($mainRequest->Raised_By, $notifType, $notifMsg, $task_id);
-
-                $raisedBy = Employee::find($mainRequest->Raised_By);
-                if ($raisedBy && $raisedBy->device_token) {
-                    $notifTitle = $flag == 'On-Hold' ? 'Maintenance Request On Hold' : 'Maintenance Request Closed';
-                    $notifBody = $flag == 'On-Hold' ? 'Your request has been placed on hold.' : 'Your maintenance request has been resolved and closed.';
-                    Common::sendPushNotificationForMobile([$raisedBy->device_token], $notifTitle, $notifBody, 'Accommodation', $status, null, null, null);
-                }
+                $this->createNotification($mainRequest->Raised_By, $notifType, $notifMsg, $task_id);   // sends the push too
             } catch (\Exception $e) {
                 \Log::warning('Push notification failed: ' . $e->getMessage());
             }
@@ -937,7 +913,7 @@ class MaintananceContorller extends Controller
             'Approved'         => ['Approved', 'badge-success'],
             'Rejected'         => ['Rejected', 'badge-danger'],
             'On-Hold'          => ['On Hold', 'badge-warning'],
-            'ResolvedAwaiting' => ['Resolved - Awaiting Confirmation', 'badge-info'],
+            \App\Support\MaintenanceStatus::AWAITING => ['Resolved - Awaiting Confirmation', 'badge-info'],
             'Closed'           => ['Closed', 'badge-secondary'],
         ];
         [$label, $class] = $statusBadges[$MaintanaceRequest->RawStatus] ?? [$MaintanaceRequest->RawStatus, 'badge-secondary'];
@@ -1222,17 +1198,30 @@ class MaintananceContorller extends Controller
         $emp_id = $request->emp_id;
 
         $task_id = base64_decode($request->task_id);
+        // Rule 2 (H4) / M5: an approved (Open) request of this organization, given to active Engineering staff.
+        $mainRequest = MaintanaceRequest::where('id', $task_id)->where('resort_id', $this->resort->resort_id)->first();
+        if (!$mainRequest) {
+            return response()->json(['success' => false, 'message' => 'Maintenance request not found'], 404);
+        }
+        if ($mainRequest->Status !== 'Open') {
+            return response()->json(['success' => false, 'message' => 'Only an approved request can be assigned.'], 422);
+        }
+        if (!Common::isEngineeringStaff($this->resort->resort_id, $emp_id)) {
+            return response()->json(['success' => false, 'message' => 'The assignee must be an active member of the Engineering department.'], 422);
+        }
+        DB::beginTransaction();
         try
         {
             $check = ChildMaintananceRequest::where('maintanance_request_id',$task_id)->where('resort_id',$this->resort->resort_id)->where('ApprovedBy',0)->first();
-            // emp_id (the assignee) was never checked against the caller's
-            // resort before being written as Assigned_To.
-            if(isset($check) && Employee::where('id', $emp_id)->where('resort_id', $this->resort->resort_id)->exists())
+            if (!$check) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'This request has no open step to assign.'], 422);
+            }
             {
                 $check->ApprovedBy= $this->resort->GetEmployee->id;
-                $check->Status= 'Assinged';
+                $check->Status= \App\Support\MaintenanceStatus::STEP_ASSIGNED;
                 $check->save();
-                MaintanaceRequest::where('id',$task_id)->update(['Assigned_To'=>$emp_id,'Status'=>'Assigned']);
+                MaintanaceRequest::where('id',$task_id)->where('resort_id', $this->resort->resort_id)->update(['Assigned_To'=>$emp_id,'Status'=>'Assigned']);
                 ChildMaintananceRequest::create([
                     'maintanance_request_id' => $task_id,
                     'resort_id' => $this->resort->resort_id,
@@ -1647,7 +1636,7 @@ class MaintananceContorller extends Controller
                         {
                             return '<span class="badge badge-themeWarning">Assigned</span>';
                         }
-                        elseif($row->Status=='ResolvedAwaiting')
+                        elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                         {
                             return '<span class="badge badge-info">Resolved Awaiting</span>';
                         }
@@ -1798,7 +1787,7 @@ class MaintananceContorller extends Controller
                 {
                     return '<span class="badge badge-themeWarning">Assigned</span>';
                 }
-                elseif($row->Status=='Resolvedawaiting')
+                elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                 {
                     return '<span class="badge badge-themeWarning">Resolved awaiting Confirmation</span>';
                 }

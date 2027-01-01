@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\Payroll;
 
 use App\Http\Controllers\Controller;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use App\Models\CasualPositionPayConfig;
 use App\Models\Employee;
 use App\Models\EmployeeLeave;
@@ -137,6 +138,7 @@ class CasualPayrollController extends Controller
             ->addColumn('department', fn($e) => $e->department->name ?? '')
             ->addColumn('photo', fn($e) => Common::getResortUserPicture($e->Admin_Parent_id))
             ->addColumn('gender', fn($e) => $e->resortAdmin->gender ?? null)
+            ->escapeColumns([]) // the page escapes every value itself (cpEsc)
             ->make(true);
     }
 
@@ -264,16 +266,15 @@ class CasualPayrollController extends Controller
             // the one exception: it's leave-driven, so its paid/unpaid
             // status comes from the per-application override set at Leave
             // apply time (LeaveController::store()) instead of a fixed rule.
-            $presentDayEquivalent = 0.0;
+            $presentDayByDate = [];   // QA M5-C1: several rows on one date add up to at most one day
             foreach ($records->where('Status', 'Present') as $rec) {
+                $presentDate = Carbon::parse($rec->date)->toDateString();
                 $hasHours = !empty($rec->DayWiseTotalHours) && !in_array($rec->DayWiseTotalHours, ['0', '0:0', '0:00', '00:00'], true);
-                if (!$hasHours) {
-                    $presentDayEquivalent += 1.0;
-                    continue;
-                }
-                $presentDayEquivalent += Common::payrollDayFraction($rec, $rosterContext);
+                $presentDayByDate[$presentDate] = min(1.0, ($presentDayByDate[$presentDate] ?? 0.0)
+                    + ($hasHours ? Common::payrollDayFraction($rec, $rosterContext) : 1.0));
             }
-            $presentCount = $records->where('Status', 'Present')->count();
+            $presentDayEquivalent = (float) array_sum($presentDayByDate);
+            $presentCount = count($presentDayByDate);
 
             $fullDayLeaveRecords = $records->where('Status', 'FullDayLeave');
             $paidLeaveDayCount = 0;
@@ -293,20 +294,17 @@ class CasualPayrollController extends Controller
             $regularOT = $fridayOT = $holidayOT = 0.0;
             foreach ($records as $rec) {
                 if (empty($rec->OverTime) || in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)
-                    || strtolower(trim($rec->OTStatus ?? '')) !== 'approved') {
+                    || strtolower(trim($rec->OTStatus ?? '')) !== 'approved'
+                    || in_array($rec->Status, Common::ATTENDANCE_NOT_WORKED, true)) {   // QA M5-C2: no OT on a day not worked
                     continue;
                 }
                 $otParts = explode(':', $rec->OverTime);
                 $hours = (int) ($otParts[0] ?? 0) + ((int) ($otParts[1] ?? 0) / 60);
 
-                $isFriday = Carbon::parse($rec->date)->isFriday();
-                $isPublicHoliday = isset(Common::publicHolidayDates()[Carbon::parse($rec->date)->format('Y-m-d')]); // stored dd-mm-YYYY
-                $isResortHoliday = DB::table('resortholidays')->where('resort_id', $resort_id)->where('PublicHolidaydate', $rec->date)->exists();
-                $isDayOff = $rec->Status === 'DayOff';
-
-                if ($isFriday) {
-                    $fridayOT += $hours;
-                } elseif ($isPublicHoliday || $isResortHoliday || $isDayOff) {
+                // Payroll rule 6 (QA C5/H2): the Friday / public-holiday 1.5x rule does not apply to casuals, so their
+                // overtime on those days is paid at the normal rate (Common::payrollOtEntitlement: premium_rates false).
+                // Overtime on a day off keeps the day-off rate, as before.
+                if ($rec->Status === 'DayOff') {
                     $holidayOT += $hours;
                 } else {
                     $regularOT += $hours;
@@ -317,10 +315,15 @@ class CasualPayrollController extends Controller
             $earnedSalary = round($perDay * ($presentDayEquivalent + $dayOffCount), 2);
             $absentDeduction = 0; // unpaid days are already left out of earned salary — deducting them again doubled the loss
 
-            $perHourSalary = $totalDaysInPeriod > 0 ? $basic / $totalDaysInPeriod / 8 : 0;
-            $regularOTPay = round($perHourSalary * 1.25 * $regularOT, 2);
-            $fridayOTPay = round($perHourSalary * 1.50 * $fridayOT, 2);
-            $holidayOTPay = round($perHourSalary * 1.50 * $holidayOT, 2);
+            $perHourSalary = $totalDaysInPeriod > 0 ? $basic / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee) : 0;
+            // payroll.ot_pay_formula (F2) when the resort set one; otherwise the same figures as before.
+            $otVars = ['basic' => $basic, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
+            $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+            $mFriday = PolicyResolver::get('payroll.ot_multiplier_friday', $employee);
+            $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
+            $regularOTPay = round(\App\Helpers\Common::otPayFormula($employee, $perHourSalary, $regularOT, $mNormal, $otVars) ?? $perHourSalary * $mNormal * $regularOT, 2);
+            $fridayOTPay = round(\App\Helpers\Common::otPayFormula($employee, $perHourSalary, $fridayOT, $mFriday, $otVars) ?? $perHourSalary * $mFriday * $fridayOT, 2);
+            $holidayOTPay = round(\App\Helpers\Common::otPayFormula($employee, $perHourSalary, $holidayOT, $mHoliday, $otVars) ?? $perHourSalary * $mHoliday * $holidayOT, 2);
             $totalOTPay = round($regularOTPay + $fridayOTPay + $holidayOTPay, 2);
 
             // No service charge (§35) — normal pay is earnings + OT only.

@@ -116,7 +116,7 @@ class DashboardController extends Controller
 
         $show_department_filter = $isFromHRDepartment;
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id, $isFromHRDepartment ? null : $userDeptId);
-        return view('resorts.leaves.dashboard.admin-dashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.admin-dashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
     }
 
     public function HR_Dashobard()
@@ -213,7 +213,7 @@ class DashboardController extends Controller
         // AI Insights (cached, 2-day refresh) — resort-wide for HR.
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id);
 
-        return view('resorts.leaves.dashboard.hrdashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.hrdashboard',compact('page_title','upcomingHolidays','todayBirthdays','tomorrowBirthdays','total_applied_leaves','resort_departments','total_approved_leaves','total_pending_leaves','total_rejected_leaves','show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
     }
 
     /**
@@ -408,6 +408,7 @@ class DashboardController extends Controller
 
         $generatedAt = Carbon::parse($cached['generated_at']);
         $insights = $cached['insights'];
+        $insights = \App\Helpers\Common::applyDashboardAi($insights); // AI text stored by the queued job, if done
         $insights['_meta'] = [
             'generated_at'   => $generatedAt,
             'can_regenerate' => (int) $generatedAt->diffInHours($now, true) >= $cooldownHours,
@@ -495,7 +496,34 @@ class DashboardController extends Controller
         });
 
         $leaveInsights = $this->getCachedLeaveInsights($this->resort->resort_id, $isFromHRDepartment ? null : $hodDeptId);
-        return view('resorts.leaves.dashboard.hoddashboard', compact('page_header','page_title', 'upcomingHolidays', 'todayBirthdays', 'tomorrowBirthdays', 'resort_departments', 'total_applied_leaves', 'total_approved_leaves', 'total_pending_leaves', 'total_rejected_leaves', 'show_department_filter','leaveInsights'));
+        return view('resorts.leaves.dashboard.hoddashboard', compact('page_header','page_title', 'upcomingHolidays', 'todayBirthdays', 'tomorrowBirthdays', 'resort_departments', 'total_applied_leaves', 'total_approved_leaves', 'total_pending_leaves', 'total_rejected_leaves', 'show_department_filter','leaveInsights') + ['travelRisks' => $this->travelRisks()]);
+    }
+
+    /**
+     * A4 "Expat travel risks" widget: Pending / Approved leaves not yet over whose travel check flagged a document
+     * (employees_leaves.travel_warnings), department-scoped like every other list.
+     */
+    private function travelRisks()
+    {
+        $deptIds = Common::getScopedDepartmentIds();
+        if ($deptIds === []) {
+            return collect();
+        }
+        return DB::table('employees_leaves as el')
+            ->join('employees as e', 'e.id', '=', 'el.emp_id')
+            ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->leftJoin('leave_categories as lc', 'lc.id', '=', 'el.leave_category_id')
+            ->where('el.resort_id', $this->resort->resort_id)->where('e.resort_id', $this->resort->resort_id)
+            ->whereIn('el.status', ['Pending', 'Approved'])->whereNotNull('el.travel_warnings')
+            ->where('el.to_date', '>=', Carbon::today()->toDateString())
+            ->when($deptIds !== null, fn ($q) => $q->whereIn('e.Dept_id', $deptIds))
+            ->orderBy('el.from_date')->limit(10)
+            ->get(['el.id', 'el.from_date', 'el.to_date', 'el.status', 'el.travel_warnings', 'e.Emp_id', 'ra.first_name', 'ra.last_name', 'lc.leave_type'])
+            ->map(function ($row) {
+                $row->warnings = \App\Services\Leave\LeaveTravelGate::describe(\App\Services\Leave\LeaveTravelGate::stored($row));
+                return $row;
+            })
+            ->filter(fn ($row) => $row->warnings !== '')->values();
     }
 
     public function excom_dashboard()
@@ -927,7 +955,12 @@ class DashboardController extends Controller
         $selectColumns[] = DB::raw('NULL as approval_status');
         $selectColumns[] = DB::raw('NULL as approver_id');
 
+        // Wave C inbox prioritisation: leaves waiting on me come first, soonest start first; the page is then ordered by
+        // LeaveInsights::priority (SLA, start date, travel risk, type). ponytail: the score orders within a page only —
+        // the SQL part keeps every "waiting on me" leave ahead, which is the inbox in practice.
         $leave_requests = $leave_requests_query
+            ->orderByRaw("CASE WHEN el.status = 'Pending' AND el.id IN (SELECT leave_request_id FROM employees_leaves_status WHERE approver_id = ? AND status = 'Pending') THEN 0 ELSE 1 END", [(int) $loggedInEmployeeId])
+            ->orderByRaw("CASE WHEN el.status = 'Pending' THEN el.from_date END ASC")
             ->orderBy('el.created_at', 'desc')
             ->select($selectColumns)
             ->skip($request->get('start', 0))
@@ -956,6 +989,7 @@ class DashboardController extends Controller
         // Can approve: (1) applicant's reporting_to, or (2) applicant is GM (rank 8) and current user is HR(3)/EXCOM(1)/HOD(2)
         $loggedInDeptId = $loggedInEmployee->Dept_id ?? null;
         $leave_requests = $leave_requests->map(function ($leaveRequest) use ($statusesGrouped, $rank, $loggedInEmployeeId, $loggedInRankStr, $approverIdToLabel, $loggedInDeptId) {
+            $rawFromDate = $leaveRequest->from_date; // Wave C priority needs the real date, not the 'd M' display
             $leaveRequest->from_date = Carbon::parse($leaveRequest->from_date)->format('d M');
             $leaveRequest->to_date = Carbon::parse($leaveRequest->to_date)->format('d M');
             $leaveRequest->profile_picture = Common::getResortUserPicture($leaveRequest->Admin_Parent_id);
@@ -1010,22 +1044,13 @@ class DashboardController extends Controller
                 $leaveRequest->status_class = "badge-themeWarning";
             }
 
-            // Can approve: only if current user has a Pending row in the approval chain or is a delegate
-            $hasCurrentUserPendingRow = $statuses->contains(function ($row) use ($loggedInEmployeeId) {
-                return (int)($row->approver_id ?? 0) === (int)$loggedInEmployeeId && strtolower(trim((string)($row->status ?? ''))) === 'pending';
-            });
-
-            // Check if current user is a delegate for any pending approver
-            $isDelegateForApprover = false;
-            if (!$hasCurrentUserPendingRow) {
-                $pendingApproverIds = $statuses->where('status', 'Pending')->pluck('approver_id')->filter()->toArray();
-                foreach ($pendingApproverIds as $pId) {
-                    if (\App\Helpers\Common::hasDelegationAuthority($loggedInEmployeeId, $pId, $this->resort->resort_id)) {
-                        $isDelegateForApprover = true;
-                        break;
-                    }
-                }
-            }
+            // Can approve: only when it is the current user's turn — the first
+            // Pending stage (statuses are ordered by id) is theirs, or they
+            // cover for its approver today (W1 — same rule as handleLeaveAction)
+            $currentStage = $statuses->firstWhere('status', 'Pending');
+            $hasCurrentUserPendingRow = $currentStage && (int)($currentStage->approver_id ?? 0) === (int)$loggedInEmployeeId;
+            $isDelegateForApprover = $currentStage && !$hasCurrentUserPendingRow && $currentStage->approver_id
+                && \App\Helpers\Common::hasDelegationAuthority($loggedInEmployeeId, $currentStage->approver_id, $this->resort->resort_id);
 
             $leaveRequest->can_approve = (bool)(($hasCurrentUserPendingRow || $isDelegateForApprover) && !$isFullyApproved && strtolower(trim($leaveRequest->status ?? '')) === 'pending');
 
@@ -1036,8 +1061,10 @@ class DashboardController extends Controller
             }
 
             $leaveRequest->routes = route('leave.details', base64_encode($leaveRequest->id));
+            $leaveRequest->priority = $leaveRequest->can_approve ? \App\Services\Leave\LeaveInsights::priority((object) (['from_date' => $rawFromDate] + (array) $leaveRequest)) : null;
             return $leaveRequest;
         });
+        $leave_requests = $leave_requests->sortBy(fn ($r) => $r->priority ? -$r->priority['score'] : 1, SORT_REGULAR)->values(); // stable: non-actionable rows keep their order
 
         return response()->json([
             'draw' => $request->get('draw', 1),
@@ -1177,38 +1204,19 @@ class DashboardController extends Controller
             ], 404);
         }
 
-        $resortId = $this->resort->resort_id;
-        $senderId = $this->resort->getEmployee->id;
-        $birthdayPersonName = $employee->resortAdmin->first_name." ".$employee->resortAdmin->last_name;
-        $birthdayPersonID = $employee->id;
-        
-        $notificationMessage = "🎉 Today is the birthday of: $birthdayPersonName! 🎂 Wish them a great day!";
-        $notificationTitle = "Birthday Notification";
-        
-        // Get all employee IDs except the birthday person
-        $receivers = Employee::where('resort_id', $resortId)
-            ->where('id', '!=', $employee->id)
-            ->pluck('id')
-            ->toArray();
-
-        // Send notifications
-        foreach ($receivers as $receiverId) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                    $resortId, 
-                    10, // Use config with fallback
-                    $notificationTitle, 
-                    $notificationMessage,
-                    $birthdayPersonID, // Assuming this is priority
-                    $receiverId,
-                    'Birthday', // More specific type
-                )
-            ));
-        }
+        // Module 15 M6 (rule 8): the same once-a-day send as the morning job (people:birthday-notices) — only on the
+        // real birthday, only to working colleagues, never twice a day. Was: any day, everyone, every press.
+        $result = \App\Console\Commands\BirthdayNotices::send($employee);
+        $messages = [
+            'sent'          => 'Birthday notifications sent to all employees!',
+            'not_birthday'  => 'Birthday notices can only be sent on the employee\'s birthday.',
+            'already_sent'  => 'The birthday notice for today has already been sent.',
+            'not_working'   => 'This employee is no longer with the organization.',
+        ];
 
         return response()->json([
-            'status' => 'success',
-            'message' => 'Birthday notifications sent to all employees!',
-            'receivers_count' => count($receivers)
-        ]);
+            'status' => $result === 'sent' ? 'success' : 'error',
+            'message' => $messages[$result],
+        ], $result === 'sent' ? 200 : 422);
     }
 }

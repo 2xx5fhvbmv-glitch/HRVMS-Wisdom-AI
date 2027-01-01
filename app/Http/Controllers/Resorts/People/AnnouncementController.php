@@ -176,7 +176,7 @@ class AnnouncementController extends Controller
     {
         $page_title ='Create Announcement';
         $categories = AnnouncementCategory::where('resort_id',$this->resort->resort_id)->get();
-        $employees = Employee::with('resortAdmin')->where('resort_id',$this->resort->resort_id)->whereIn('status',['Active','OnLeave','Probationary','Resigned','contractual'])->get();
+        $employees = Employee::with('resortAdmin')->where('resort_id',$this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->get(); // Module 15 M9: only working staff can be featured
         return view('resorts.people.announcement.create',compact('page_title','categories','employees'));
     }
 
@@ -194,11 +194,12 @@ class AnnouncementController extends Controller
         // notification to that foreign employee's device.
         $request->validate([
             'announcement_title' => ['required', \Illuminate\Validation\Rule::exists('announcement_category', 'id')->where('resort_id', $this->resort->resort_id)],
-            'employee_name' => ['required', \Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
+            // Module 15 M9 (rule 5): only working staff can be featured.
+            'employee_name' => ['required', \Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)],
             'congratulatory_message' => 'required|string',
             'action_type' => 'required|in:Draft,Scheduled,Published',
-            'published_date' => 'nullable|date',
-        ]);
+            'published_date' => 'nullable|date|required_if:action_type,Scheduled',
+        ], ['employee_name.exists' => 'Only an employee who is still working here can be featured.']);
 
         $announcement = new Announcement();
         $announcement->resort_id = $this->resort->resort_id;
@@ -217,28 +218,9 @@ class AnnouncementController extends Controller
 
         $announcement->save();
 
-        // // 🔔 Send notification only for Published and Scheduled
-        if (in_array($announcement->status, ['Published'])) {
-            $employee = Employee::findOrFail($announcement->employee_id);
-            $title = 'New Announcement: ' . $announcement->category->name;
-            $msg ='Congratulations ' . $announcement->employee->resortAdmin->full_name . '! ' . $announcement->message;
-            $moduleName = "People - Announcement";
-
-            $deviceToken = $employee->device_token;
-            $body = $msg;
-
-            
-            Common::sendPushNotificationForMobile([$deviceToken], $title, $body, $moduleName, NULL,NULL,NULL,NULL); 
-            
-            event(new ResortNotificationEvent(Common::nofitication(
-                $announcement->resort_id,
-                10,
-                $title,
-                $msg,
-                '0',
-                $announcement->employee_id,
-                $moduleName
-            )));
+        // Scheduled ones notify when announcements:publish-scheduled publishes them.
+        if ($announcement->status === 'Published') {
+            dispatch(fn () => self::notifyPublished($announcement))->afterResponse();
         }
         
 
@@ -289,7 +271,7 @@ class AnnouncementController extends Controller
     {
         $page_title ='Edit Announcement';
         $categories = AnnouncementCategory::where('resort_id',$this->resort->resort_id)->get();
-        $employees = Employee::with('resortAdmin')->where('resort_id',$this->resort->resort_id)->whereIn('status',['Active','OnLeave','Probationary','Resigned','contractual'])->get();
+        $employees = Employee::with('resortAdmin')->where('resort_id',$this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->get(); // Module 15 M9: only working staff can be featured
         // Was unscoped — same IDOR pattern as archive()/restore().
         $announcement = Announcement::where('resort_id', $this->resort->resort_id)->findOrFail(base64_decode($id));
 
@@ -306,14 +288,32 @@ class AnnouncementController extends Controller
         // Was unscoped — same IDOR pattern as archive()/restore()/edit().
         $announcement = Announcement::where('resort_id', $this->resort->resort_id)->findOrFail($announcementId);
 
+        // Module 15 H6 (rule 5): a live post changes text only — it keeps its status, featured person and date,
+        // and is never announced again (it used to be re-savable as a Draft, then re-published and re-notified).
+        $wasLive = $announcement->status === 'Published';
+        if ($wasLive) {
+            $validated = $request->validate([
+                'announcement_title' => ['required', \Illuminate\Validation\Rule::exists('announcement_category', 'id')->where('resort_id', $this->resort->resort_id)],
+                'congratulatory_message' => 'required|string',
+            ]);
+            $announcement->title = $validated['announcement_title'];
+            $announcement->message = $validated['congratulatory_message'];
+            $announcement->save();
+            return response()->json([
+                'success' => true,
+                'message' => 'Announcement saved successfully as Published',
+                'redirect_url'=>route('people.announcements')
+            ]);
+        }
+
         // Validate the request
         $validated = $request->validate([
             'announcement_title' => ['required', \Illuminate\Validation\Rule::exists('announcement_category', 'id')->where('resort_id', $this->resort->resort_id)],
-            'employee_name' => ['required', \Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)],
+            'employee_name' => ['required', \Illuminate\Validation\Rule::exists('employees', 'id')->where('resort_id', $this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)],
             'congratulatory_message' => 'required|string',
             'action_type' => 'required|in:Draft,Scheduled,Published',
-            'published_date' => 'nullable|date'
-        ]);
+            'published_date' => 'nullable|date|required_if:action_type,Scheduled'
+        ], ['employee_name.exists' => 'Only an employee who is still working here can be featured.']);
 
         // Update the announcement
         $announcement->title = $validated['announcement_title'];
@@ -332,27 +332,9 @@ class AnnouncementController extends Controller
 
         $announcement->save();
 
-         // 🔔 Send notification only for Published and Scheduled
-        if (in_array($announcement->status, ['Published'])) {
-            $employee = Employee::findOrFail($announcement->employee_id);
-
-            $title = 'New Announcement: ' . $announcement->category->name;
-            $msg = 'Congratulations ' . $announcement->employee->resortAdmin->full_name . '! ' . $announcement->message;
-            $moduleName = "People - Announcement";
-
-            $deviceToken = $employee->device_token;
-            $body = $msg;
-
-            Common::sendPushNotificationForMobile([$deviceToken], $title, $body, $moduleName,NULL,NULL,NULL,NULL);
-
-            event(new ResortNotificationEvent(Common::nofitication(
-                $announcement->resort_id,
-                10,
-                $title,
-                $msg,
-                $announcement->employee_id,
-                $moduleName
-            )));
+        // Going live from Draft/Scheduled: announced once (a live post never reaches this point again).
+        if ($announcement->status === 'Published') {
+            dispatch(fn () => self::notifyPublished($announcement))->afterResponse();
         }
 
         return response()->json([
@@ -362,13 +344,45 @@ class AnnouncementController extends Controller
         ]);
     }
 
+    /**
+     * Module 15 H6 (rule 5): when an announcement goes live — Publish Now (store / update of a Draft or Scheduled
+     * post) or the scheduled run (announcements:publish-scheduled) — every working employee of the organization is
+     * told, once (a live post cannot be re-published). Never throws.
+     */
+    public static function notifyPublished(Announcement $announcement): void
+    {
+        try {
+            $announcement->loadMissing(['category', 'employee.resortAdmin']);
+            Common::notifyEmployees(
+                $announcement->resort_id,
+                Employee::where('resort_id', $announcement->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->pluck('id')->all(),
+                'New Announcement: ' . optional($announcement->category)->name,
+                'Congratulations ' . optional(optional($announcement->employee)->resortAdmin)->full_name . '! ' . $announcement->message,
+                'People - Announcement',
+                $announcement->id,
+                'announcement'
+            );
+        } catch (\Throwable $e) {
+            \Log::warning('Announcement #' . $announcement->id . ' notification failed: ' . $e->getMessage());
+        }
+    }
+
     public function view($id)
     {
         $page_title ='Announcement Details';
 
         // Was unscoped — same IDOR pattern as archive()/restore()/edit()/update().
         $announcement = Announcement::with(['category','employee.resortAdmin','employee.position','employee.department'])->where('id',base64_decode($id))->where('resort_id', $this->resort->resort_id)->first();
-        return view('resorts.people.announcement.detail', compact('announcement','page_title'));
+        // Read receipts: opening a published announcement counts as reading it; the page lists who has.
+        $readers = collect();
+        if ($announcement) {
+            $viewer = $this->resort->GetEmployee;
+            if ($viewer && $announcement->status === 'Published') {
+                \App\Services\PeopleService::markAnnouncementRead((int) $this->resort->resort_id, (int) $announcement->id, (int) $viewer->id);
+            }
+            $readers = \App\Services\PeopleService::announcementReaders((int) $this->resort->resort_id, (int) $announcement->id);
+        }
+        return view('resorts.people.announcement.detail', compact('announcement','page_title','readers'));
     }
 
 

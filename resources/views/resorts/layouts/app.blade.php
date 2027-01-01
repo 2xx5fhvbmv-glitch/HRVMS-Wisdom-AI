@@ -33,6 +33,8 @@
 
     @include('resorts.layouts.modal')
 
+    @include('resorts.partials.esign-modal')
+
     @include('resorts.layouts.js')
 
     {{-- Laravel's validation error bag currently has no universal surfacing

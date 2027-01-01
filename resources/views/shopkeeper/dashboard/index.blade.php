@@ -124,7 +124,7 @@
         <form id="deductionForm">
             @csrf
             <div class="modal-header">
-            <h5 class="modal-title" id="deductionModalLabel">Add Deduction</h5>
+            <h5 class="modal-title" id="deductionModalLabel">Record cash</h5>
             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
@@ -132,19 +132,20 @@
             <input type="hidden" name="paymentID" id="paymentID">
             <!-- Display Total Price (read-only) -->
             <div class="mb-3">
-                <label for="totalPrice" class="form-label">Total Price</label>
+                <label for="totalPrice" class="form-label">Still owed</label>
                 <input type="text" id="totalPrice" name="totalPrice" class="form-control" readonly>
             </div>
             <!-- Deduction Amount Input -->
             <div class="mb-3">
-                <label for="deduction_amt" class="form-label">Deduction Amount</label>
-                <input type="number" name="deduction_amt" id="deduction_amt" class="form-control" placeholder="Enter deduction amount" required>
+                <label for="deduction_amt" class="form-label">Cash received</label>
+                <input type="number" name="deduction_amt" id="deduction_amt" class="form-control" placeholder="Enter the amount" min="0.01" step="0.01" required>
+                <small class="text-muted">It counts once the employee confirms it in the app.</small>
             </div>
             
             </div>
             <div class="modal-footer">
             <button type="button" class="btn eb-btn-secondary" data-bs-dismiss="modal">Cancel</button>
-            <button type="submit" class="btn eb-btn-critical">Apply Deduction</button>
+            <button type="submit" class="btn eb-btn-primary">Save</button>
             </div>
         </form>
         </div>
@@ -199,14 +200,6 @@
     $(document).on('click', '.deduct-now', function() {
         var paymentID = $(this).data('id');
         var price = $(this).data('amount');
-        var cutoffDate = "{{ $cutoff_day ?? '1'}}"; // from your backend; ensure it's passed to the view
-        var currentDate = new Date().toISOString().split('T')[0];
-
-        // Check if deduction is allowed (assuming cutoffDate is just a day, or adjust logic accordingly)
-        if (currentDate >= cutoffDate) {
-            alert("Manual deduction is not allowed after the cutoff date.");
-            return;
-        }
 
         // Populate modal fields
         $('#paymentID').val(paymentID);
@@ -240,6 +233,7 @@
             success: function(response) {
                 if (response.success) {
                     toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
+                    PaymentList();
                 } else {
                     toastr.error(response.message, "Error", { positionClass: 'toast-bottom-right' });
                 }
@@ -264,18 +258,19 @@
             data: formData,
             success: function(response) {
                 if (response.success) {
-                    toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
+                    toastr.success(response.success, "Success", { positionClass: 'toast-bottom-right' });
+                    PaymentList();
                     // Hide the modal
                     var deductionModalEl = document.getElementById('deduction-modal');
                     var modal = bootstrap.Modal.getInstance(deductionModalEl);
                     modal.hide();
-                    // Optionally reload your DataTable or update UI
                 } else {
                     toastr.error(response.message, "Error", { positionClass: 'toast-bottom-right' });
                 }
             },
             error: function(xhr) {
-                toastr.error("An error occurred while processing the deduction.", "Error", { positionClass: 'toast-bottom-right' });
+                var j = xhr.responseJSON || {};
+                toastr.error(j.error || j.message || "The cash could not be recorded.", "Error", { positionClass: 'toast-bottom-right' });
             }
         });
     });
@@ -306,10 +301,7 @@
                     d.year = selectedYear;  // Send selected year
                 },
                 dataSrc: function(json) {
-                    // Calculate total price from fetched data
-                    let total = json.data.reduce((sum, payment) => sum + parseFloat(payment.price || 0), 0);
-                    // Update total amount in the UI
-                    $('#total-receivable-amount').text(formatAmount(total, 'USD'));
+                    $('#total-receivable-amount').text(formatAmount(json.total_receivable, 'USD'));
                     return json.data;
                 }
             },

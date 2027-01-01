@@ -1556,7 +1556,7 @@
         if (resortId) {
             formData.append('resort_id', resortId);
         } else {
-            toastr.error('Resort ID is missing!', 'Error', {
+            toastr.error('Organization ID is missing!', 'Error', {
                 positionClass: 'toast-bottom-right'
             });
             return;

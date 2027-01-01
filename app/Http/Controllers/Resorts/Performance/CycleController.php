@@ -109,6 +109,9 @@ class CycleController extends Controller
     }
     function CycleFetchEmployees(Request $request)
     {
+        if (!Common::hasFullDataAccess()) {
+            return response()->json(['success' => false, 'message' => 'Only HR and GM can set up a performance cycle.'], 403);
+        }
         $Department         =    $request->Department;
         $Position           =    $request->Position;
         $emp_status         =    $request->emp_status;
@@ -165,9 +168,9 @@ class CycleController extends Controller
                                 if(!empty($Location))
                                 {
                                     if ($Location === 'Malé') {
-                                        $employees->where('employees.nationality', 'Maldivian');
+                                        $employees->where('employees.residency_type', 'local');
                                     } elseif ($Location === 'Resorts') {
-                                        $employees->where('employees.nationality', '!=', 'Maldivian');
+                                        $employees->where('employees.residency_type', 'expat');
                                     }
                                 }
 
@@ -237,6 +240,9 @@ class CycleController extends Controller
 
     function CycleFetchTemplate(Request $request)
     {
+        if (!Common::hasFullDataAccess()) {
+            return response()->json(['success' => false, 'message' => 'Only HR and GM can set up a performance cycle.'], 403);
+        }
         $deptId = $request->deptId;
         $position = $request->position;
         $tenure_duration = $request->tenure_duration;
@@ -340,45 +346,82 @@ class CycleController extends Controller
                 'errors' => ['Emp_main_id' => ['Please select at least one employee for this cycle.']],
             ], 422);
         }
-        try {
-            $CycleStartDate = Carbon::createFromFormat('d/m/Y', $CycleStartDate)->format('Y-m-d');
-            $CycleEndDate = Carbon::createFromFormat('d/m/Y', $Step_One_end_date)->format('Y-m-d');
-        } catch (\Exception $e) {
+        // Rule 3: name and summary required; end after start; both review
+        // windows are real dates inside the cycle (end on/after start).
+        if (trim((string) $cycle_name) === '' || mb_strlen((string) $cycle_name) > 191) {
+            return response()->json(['success' => false, 'errors' => ['cycle_name' => ['Please enter a cycle name (up to 191 characters).']]], 422);
+        }
+        if (trim((string) $CycleSummary) === '') {
+            return response()->json(['success' => false, 'errors' => ['CycleSummary' => ['Please enter a cycle summary.']]], 422);
+        }
+        // One strict parser for the module (dd/mm/yyyy, or yyyy-mm-dd) — L3.
+        $parseDmy = fn ($v) => \App\Services\Performance\CheckinRules::parseDate($v);
+        $CycleStartDate = $parseDmy($CycleStartDate);
+        $CycleEndDate = $parseDmy($Step_One_end_date);
+        if (!$CycleStartDate || !$CycleEndDate) {
             return response()->json(['success' => false, 'errors' => ['date' => ['Invalid date format. Expected dd/mm/yyyy']]], 422);
         }
+        if ($CycleEndDate < $CycleStartDate) {
+            return response()->json(['success' => false, 'errors' => ['date' => ['The cycle end date must be on or after the start date.']]], 422);
+        }
 
-        $Self_Activity_Start_Date = null;
-        $Self_Activity_End_Date = null;
-        $Manager_Activity_Start_Date = null;
-        $Manager_Activity_End_Date = null;
+        $windows = [];
+        foreach (['Self_Review' => 'Self review', 'Manager_Review' => 'Manager review'] as $key => $label) {
+            $ws = $parseDmy($activityStartDates[$key] ?? null);
+            $we = $parseDmy($activityEndDates[$key] ?? null);
+            if (!$ws || !$we) {
+                return response()->json(['success' => false, 'errors' => [$key => [$label . ' window needs a valid start and end date (dd/mm/yyyy).']]], 422);
+            }
+            if ($we < $ws) {
+                return response()->json(['success' => false, 'errors' => [$key => [$label . ' window must end on or after its start.']]], 422);
+            }
+            if ($ws < $CycleStartDate || $we > $CycleEndDate) {
+                return response()->json(['success' => false, 'errors' => [$key => [$label . ' window must fall inside the cycle dates.']]], 422);
+            }
+            $windows[$key] = [$ws, $we];
+        }
+
+        // The form must belong to this organization.
+        if (!$this->resolveTemplateExists($cycleTemplateClean)) {
+            return response()->json(['success' => false, 'errors' => ['CycleTemplate' => ['That review template does not exist.']]], 422);
+        }
+
+        // Each working employee once per cycle; refuse non-working people and
+        // flag participants with no manager before the cycle is created.
+        $Emp_main_id = array_values(array_unique(array_filter($Emp_main_id, fn ($v) => $v !== null && $v !== '')));
+        $notWorking = [];
+        $noManager = [];
+        $seen = [];
+        foreach ($Emp_main_id as $emp_id) {
+            $emp = $this->resolveEmployee($emp_id, $this->resort->resort_id);
+            if (!$emp) continue;
+            $name = trim(optional($emp->resortAdmin)->first_name . ' ' . optional($emp->resortAdmin)->last_name) ?: $emp->Emp_id;
+            if (isset($seen[$emp->id])) continue;
+            $seen[$emp->id] = true;
+            if (!in_array(strtolower((string) $emp->status), ['active', 'on leave'], true)) {
+                $notWorking[] = $name;
+                continue;
+            }
+            $isGmEmp = $emp->rank == 8 || ($emp->position && stripos((string) $emp->position->position_title, 'general manager') !== false);
+            if (!$isGmEmp && empty($emp->reporting_to)) {
+                $noManager[] = $name;
+            }
+        }
+        if (!empty($notWorking)) {
+            return response()->json(['success' => false, 'errors' => ['Emp_main_id' => ['These employees are not working and cannot join a cycle: ' . implode(', ', $notWorking)]]], 422);
+        }
+        if (!empty($noManager)) {
+            return response()->json(['success' => false, 'errors' => ['Emp_main_id' => ['These employees have no reporting manager, so their manager review could never be done. Set their manager first: ' . implode(', ', $noManager)]]], 422);
+        }
+
+        $Self_Activity_Start_Date = $windows['Self_Review'][0];
+        $Self_Activity_End_Date = $windows['Self_Review'][1];
+        $Manager_Activity_Start_Date = $windows['Manager_Review'][0];
+        $Manager_Activity_End_Date = $windows['Manager_Review'][1];
 
         try
         {
             DB::beginTransaction();
-
-            // Parse Self Review activity dates
-            if (!empty($activityStartDates['Self_Review'] ?? null)) {
-                try {
-                    $Self_Activity_Start_Date = Carbon::createFromFormat('d/m/Y', $activityStartDates['Self_Review'])->format('Y-m-d');
-                } catch (\Exception $e) {}
-            }
-            if (!empty($activityEndDates['Self_Review'] ?? null)) {
-                try {
-                    $Self_Activity_End_Date = Carbon::createFromFormat('d/m/Y', $activityEndDates['Self_Review'])->format('Y-m-d');
-                } catch (\Exception $e) {}
-            }
-
-            // Parse Manager Review activity dates
-            if (!empty($activityStartDates['Manager_Review'] ?? null)) {
-                try {
-                    $Manager_Activity_Start_Date = Carbon::createFromFormat('d/m/Y', $activityStartDates['Manager_Review'])->format('Y-m-d');
-                } catch (\Exception $e) {}
-            }
-            if (!empty($activityEndDates['Manager_Review'] ?? null)) {
-                try {
-                    $Manager_Activity_End_Date = Carbon::createFromFormat('d/m/Y', $activityEndDates['Manager_Review'])->format('Y-m-d');
-                } catch (\Exception $e) {}
-            }
 
             // Extract numeric template id for legacy int columns
             $legacyTemplateId = null;
@@ -436,6 +479,8 @@ class CycleController extends Controller
                             }
                         }
                         if (!$employee) continue;
+                        if (in_array((int) $employee->id, $participantIds, true)) continue;
+                        $actualEmpId = $employee->id;
 
                         // Check if employee is GM (rank 8 or position contains "general manager")
                         $isGm = false;
@@ -578,14 +623,16 @@ class CycleController extends Controller
 
     private function resolveTemplateExists($templateId)
     {
+        $templateId = (string) $templateId;
+        $resortId = $this->resort->resort_id;
         if (strpos($templateId, 'ninty_') === 0) {
-            return \App\Models\NintyDayPeformanceForm::where('id', substr($templateId, 6))->exists();
+            return \App\Models\NintyDayPeformanceForm::where('id', substr($templateId, 6))->where('resort_id', $resortId)->exists();
         }
         if (strpos($templateId, 'prof_') === 0) {
-            return \App\Models\Professionalform::where('id', substr($templateId, 5))->exists();
+            return \App\Models\Professionalform::where('id', substr($templateId, 5))->where('resort_id', $resortId)->exists();
         }
         if (is_numeric($templateId)) {
-            return \App\Models\PerformanceTemplateForm::where('id', $templateId)->exists();
+            return \App\Models\PerformanceTemplateForm::where('id', $templateId)->where('resort_id', $resortId)->exists();
         }
         return false;
     }
@@ -883,10 +930,22 @@ class CycleController extends Controller
         }
         $cycleName = $cycle->Cycle_Name ?? '';
 
+        // Rule 2: cancelled, never erased. A cycle with any submitted review
+        // is kept (reviews and PDFs stay) and marked Cancelled; only a cycle
+        // where nobody has submitted anything is deleted.
+        $hasActivity = $children->contains(fn ($c) => $c->self_review_status === 'completed' || $c->manager_review_status === 'completed');
+        if ($hasActivity && $cycle->status === 'Cancelled') {
+            return response()->json(['success' => false, 'message' => 'This cycle is already cancelled. It has submitted reviews, so it is kept.'], 422);
+        }
+
         DB::beginTransaction();
         try {
-            PerformaChildCycle::where('Parent_cycle_id', $id)->delete();
-            $cycle->delete();
+            if ($hasActivity) {
+                $cycle->update(['status' => 'Cancelled']);
+            } else {
+                PerformaChildCycle::where('Parent_cycle_id', $id)->delete();
+                $cycle->delete();
+            }
             DB::commit();
 
             try {
@@ -914,7 +973,9 @@ class CycleController extends Controller
 
             return response()->json([
                 'success' => true,
-                'message' => 'Cycle deleted successfully.',
+                'message' => $hasActivity
+                    ? 'This cycle has submitted reviews, so it was cancelled and kept. The reviews stay available.'
+                    : 'Cycle deleted successfully.',
             ], 200);
         } catch (\Exception $e) {
             DB::rollBack();

@@ -228,33 +228,10 @@
                                     </div>
                                 </div>
                             </div>
+                            {{-- QA 18-C1: the stage is never typed; it moves only through its own action. --}}
                             <div class="idt-fld">
-                                <label for="status">Status</label>
-                                <select class="form-select dd-native-select" name="status" id="status" aria-label="Status">
-                                    <option value="">Select Status</option>
-                                    @if($statuses)
-                                        @foreach($statuses as $st)
-                                            <option value="{{$st}}" {{ $incident->status == $st ? 'selected' : '' }}>{{$st}}</option>
-                                        @endforeach
-                                    @endif
-                                </select>
-                                <div class="dd" data-target="#status">
-                                    <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                        <span class="dd-lbl">{{ $incident->status ?: 'Select Status' }}</span>
-                                        <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                                    </button>
-                                    <div class="dd-panel" role="listbox" aria-label="Status">
-                                        <div class="dd-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg><input type="text" placeholder="Find a status…"></div>
-                                        <div class="dd-scroll">
-                                            <div class="dd-item{{ !$incident->status ? ' active' : '' }}" role="option" data-value=""><span class="dd-nm">Select Status</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                            @if($statuses)
-                                                @foreach($statuses as $st)
-                                                    <div class="dd-item{{ $incident->status == $st ? ' active' : '' }}" role="option" data-value="{{ $st }}"><span class="dd-nm">{{ $st }}</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                @endforeach
-                                            @endif
-                                        </div>
-                                    </div>
-                                </div>
+                                <label>Stage</label>
+                                <div class="form-control idt-ctrl" style="background:transparent">{{ $incident->status ?: 'Reported' }}</div>
                             </div>
                             <div class="idt-fld">
                                 <label for="assign_to">Assign to</label>
@@ -273,6 +250,9 @@
                             <textarea class="form-control idt-ctrl" name="comments" id="add_comments" placeholder="Type here&hellip;" rows="3">{{ $incident->comments }}</textarea>
                         </div>
                         <div class="idt-mfoot">
+                            @if($canResolve ?? false)
+                                <button type="button" class="btn eb-btn-secondary" id="btn-resolve-incident" style="margin-right:8px">Mark as Resolved</button>
+                            @endif
                             <button type="submit" class="btn eb-btn-primary">Submit</button>
                         </div>
                     </form>
@@ -422,8 +402,8 @@
 
                 },
                 error: function (xhr) {
-                    let errors = xhr.responseJSON.errors;
-                    let errorMessage = "An error occurred!";
+                    let errors = xhr.responseJSON ? xhr.responseJSON.errors : null;
+                    let errorMessage = (xhr.responseJSON && xhr.responseJSON.message) || "An error occurred!";
                     if (errors) {
                         errorMessage = Object.values(errors).join("\n");
                     }
@@ -432,6 +412,29 @@
                         positionClass: 'toast-bottom-right'
                     });
                 }
+            });
+        });
+
+        $('#btn-resolve-incident').on('click', function () {
+            wisdomConfirm({
+                role: 'confirm',
+                title: 'Mark as Resolved?',
+                text: 'The case will move to the resolved list.',
+                confirmText: 'Resolve'
+            }).then((result) => {
+                if (!result.isConfirmed) return;
+                $.ajax({
+                    url: "{{ route('incident.resolve') }}",
+                    type: "POST",
+                    data: { incident_id: "{{ $incident->id }}", _token: $('meta[name="csrf-token"]').attr('content') },
+                    success: function (response) {
+                        toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
+                        setTimeout(function () { window.location.href = response.redirect_url; }, 800);
+                    },
+                    error: function (xhr) {
+                        toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Could not resolve the incident.', "Error", { positionClass: 'toast-bottom-right' });
+                    }
+                });
             });
         });
 

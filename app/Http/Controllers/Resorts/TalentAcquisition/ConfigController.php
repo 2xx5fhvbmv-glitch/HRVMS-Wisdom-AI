@@ -271,7 +271,7 @@ class ConfigController extends Controller
             ],
             'name' => 'required|string|max:255',
         ], [
-            'agents_email.unique' => 'This agent email already exists for the selected resort.',
+            'agents_email.unique' => 'This agent email already exists for the selected organization.',
             'agents_email.regex' => 'Please enter a valid email address with a proper domain (e.g., .com, .in).',
         ]);
 
@@ -699,6 +699,20 @@ class ConfigController extends Controller
             if ($creatorAdminId && (int) $creatorAdminId === (int) $this->resort->id) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'msg' => 'You raised this hiring request, so someone else has to approve it.', 'message' => 'You raised this hiring request, so someone else has to approve it.'], 403);
+            }
+
+            // TA audit H1/H2 (rules 1 and 2): only an Active vacancy is approved, and an out-of-budget request only
+            // once the GM approved its budget review (Pending / with Finance / Rejected = no approval, no link).
+            $approvalVacancy = Vacancies::where('id', $parentNotification->V_id)->where('Resort_id', $this->resort->resort_id)
+                ->first(['id', 'status', 'out_of_budget_status']);
+            $refusal = !$approvalVacancy || $approvalVacancy->status !== 'Active'
+                ? 'Only an Active vacancy can be approved.'
+                : (!in_array($approvalVacancy->out_of_budget_status, [null, '', 'Approved'], true)
+                    ? 'This request is over the approved headcount; the GM has to approve its budget review first.'
+                    : null);
+            if ($refusal) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'msg' => $refusal, 'message' => $refusal], 422);
             }
 
             // Child_ta_id is whatever row Common::GetTheFreshVacancies() joined

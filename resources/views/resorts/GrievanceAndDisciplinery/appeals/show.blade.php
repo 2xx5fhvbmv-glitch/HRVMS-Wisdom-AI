@@ -11,8 +11,7 @@
     ][$appeal->status] ?? 'badge-secondary';
     $isClosed = in_array($appeal->status, ['Resolved', 'Rejected', 'Withdrawn'], true);
     $grv = $appeal->grievance;
-    $submitterAdmin = optional(optional($appeal->submitter)->resortAdmin);
-    $submitterName  = trim(($submitterAdmin->first_name ?? '') . ' ' . ($submitterAdmin->last_name ?? '')) ?: '—';
+    // $submitterName comes from the controller, masked for a confidential grievance (audit 2026-12-23 C1).
 @endphp
 
 @section('content')
@@ -138,7 +137,7 @@
                 <div class="card">
                     <div class="card-body">
                         <h5 class="mb-3">Render Decision</h5>
-                        <p class="text-muted small">Once a decision is recorded, the appeal is closed and the submitter is notified.</p>
+                        <p class="text-muted small">Once a decision is recorded, the appeal is closed and the submitter is notified. Upheld closes it as Rejected; Overturned or Modified closes it as Resolved. The grievance shows the outcome.</p>
                         <form id="decideForm">
                             @csrf
                             <div class="mb-3">
@@ -159,26 +158,6 @@
                                             <div class="dd-item" role="option" data-value="Upheld"><span class="dd-nm">Upheld — original decision stands</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                             <div class="dd-item" role="option" data-value="Overturned"><span class="dd-nm">Overturned — original decision reversed</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                             <div class="dd-item" role="option" data-value="Modified"><span class="dd-nm">Modified — original decision partly changed</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="mb-3">
-                                <label class="form-label">Final Status <span class="text-danger">*</span></label>
-                                <select class="form-select dd-native-select" name="final_status" id="appealFinalStatus" required>
-                                    <option value="">Select status</option>
-                                    <option value="Resolved">Resolved</option>
-                                    <option value="Rejected">Rejected</option>
-                                </select>
-                                <div class="dd" data-target="#appealFinalStatus">
-                                    <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                        <span class="dd-lbl">Select status</span>
-                                        <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                                    </button>
-                                    <div class="dd-panel" role="listbox" aria-label="Final status">
-                                        <div class="dd-scroll">
-                                            <div class="dd-item" role="option" data-value="Resolved"><span class="dd-nm">Resolved</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                            <div class="dd-item" role="option" data-value="Rejected"><span class="dd-nm">Rejected</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                         </div>
                                     </div>
                                 </div>

@@ -13,6 +13,7 @@ use Route;
 use File;
 use Illuminate\Support\Facades\Session;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
 use App\Models\Resort;
 use App\Models\Settings;
 use App\Models\ResortAdmin;
@@ -86,11 +87,11 @@ class ResortLoginController extends Controller
                 ]);
             }
 
-            // 2. Resort is inactive
-            if ($resort_admin->resort && $resort_admin->resort->status === 'inactive') {
+            // 2. Resort is inactive — or archived (soft-deleted, so ->resort is null; QA M3-C1).
+            if (!$resort_admin->resort || $resort_admin->resort->status === 'inactive') {
                 return response()->json([
                     'success' => false,
-                    'msg' => 'Resort is inactive so you cannot login'
+                    'msg' => 'Organization is inactive so you cannot login'
                 ]);
             }
             if(!$resort_admin->GetEmployee){
@@ -103,6 +104,13 @@ class ResortLoginController extends Controller
                         ]);
                     }
                 }
+            }
+            // 2b. A staff login whose employee record is deleted (soft-deleted rows don't load) is off (QA M2-M1).
+            if ($resort_admin->type === 'sub' && !$resort_admin->GetEmployee) {
+                return response()->json([
+                    'success' => false,
+                    'msg' => 'Your account is inactive. Please contact your administrator.'
+                ]);
             }
             // 3. Employee account is not in an allowed status (allow-list,
             // not a block-list — also blocks Terminated/Resigned/Suspended
@@ -128,8 +136,10 @@ class ResortLoginController extends Controller
             //   and the API. Mobile API login (API\LoginController) is not
             //   affected by this check.
             //   Rank source: config('settings.Position_Rank').
-            $appOnlyRanks = [5, 6]; // SUP, LINE WORKERS
-            $empRank = $resort_admin->GetEmployee->rank ?? null;
+            $loginEmployee = $resort_admin->GetEmployee;
+            $empRank = $loginEmployee->rank ?? null;
+            // Default [5, 6] = SUP, LINE WORKERS (auth.app_only_ranks policy).
+            $appOnlyRanks = $empRank !== null ? array_map('intval', (array) PolicyResolver::get('auth.app_only_ranks', $loginEmployee)) : [];
             if ($empRank !== null && in_array((int) $empRank, $appOnlyRanks, true)) {
                 return response()->json([
                     'success' => false,
@@ -271,7 +281,12 @@ class ResortLoginController extends Controller
     {
       if (Auth::guard('resort-admin')->check())
       {
-        return redirect()->route('resort.workforceplan.dashboard');
+        // Same landing rule as login() (QA M2-L3); CR 11: never a module-bound page.
+        $user = Auth::guard('resort-admin')->user();
+        if ($user->type === 'sub' && $user->is_employee === 1) {
+          return redirect()->route($this->checkRankWiseRoute($user) ?: 'resort.master.hr_dashboard');
+        }
+        return redirect()->route(($user->type === 'super' && $user->is_employee === 0) ? 'resort.master.admin_dashboard' : 'resort.master.hr_dashboard');
       }
       $settings = Settings::first();
        return view('resorts.auth.login', compact('settings'));

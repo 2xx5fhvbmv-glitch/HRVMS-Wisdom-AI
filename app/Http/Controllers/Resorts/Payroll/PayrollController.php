@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Resorts\Payroll;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Session;
 use Maatwebsite\Excel\Facades\Excel;
@@ -54,6 +53,8 @@ use Auth;
 use Config;
 use DB;
 use App\Helpers\Common;
+use App\Services\Policy\PolicyResolver;
+use App\Services\Payroll\RamadanAllowance;
 
 class PayrollController extends Controller
 {
@@ -63,9 +64,11 @@ class PayrollController extends Controller
         // P-01: HR/Finance only. index() has its own bespoke
         // supervisor/approver/Finance-lead access control below and
         // approvePayroll/getApprovalStatus carry their own per-step
-        // approver checks the GM must pass through — none of those three
-        // can be gated by the blanket HR/Finance rule.
-        $this->middleware('payroll.access')->except(['index', 'approvePayroll', 'getApprovalStatus']);
+        // approver checks the GM must pass through, and
+        // fetchTotalPayrollAmount lets the GM read the totals of a run sent
+        // for approval — none of those can be gated by the blanket HR/Finance rule.
+        $this->middleware('payroll.access')->except(['index', 'approvePayroll', 'getApprovalStatus', 'fetchTotalPayrollAmount', 'ramadanSummary']);
+        $this->middleware(\App\Http\Middleware\PayrollRunRate::class);
 
         $this->resort = Auth::guard('resort-admin')->user();
         if(!$this->resort) return;
@@ -455,6 +458,11 @@ class PayrollController extends Controller
      */
     private function computePayroll(Payroll $payroll): array
     {
+        return ResortSiteSettings::withRun($payroll, fn () => $this->computeAtRunRate($payroll));
+    }
+
+    private function computeAtRunRate(Payroll $payroll): array
+    {
         $settings = ResortSiteSettings::where('resort_id', $payroll->resort_id)->first();
         $currency = ($settings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'Dollar';
         $rate = (float) ($settings->DollertoMVR ?? 0) ?: 15.42;
@@ -505,6 +513,9 @@ class PayrollController extends Controller
         $out = [];
         foreach ($rows as $id => $r) {
             $emp = $employees[$id];
+            if (!empty($r['no_paid_day'])) {
+                $emp->setRelation('allowance', collect());   // QA M4: unpaid month — no profile allowances to tax either
+            }
             $mine = $entries->where('employee_id', $id);
             $entered = fn ($kind) => round($mine->where('kind', $kind)->sum(fn ($e) => $toDisplay($e->amount, $e->currency)), 2);
 
@@ -513,8 +524,9 @@ class PayrollController extends Controller
             $allowances = collect($r['allowances'])->map(fn ($a) => ['type' => $a['name'], 'amount' => round((float) $a['amount'], 2)])->values()->all();
             $allowanceTotal = round(array_sum(array_column($allowances, 'amount')), 2);
 
+            // The Ramadan allowance is taxable (rule 11), not pensionable: it goes in with the extra payments.
             [$pension, $ewt, $taxableMvr, $ewtMvr] = $this->pensionAndEwt($emp, (float) $r['earned_salary'], (float) $r['totalOTPay'],
-                $shares[$id], $entered('extra_payment'), $currency, $rate);
+                $shares[$id], $entered('extra_payment') + (float) $r['ramadan_allowance'], $currency, $rate);
             $deductions = [
                 'attendance_deduction' => round((float) $r['absent_deduction'], 2),
                 'city_ledger' => $entered('city_ledger'),
@@ -524,8 +536,8 @@ class PayrollController extends Controller
                 'ewt' => $ewt,
                 'other' => $entered('other_deduction'),
             ];
-            $deductions['total_deductions'] = round(array_sum($deductions), 2);
-            $totalEarnings = round((float) $r['earned_salary'] + (float) $r['totalOTPay'] + $allowanceTotal + $serviceCharge + (float) $r['ramadan_bonus'], 2);
+            $totalEarnings = round((float) $r['earned_salary'] + (float) $r['totalOTPay'] + $allowanceTotal + $serviceCharge, 2);
+            $deductions = $this->capDeductions($deductions, $totalEarnings);
 
             $out[$id] = [
                 'Emp_id' => $emp->Emp_id,
@@ -586,8 +598,8 @@ class PayrollController extends Controller
                 'ewt' => $ewt,
                 'other' => $entered('other_deduction'),
             ];
-            $deductions['total_deductions'] = round(array_sum($deductions), 2);
             $totalEarnings = round((float) $r['normal_pay'], 2);
+            $deductions = $this->capDeductions($deductions, $totalEarnings);
 
             $out[$id] = [
                 'Emp_id' => $emp->Emp_id,
@@ -616,6 +628,28 @@ class PayrollController extends Controller
         return ['ok' => true, 'rows' => $out, 'unit' => $currency === 'MVR' ? 'MVR' : 'USD'];
     }
 
+    /**
+     * Rule 4 (QA H10): net pay never goes below zero. Pension and EWT are statutory and always taken; the rest is
+     * cut, last-recovered first — advance/loan, staff shop, "Other", city ledger, attendance — until the total fits
+     * the earnings. What is not taken carries forward: the unrecovered instalment stays Pending and the shop balance
+     * stays outstanding (finalizeAndLockPayroll settles exactly what was deducted), so the next run picks them up.
+     * Adds total_deductions.
+     */
+    private function capDeductions(array $deductions, float $totalEarnings): array
+    {
+        $over = round(array_sum($deductions) - $totalEarnings, 2);
+        foreach (['advance_loan', 'staff_shop', 'other', 'city_ledger', 'attendance_deduction'] as $field) {
+            if ($over <= 0) {
+                break;
+            }
+            $cut = min($over, (float) $deductions[$field]);
+            $deductions[$field] = round($deductions[$field] - $cut, 2);
+            $over = round($over - $cut, 2);
+        }
+        $deductions['total_deductions'] = round(array_sum($deductions), 2);
+        return $deductions;
+    }
+
     /** Recalculate a run and save every part — for callers outside the wizard (the demo seeder). */
     public function recalculateRun(Payroll $payroll): array
     {
@@ -639,9 +673,10 @@ class PayrollController extends Controller
         foreach ($employee->allowance as $allowance) {
             $allowanceMvr += $allowance->amount_unit === 'USD' ? (float) $allowance->amount * $rate : (float) $allowance->amount;
         }
-        $pension = $employee->nationality === 'Maldivian' ? round($earned * 0.07, 2) : 0.0;
+        $pension = Common::isLocal($employee) ? round(Common::pensionFormula($employee, $earned, (float) $employee->basic_salary)
+            ?? $earned * (PolicyResolver::get('payroll.pension_employee_rate', $employee) / 100), 2) : 0.0;
         $taxableMvr = max($toMvr($earned) + $allowanceMvr + $serviceChargeUsd * $rate + $toMvr($otPay) + $toMvr($extra) - $toMvr($pension), 0);
-        $ewtMvr = (float) Common::calculateEWT($taxableMvr);
+        $ewtMvr = (float) Common::calculateEWT($taxableMvr, (int) $employee->resort_id);
 
         return [$pension, round($currency === 'Dollar' ? $ewtMvr / $rate : $ewtMvr, 2), $taxableMvr, $ewtMvr];
     }
@@ -651,6 +686,15 @@ class PayrollController extends Controller
     {
         $tables = ['attendance' => PayrollTimeAndAttendance::class, 'service_charge' => PayrollServiceCharge::class,
             'deductions' => PayrollDeduction::class, 'review' => PayrollReview::class];
+        // QA M2: rows of employees no longer in the computed set (attendance gone, removed from the run) are stale —
+        // left behind they made payrollMismatches() block every approval. Notes-only attendance rows go with them.
+        foreach ($parts as $part) {
+            $stale = $tables[$part]::where('payroll_id', $payroll->id)->whereNotIn('employee_id', array_keys($rows) ?: [0]);
+            if ($part === 'review') {
+                PayrollReviewAllowances::whereIn('payroll_review_id', (clone $stale)->pluck('id'))->delete();
+            }
+            $stale->delete();
+        }
         foreach ($rows as $employeeId => $row) {
             $key = ['payroll_id' => $payroll->id, 'employee_id' => $employeeId];
             foreach ($parts as $part) {
@@ -865,23 +909,32 @@ class PayrollController extends Controller
         return $this->recomputeAndRespond($payroll, ['deductions'], "{$updated} employee(s) city ledger updated.", ['not_found' => $notFound]);
     }
 
-    /** Minimum-wage compliance on the review step (unchanged rule; ran once per posted employee before, now once). */
-    private function flagMinimumWage(): void
+    /**
+     * QA L2: one open (Breached) compliance record per employee, breach and pay period. Was: created again on every
+     * save (firstOrCreate keyed on reported_on = now() never matched), each time with a fresh notification.
+     * Returns the new record, or null when it is already open for this period.
+     */
+    private function newCompliance(Payroll $payroll, int $employeeId, string $module, string $name, string $description): ?Compliance
+    {
+        $open = Compliance::where('resort_id', $this->resort->resort_id)->where('employee_id', $employeeId)
+            ->where('compliance_breached_name', $name)->where('status', 'Breached')
+            ->where('reported_on', '>=', Carbon::parse($payroll->start_date)->startOfDay())->exists();
+        return $open ? null : Compliance::create(['resort_id' => $this->resort->resort_id, 'employee_id' => $employeeId, 'module_name' => $module,
+            'compliance_breached_name' => $name, 'description' => $description, 'reported_on' => Carbon::now(), 'status' => 'Breached']);
+    }
+
+    /** Minimum-wage compliance on the review step — the run's employees only (QA L2: was every employee, inactive included). */
+    private function flagMinimumWage(Payroll $payroll): void
     {
         $below = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)
-            ->where(fn ($q) => $q->where(fn ($m) => $m->where('basic_salary_currency', 'MVR')->where('basic_salary', '<', 8021))
-                ->orWhere(fn ($u) => $u->where('basic_salary_currency', 'USD')->where('basic_salary', '<', 520)))
+            ->whereIn('id', PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id'))
+            ->whereIn('status', ['Active', 'Probationary'])
+            ->where(fn ($q) => $q->where(fn ($m) => $m->where('basic_salary_currency', 'MVR')->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_mvr', null, null, $this->resort->resort_id)))
+                ->orWhere(fn ($u) => $u->where('basic_salary_currency', 'USD')->where('basic_salary', '<', PolicyResolver::get('compliance.min_wage_usd', null, null, $this->resort->resort_id))))
             ->get();
         foreach ($below as $employee) {
-            Compliance::firstOrCreate([
-                'resort_id' => $this->resort->resort_id,
-                'employee_id' => $employee->id,
-                'module_name' => 'Workforce Planning',
-                'compliance_breached_name' => 'Minimum Wage',
-                'description' => "Employee {$employee->resortAdmin->full_name} has a basic salary below the minimum wage.",
-                'reported_on' => Carbon::now(),
-                'status' => 'Breached',
-            ]);
+            $this->newCompliance($payroll, $employee->id, 'Workforce Planning', 'Minimum Wage',
+                "Employee {$employee->resortAdmin->full_name} has a basic salary below the minimum wage.");
         }
     }
 
@@ -890,19 +943,21 @@ class PayrollController extends Controller
     {
         $pension = PayrollDeduction::where('payroll_id', $payroll->id)->pluck('pension', 'employee_id');
         $notify = Employee::whereIn('id', Common::getResortHrEmployeeIds($this->resort->resort_id))->first();
-        $maldivians = Employee::with(['resortAdmin', 'position'])->whereIn('id', $pension->keys())->where('nationality', 'Maldivian')->get();
+        $maldivians = Employee::with(['resortAdmin', 'position'])->whereIn('id', $pension->keys())->where('residency_type', 'local')->get();
         foreach ($maldivians as $employee) {
             if ((float) $pension[$employee->id] > 0) {
                 continue;
             }
             $text = "Employee {$employee->resortAdmin->full_name} ({$employee->position->position_title}) is Maldivian but has no pension deduction applied. Maldivian regulations require a mandatory 7% pension contribution for all Maldivian employees.";
+            $c = $this->newCompliance($payroll, $employee->id, 'Payroll', 'Payroll Pension Compliance', $text);
+            if (!$c) {
+                continue;   // QA L2: already flagged (and HR told) for this period
+            }
             try {
                 event(new ResortNotificationEvent(Common::nofitication($this->resort->resort_id, 10, 'Payroll Pension Compliance', $text, 0, $notify->id ?? 0, 'Payroll')));
             } catch (\Exception $notifyErr) {
                 Log::warning('Pension compliance notification broadcast failed: ' . $notifyErr->getMessage());
             }
-            $c = Compliance::create(['resort_id' => $this->resort->resort_id, 'employee_id' => $employee->id, 'module_name' => 'Payroll',
-                'compliance_breached_name' => 'Payroll Pension Compliance', 'description' => $text, 'reported_on' => Carbon::now(), 'status' => 'Breached']);
             Compliance::logReminder($c->id, $c->resort_id, [$notify->id ?? 0], $this->resort->id ?? null);
         }
     }
@@ -924,34 +979,69 @@ class PayrollController extends Controller
             // one for that same period.
             $payrollCategory = $request->payroll_category ?: 'Permanent';
 
-            // P-02: a payroll for this same period that's already past
-            // draft (locked/pending_approval/approved) must be refused, not
-            // silently reset back to draft by the updateOrCreate below.
-            $existingPayroll = Payroll::where('resort_id', $resortId)
-                ->where('payroll_category', $payrollCategory)
-                ->where('start_date', $request->start_date)
-                ->where('end_date', $request->end_date)
-                ->first();
-
-            if ($existingPayroll && $existingPayroll->status !== 'draft') {
+            // QA L4: a run is one monthly cutoff cycle — exactly the periods the run screens offer (index()):
+            // previous month's cutoff + 1 to this month's cutoff (short months end on their last day). Every pay
+            // rule divides a MONTHLY salary by the period's days, so any other span pays the wrong amount; this
+            // also refuses an end date before the start (QA H9).
+            $cutoffDay = (int) (PayrollConfig::where('resort_id', $resortId)->value('cutoff_day') ?? 15);
+            $end = Carbon::parse($request->end_date)->startOfDay();
+            $cycleEnd = $end->copy()->day(min($cutoffDay, $end->daysInMonth));
+            $prevMonth = $end->copy()->startOfMonth()->subMonthNoOverflow();
+            $cycleStart = $prevMonth->copy()->day(min($cutoffDay, $prevMonth->daysInMonth))->addDay();
+            if (!$end->equalTo($cycleEnd) || !Carbon::parse($request->start_date)->startOfDay()->equalTo($cycleStart)) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'This payroll is locked/awaiting approval/approved and can no longer be changed.'
+                    'message' => 'A payroll run covers one monthly cycle: ' . $cycleStart->format('d M Y') . ' to ' . $cycleEnd->format('d M Y')
+                        . ' for this end date (cutoff day ' . $cutoffDay . ').',
                 ], 422);
             }
 
-            // ✅ Proceed to save or update draft
-            $payroll = Payroll::updateOrCreate(
-                [
-                    'resort_id' => $resortId,
-                    'payroll_category' => $payrollCategory,
-                    'start_date' => $request->start_date,
-                    'end_date' => $request->end_date
-                ],
-                [
-                    'status' => 'draft'
-                ]
-            );
+            // QA H9: no two runs of the same category may share a day (a changed cutoff day would otherwise let
+            // the same days be paid twice). Checked and saved under one lock so two saves at once can't both pass.
+            $result = DB::transaction(function () use ($resortId, $payrollCategory, $request) {
+                $overlap = Payroll::where('resort_id', $resortId)->where('payroll_category', $payrollCategory)
+                    ->whereDate('start_date', '<=', $request->end_date)->whereDate('end_date', '>=', $request->start_date)
+                    ->lockForUpdate()->get()
+                    ->first(fn ($p) => Carbon::parse($p->start_date)->toDateString() !== Carbon::parse($request->start_date)->toDateString()
+                        || Carbon::parse($p->end_date)->toDateString() !== Carbon::parse($request->end_date)->toDateString());
+                if ($overlap) {
+                    return 'These dates overlap the ' . Carbon::parse($overlap->start_date)->format('d M Y') . ' to '
+                        . Carbon::parse($overlap->end_date)->format('d M Y') . ' run (' . $overlap->status . '). The same days cannot be paid twice.';
+                }
+
+                // P-02: a payroll for this same period that's already past
+                // draft (locked/pending_approval/approved) must be refused, not
+                // silently reset back to draft by the updateOrCreate below.
+                $existingPayroll = Payroll::where('resort_id', $resortId)
+                    ->where('payroll_category', $payrollCategory)
+                    ->where('start_date', $request->start_date)
+                    ->where('end_date', $request->end_date)
+                    ->first();
+                if ($existingPayroll && $existingPayroll->status !== 'draft') {
+                    return 'This payroll is locked/awaiting approval/approved and can no longer be changed.';
+                }
+
+                // The run keeps the rate and currency of the day its draft was (last) started.
+                $settings = ResortSiteSettings::where('resort_id', $resortId)->first();
+                // ✅ Proceed to save or update draft
+                return Payroll::updateOrCreate(
+                    [
+                        'resort_id' => $resortId,
+                        'payroll_category' => $payrollCategory,
+                        'start_date' => $request->start_date,
+                        'end_date' => $request->end_date
+                    ],
+                    [
+                        'status' => 'draft',
+                        'fx_rate' => (float) ($settings->DollertoMVR ?? 0) ?: 15.42,
+                        'fx_currency' => ($settings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'Dollar',
+                    ]
+                );
+            });
+            if (is_string($result)) {
+                return response()->json(['success' => false, 'message' => $result], 422);
+            }
+            $payroll = $result;
 
             return response()->json([
                 'success' => true,
@@ -975,7 +1065,7 @@ class PayrollController extends Controller
             // payroll_id is the write key for every PayrollEmployees row
             // below — verify it belongs to this resort and is still
             // editable (P-02) before attaching anyone to it.
-            [, $error] = $this->editablePayrollOrError($request->payroll_id, $resortId);
+            [$payroll, $error] = $this->editablePayrollOrError($request->payroll_id, $resortId);
             if ($error) return $error;
 
             $employeeIds = $request->employee_ids ?? [];
@@ -987,6 +1077,12 @@ class PayrollController extends Controller
                 }
             }
 
+            // QA H8: the posted list IS the run's list — ticked employees are added, unticked ones removed (their
+            // saved figures go at the next save step, persistComputed). Only employees the picker offers may be
+            // added: Active / Probationary / Resigned (a leaver's last month), Casual on a Casual run, everyone
+            // else on a Permanent run.
+            DB::beginTransaction();
+            $kept = [];
             foreach ($employeeIds as $empId) {
                 // Fetch Employee details along with position, department and section
                 $emp_detail = Employee::with(['position', 'department', 'section'])
@@ -1003,11 +1099,23 @@ class PayrollController extends Controller
                 }
 
                 if (!$emp_detail) {
+                    DB::rollBack();
                     return response()->json([
                         'success' => false,
                         'message' => 'Employee not found for ID: ' . $empId
                     ], 404);
                 }
+                $isCasual = Common::manningCategory($emp_detail->employment_type ?? '') === 'Casual';
+                if (!in_array($emp_detail->status, ['Active', 'Probationary', 'Resigned'], true)
+                    || $isCasual !== (($payroll->payroll_category ?? 'Permanent') === 'Casual')) {
+                    DB::rollBack();
+                    return response()->json([
+                        'success' => false,
+                        'message' => "Employee {$emp_detail->Emp_id} cannot be paid in this run (status {$emp_detail->status}, "
+                            . ($isCasual ? 'Casual' : 'not Casual') . ').',
+                    ], 422);
+                }
+                $kept[] = $emp_detail->id;
 
                 // Check if section exists, otherwise set it to NULL
                 $sectionId = $emp_detail->section_id ?? null;
@@ -1027,12 +1135,19 @@ class PayrollController extends Controller
                     ]
                 );
             }
+            PayrollEmployees::where('payroll_id', $payroll->id)->whereNotIn('employee_id', $kept ?: [0])->delete();
+            // N3: someone taken out of the run no longer gets the Ramadan allowance here (and can get it elsewhere).
+            DB::table('ramadan_allowances')->where('payroll_id', $payroll->id)->whereNotIn('employee_id', $kept ?: [0])->delete();
+            DB::commit();
 
             return response()->json([
                 'success' => true,
                 'message' => 'Employees successfully added to payroll.'
             ]);
         } catch (\Exception $e) {
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
             return response()->json([
                 'success' => false,
                 'message' => 'Error saving employees: ' . $e->getMessage()
@@ -1214,7 +1329,13 @@ class PayrollController extends Controller
             // "Add deduction" window come back unchanged and need none.
             $inPayroll = PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id', 'Emp_id');
             $posted = [];
-            foreach ($request->DeductionData ?? [] as $deduction) {
+            // One JSON field: as form fields, PHP silently drops everything past 1,000 of them (about 90 employees).
+            $rows = is_string($request->DeductionData) ? json_decode($request->DeductionData, true) : $request->DeductionData;
+            if (!is_array($rows)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => 'The deductions did not arrive completely. Please try again.'], 422);
+            }
+            foreach ($rows as $deduction) {
                 if ($employeeId = $inPayroll[$deduction['id'] ?? ''] ?? null) {
                     $posted[] = [(int) $employeeId, 'city_ledger', (float) ($deduction['cityLedger'] ?? 0)];
                     $posted[] = [(int) $employeeId, 'other_deduction', (float) ($deduction['other'] ?? 0)];
@@ -1269,7 +1390,7 @@ class PayrollController extends Controller
             }
             $this->persistComputed($payroll, $computed['rows'], ['attendance', 'service_charge', 'deductions', 'review'], $computed['unit']);
             DB::commit();
-            $this->flagMinimumWage();
+            $this->flagMinimumWage($payroll);
             return response()->json(['success' => true, 'message' => 'Employees Earning Review successfully added to payroll.']);
 
         } catch (\Exception $e) {
@@ -1283,6 +1404,167 @@ class PayrollController extends Controller
         }
     }
 
+    /** The GM approves on the run's totals; everyone else outside HR/Finance stays out. */
+    private function abortUnlessTotalsReader($payrollId): void
+    {
+        abort_unless(Common::canAccessPayroll()
+            || ((Common::getEmployeeRankPosition($this->resort->GetEmployee)['rank'] ?? null) === 'GM'
+                && PayrollApproval::where('payroll_id', $payrollId)->where('resort_id', $this->resort->resort_id)->exists()), 403);
+    }
+
+    /** N3: this run's employees for the Ramadan allowance pop-up — who the grid includes, who needs attention, what is confirmed. */
+    public function ramadanList(Request $request)
+    {
+        $payroll = Payroll::where('id', $request->payroll_id)->where('resort_id', $this->resort->resort_id)->first();
+        if (!$payroll) {
+            return response()->json(['success' => false, 'message' => 'Payroll not found.'], 404);
+        }
+        if ($payroll->payroll_category === 'Casual' || !RamadanAllowance::gridDefinesOne((int) $payroll->resort_id)) {
+            return response()->json(['success' => true, 'available' => false]);
+        }
+        $ramadan = RamadanAllowance::forRun($payroll);
+        $rows = RamadanAllowance::rows((int) $payroll->resort_id, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+            $ramadan['year'], (int) $payroll->id);
+        $confirmed = RamadanAllowance::confirmation((int) $payroll->id);
+        $chosen = DB::table('ramadan_allowances')->where('payroll_id', $payroll->id)->pluck('employee_id')->map(fn ($id) => (int) $id);
+        $known = $chosen->merge(array_column($confirmed->left_out ?? [], 'id'));
+        return response()->json([
+            'success' => true, 'available' => true, 'editable' => $payroll->status === 'draft',
+            'year' => $ramadan['year'], 'starts' => $ramadan['starts']->format('d M Y'), 'due' => $ramadan['due'],
+            'can_set_religion' => Common::canManageEmployeeRecords(),
+            'rows' => $rows->whereIn('status', ['eligible', 'attention'])->values(),
+            'not_covered' => $rows->where('status', 'not_covered')->count(),
+            'confirmed' => $confirmed && $chosen->isNotEmpty() ? [
+                'employees' => $chosen, 'filters' => $confirmed->filters,
+                'reasons' => (object) collect($confirmed->left_out)->where('reason', '!=', 'Not in the filter')->pluck('reason', 'id')->all(),
+                // Joined the grid's list after HR confirmed (added to the run, religion filled in): HR should look again.
+                'new' => $rows->where('status', 'eligible')->whereNotIn('id', $known->all())->count(),
+            ] : null,
+        ]);
+    }
+
+    /** N3: HR confirms who gets it. The browser sends the choice and the reasons; amounts come from the grid. */
+    public function ramadanSave(Request $request)
+    {
+        $data = $request->validate([
+            'payroll_id' => 'required|integer',
+            'who' => 'required|in:' . implode(',', array_keys(RamadanAllowance::FILTERS)),
+            'departments' => 'nullable|array', 'departments.*' => 'integer',
+            'employees' => 'required|array', 'employees.*' => 'integer',
+            'reasons' => 'nullable|array', 'reasons.*' => 'nullable|string|max:300',
+        ]);
+        DB::beginTransaction();
+        [$payroll, $error] = $this->editablePayrollOrError($data['payroll_id'], $this->resort->resort_id);
+        if (!$error && $payroll->payroll_category === 'Casual') {
+            $error = response()->json(['success' => false, 'message' => 'Casual employees have no benefit grid, so there is no Ramadan allowance in this run.'], 422);
+        }
+        if ($error) {
+            DB::rollBack();
+            return $error;
+        }
+        try {
+            $message = RamadanAllowance::confirm($payroll, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+                ['who' => $data['who'], 'departments' => $data['departments'] ?? []], $data['reasons'] ?? [], $data['employees'], Auth::guard('resort-admin')->id());
+        } catch (\Illuminate\Database\UniqueConstraintViolationException $e) {
+            $message = 'Someone on the list was just given this Ramadan\'s allowance in another payroll or final settlement. Open the list again.';
+        }
+        if ($message) {
+            DB::rollBack();
+            return response()->json(['success' => false, 'message' => $message], 422);
+        }
+        return $this->recomputeAndRespond($payroll, ['deductions', 'review'], 'Ramadan allowance added to this payroll.');
+    }
+
+    public function ramadanRemove(Request $request)
+    {
+        $request->validate(['payroll_id' => 'required|integer']);
+        DB::beginTransaction();
+        [$payroll, $error] = $this->editablePayrollOrError($request->payroll_id, $this->resort->resort_id);
+        if ($error) {
+            DB::rollBack();
+            return $error;
+        }
+        RamadanAllowance::remove($payroll, Auth::guard('resort-admin')->id());
+        return $this->recomputeAndRespond($payroll, ['deductions', 'review'], 'Ramadan allowance removed from this payroll.');
+    }
+
+    /** N3: HR fills in a missing religion from the payroll screen; it is saved on the employee's profile. */
+    public function ramadanSetReligion(Request $request)
+    {
+        abort_unless(Common::canManageEmployeeRecords(), 403);
+        $data = $request->validate(['payroll_id' => 'required|integer', 'employee_id' => 'required|integer', 'religion' => 'required|in:0,1']);
+        [$payroll, $error] = $this->editablePayrollOrError($data['payroll_id'], $this->resort->resort_id);
+        if ($error) {
+            return $error;
+        }
+        $employee = Employee::where('id', $data['employee_id'])->where('resort_id', $this->resort->resort_id)
+            ->whereIn('id', PayrollEmployees::where('payroll_id', $payroll->id)->select('employee_id'))->first();
+        if (!$employee) {
+            return response()->json(['success' => false, 'message' => 'This employee is not in the payroll.'], 404);
+        }
+        if (in_array((string) $employee->religion, ['0', '1'], true)) {
+            return response()->json(['success' => false, 'message' => 'The religion is already recorded. Change it on the employee\'s profile.'], 422);
+        }
+        $employee->religion = (string) $data['religion'];
+        $employee->save();
+        // HR has answered: tell whoever asked, once nobody is missing any more.
+        $askedBy = DB::table('resort_notifications')->where('resort_id', $payroll->resort_id)->where('page_id', 'ramadan-religion')
+            ->where('request_id', $payroll->id)->orderByDesc('id')->value('created_by');
+        $asker = $askedBy ? Employee::where('resort_id', $payroll->resort_id)->where('Admin_Parent_id', $askedBy)->value('id') : null;
+        if ($asker && $this->ramadanMissing($payroll)->isEmpty()) {
+            try {
+                Common::notifyEmployees($payroll->resort_id, [$asker], 'Employee Religion Updated',
+                    'HR has added every missing religion. You can now confirm the Ramadan allowance in the payroll run.', 'Payroll', $payroll->id);
+            } catch (\Exception $e) {
+                Log::warning('Ramadan religion notice failed: ' . $e->getMessage());
+            }
+        }
+        return response()->json(['success' => true, 'message' => 'Religion saved on the employee\'s profile.']);
+    }
+
+    /** This run's employees with no religion recorded, except those the grid leaves out anyway. */
+    private function ramadanMissing(Payroll $payroll)
+    {
+        return RamadanAllowance::rows((int) $payroll->resort_id, PayrollEmployees::where('payroll_id', $payroll->id)->pluck('employee_id')->all(),
+            RamadanAllowance::forRun($payroll)['year'], (int) $payroll->id)->where('status', '!=', 'not_covered')->whereNull('religion')->values();
+    }
+
+    /** N3: Finance runs payroll but only HR records a religion, so Finance asks HR from the payroll screen. */
+    public function ramadanAskHr(Request $request)
+    {
+        [$payroll, $error] = $this->editablePayrollOrError($request->payroll_id, $this->resort->resort_id);
+        if ($error) {
+            return $error;
+        }
+        $missing = $this->ramadanMissing($payroll);
+        $hr = Common::getResortHrEmployeeIds($payroll->resort_id);
+        if ($missing->isEmpty() || !$hr) {
+            return response()->json(['success' => false, 'message' => $hr ? 'No religion is missing any more.' : 'No active HR employee was found to ask.'], 422);
+        }
+        Common::notifyEmployees($payroll->resort_id, $hr, 'Employee Religion Request',
+            $missing->count() . ' employee(s) have no religion recorded, so their Ramadan allowance cannot be decided. Please add it before the payroll is sent for approval.',
+            'Payroll', $payroll->id, 'ramadan-religion');
+        return response()->json(['success' => true, 'message' => 'HR has been asked to add the missing religions.']);
+    }
+
+    /** N3: the short page HR opens from that notice (HR heads cannot open a draft run itself). */
+    public function ramadanMissingReligion($id)
+    {
+        abort_unless(Common::canManageEmployeeRecords(), 403);
+        $payroll = Payroll::where('id', $id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        return view('resorts.payroll.run.missing_religion', ['page_title' => 'Missing Religion', 'payroll' => $payroll,
+            'rows' => $payroll->status === 'draft' ? $this->ramadanMissing($payroll) : collect()]);
+    }
+
+    /** N3: what the approvers see about the allowance (total, filter, who was left out, who confirmed it). */
+    public function ramadanSummary(Request $request)
+    {
+        $payroll = Payroll::where('id', $request->payroll_id)->where('resort_id', $this->resort->resort_id)->first();
+        abort_unless($payroll, 404);
+        $this->abortUnlessTotalsReader($payroll->id);
+        return response()->json(['success' => true, 'summary' => RamadanAllowance::summary($payroll)]);
+    }
+
     public function fetchTotalPayrollAmount(Request $request)
     {
         $request->validate([
@@ -1293,6 +1575,8 @@ class PayrollController extends Controller
         ]);
 
         $payrollId = $request->payrollId;
+
+        $this->abortUnlessTotalsReader($payrollId);
 
         // Sum net salary from payroll_review table
         $totalPayroll = PayrollReview::where('payroll_id', $payrollId)->sum('net_salary');
@@ -1327,6 +1611,11 @@ class PayrollController extends Controller
      */
     private function finalizeAndLockPayroll(Payroll $payroll, string $draftDate): void
     {
+        ResortSiteSettings::withRun($payroll, fn () => $this->lockAtRunRate($payroll, $draftDate));
+    }
+
+    private function lockAtRunRate(Payroll $payroll, string $draftDate): void
+    {
         $payrollId = $payroll->id;
 
         // Totals from DB (don't trust frontend values which may have comma formatting issues)
@@ -1341,14 +1630,37 @@ class PayrollController extends Controller
             $employeeId = $deduction->employee_id;
 
             if ($deduction->advance_loan > 0) {
-                // Match fetchAdvanceRecovery()'s filter exactly (status='Pending',
-                // same date window) — that's what the advance_loan figure was
-                // summed from, so every row it summed must close out here, not
-                // just one. Only Pending rows are touched, so re-running is safe.
-                PayrollRecoverySchedule::where('employee_id', $employeeId)
-                    ->where('status', 'Pending')
-                    ->whereBetween('repayment_date', [$payroll->start_date, $payroll->end_date])
-                    ->update(['status' => 'Paid']);
+                // Close out exactly what this run deducted (run currency), against the instalments
+                // fetchAdvanceRecovery() summed it from (Common::recoverableInstalments), oldest first, each in its
+                // advance's own currency (QA C2). Was: every Pending row in the period marked Paid whatever was
+                // deducted. When net pay could not cover it all (rule 4, QA H10) the uncovered part of an
+                // instalment stays Pending as its own row, so the next run collects it (rule 3).
+                $settings ??= ResortSiteSettings::where('resort_id', $payroll->resort_id)->first();
+                $runMvr = ($settings->currency ?? 'Dollar') === 'MVR';
+                $fx = (float) ($settings->DollertoMVR ?? 0) ?: 15.42;
+                $toRun = fn ($amount, $cur) => $runMvr ? ($cur === 'MVR' ? $amount : $amount * $fx) : ($cur === 'MVR' ? $amount / $fx : $amount);
+                $fromRun = fn ($amount, $cur) => $runMvr ? ($cur === 'MVR' ? $amount : $amount / $fx) : ($cur === 'MVR' ? $amount * $fx : $amount);
+                $left = (float) $deduction->advance_loan;
+                foreach (Common::recoverableInstalments([$employeeId], Carbon::parse($payroll->end_date)->toDateString()) as $due) {
+                    if ($left < 0.005) {
+                        break;
+                    }
+                    $row = PayrollRecoverySchedule::find($due->id);
+                    $dueRun = $toRun((float) $due->amount, $due->currency);
+                    if ($dueRun - $left > 0.01) {
+                        $paidPart = round($fromRun($left, $due->currency), 2);
+                        $row->replicate()->fill(['amount' => round((float) $row->amount - $paidPart, 2), 'status' => 'Pending',
+                            'interest_amount' => 0, 'remark' => trim(($row->remark ? $row->remark . ' ' : '') . '(balance carried from run ' . $payroll->id . ')')])->save();
+                        $row->amount = $paidPart;
+                        $left = 0;
+                    } else {
+                        $left -= $dueRun;
+                    }
+                    $row->status = 'Paid';
+                    $row->recovery_date = now();
+                    $row->recovered_via = 'payroll_run';
+                    $row->save();
+                }
             }
 
             if ($deduction->staff_shop > 0) {
@@ -1357,27 +1669,42 @@ class PayrollController extends Controller
                 // Was: one row with status 'pending' (no such value — the real one is
                 // 'Pending Consent') inside the period marked Paid, whatever was deducted, and
                 // payroll_deducted never recorded. Purchases without consent are never touched.
-                // Prices are USD; the run shows the resort's display currency (index()).
+                // The run shows the resort's display currency (index()); $remaining is kept in USD.
+                // Shop QA C1: each purchase's amounts are in its own payments.currency, so the USD
+                // share taken is converted back to that currency before it is recorded.
                 $settings = ResortSiteSettings::where('resort_id', $payroll->resort_id)->first();
+                $shopRate = (float) ($settings->DollertoMVR ?? 0) ?: 15.42;
                 $remaining = (float) $deduction->staff_shop;
                 if (($settings->currency ?? 'Dollar') === 'MVR') {
-                    $remaining /= (float) ($settings->DollertoMVR ?: 15.42);
+                    $remaining /= $shopRate;
                 }
+                $shopDeductedUsd = $remaining;
                 $purchases = Payment::where('emp_id', $employeeId)->whereIn('status', ['Consented', 'Partial Paid'])
                     ->orderBy('purchased_date')->orderBy('id')->get();
                 foreach ($purchases as $purchase) {
                     if ($remaining < 0.005) {
                         break;
                     }
-                    $outstanding = max(0, (float) $purchase->price - (float) $purchase->cash_paid - (float) $purchase->payroll_deducted);
-                    if ($outstanding < 0.005) {
+                    $outstanding = max(0, (float) $purchase->price - (float) $purchase->cash_paid - (float) $purchase->payroll_deducted - (float) $purchase->settled_amount);
+                    $outstandingUsd = Payment::toUsd($outstanding, $purchase->currency, $shopRate);
+                    if ($outstandingUsd < 0.005) {
                         continue;
                     }
-                    $take = min($outstanding, $remaining);
+                    $takeUsd = min($outstandingUsd, $remaining);
+                    $closes = ($outstandingUsd - $takeUsd) < 0.005;
+                    $take = $closes ? $outstanding : ($purchase->currency === 'MVR' ? $takeUsd * $shopRate : $takeUsd);
                     $purchase->payroll_deducted = round((float) $purchase->payroll_deducted + $take, 2);
-                    $purchase->status = ($outstanding - $take) < 0.005 ? 'Paid' : 'Partial Paid';
+                    $purchase->status = $closes ? 'Paid' : 'Partial Paid';
                     $purchase->save();
-                    $remaining -= $take;
+                    $remaining -= $takeUsd;
+                }
+                // Shop rule 9 / QA M3: tell the employee what payroll deducted for the shop.
+                try {
+                    Common::notifyEmployees($payroll->resort_id, [$employeeId], 'Staff shop deduction',
+                        'Payroll deducted ' . Common::formatCurrency($shopDeductedUsd - max(0, $remaining), 'USD') . ' for your staff shop purchases.',
+                        'Payroll', $payroll->id);
+                } catch (\Throwable $e) {
+                    \Log::warning('Shop deduction notification failed: ' . $e->getMessage());
                 }
             }
         }
@@ -1467,6 +1794,24 @@ class PayrollController extends Controller
         if (!$computed['ok']) {
             return response()->json(['success' => false, 'message' => $computed['message']], 422);
         }
+        // QA M5-H11 (rule 8): days punched outside the zone must be reviewed (confirmed or rejected) before the run goes on.
+        $geoPending = ParentAttendace::from('parent_attendaces as pa')
+            ->join('employees as e', 'e.id', '=', 'pa.Emp_id')->join('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
+            ->where('pa.resort_id', $resortId)->where('pa.geofence_review_status', 'pending')
+            ->whereBetween('pa.date', [Carbon::parse($payroll->start_date)->toDateString(), Carbon::parse($payroll->end_date)->toDateString()])
+            ->orderBy('pa.date')->get(['pa.date', 'ra.first_name', 'ra.last_name']);
+        if ($geoPending->isNotEmpty()) {
+            $list = $geoPending->map(fn ($r) => e(trim($r->first_name . ' ' . $r->last_name)) . ' (' . Carbon::parse($r->date)->format('d M Y') . ')');
+            return response()->json(['success' => false, 'message' => 'Days punched outside the work zone still need a review (confirm or reject, from the mobile app) before this payroll can be sent: '
+                . $list->take(15)->implode(', ') . ($list->count() > 15 ? ' … and ' . ($list->count() - 15) . ' more.' : '.')], 422);
+        }
+        // Wave A hard checks (policy payroll.pre_run_hard_checks): nothing goes to the approvers while any is open.
+        $blockers = \App\Services\Payroll\PayrollChecks::hardChecks($payroll, $computed['rows']);
+        if ($blockers) {
+            return response()->json(['success' => false, 'blockers' => $blockers,
+                'message' => 'Fix these before sending for approval:<br>' . implode('<br>', array_map('e', array_slice($blockers, 0, 15)))
+                    . (count($blockers) > 15 ? '<br>… and ' . (count($blockers) - 15) . ' more.' : '')], 422);
+        }
         DB::transaction(fn () => $this->persistComputed($payroll, $computed['rows'], ['attendance', 'service_charge', 'deductions', 'review'], $computed['unit']));
 
         // Define the 3-step approval chain
@@ -1501,11 +1846,35 @@ class PayrollController extends Controller
         return response()->json(['success' => true, 'message' => 'Payroll sent for approval.']);
     }
 
+    /** Wave A: employees whose net pay is far from their own recent baseline (deterministic; shown on the Review step). */
+    public function anomalies($payroll_id)
+    {
+        $payroll = Payroll::where('id', $payroll_id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        return response()->json(['success' => true, 'rows' => \App\Services\Payroll\PayrollChecks::anomalies($payroll),
+            'threshold' => PolicyResolver::get('payroll.anomaly_threshold_pct', null, null, (int) $payroll->resort_id),
+            // Wave C: computed commentary now, AI-phrased once the queued job has stored it (no AI call in this GET)
+            // Nothing to say before the review is saved the first time (it read "0.00 across 0 employees, -100%").
+            'commentary' => DB::table('payroll_reviews')->where('payroll_id', $payroll->id)->exists() ? \App\Services\Payroll\PayrollCommentary::forRun($payroll) : null]);
+    }
+
+    /** Wave A: BML bank upload / MIRA EWT / MRPS file of an approved or locked run (?type=xlsx for Excel). */
+    public function statutoryExport(Request $request, $payroll_id, $format)
+    {
+        $payroll = Payroll::where('id', $payroll_id)->where('resort_id', $this->resort->resort_id)->firstOrFail();
+        try {
+            return \App\Services\Payroll\StatutoryExports::download($payroll, (string) $format, (string) $request->query('type', 'csv'));
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
     /**
      * Approve or reject payroll at current step
      */
     public function approvePayroll(Request $request)
     {
+        // QA L1: anything other than an explicit approve/reject was treated as an approval.
+        $request->validate(['action' => 'required|in:approve,reject', 'payroll_id' => 'required|integer']);
         $payrollId = $request->payroll_id;
         $resortId = $this->resort->resort_id;
         $currentUser = \Auth::guard('resort-admin')->user();
@@ -1569,7 +1938,16 @@ class PayrollController extends Controller
         // The final approval and the auto-lock commit together, so a failure
         // can't leave a fully-approved but half-locked run.
         $allApproved = false;
-        DB::transaction(function () use ($approval, $isReject, $request, $employee, $currentUser, $signatureFields, $payroll, $payrollId, &$allApproved) {
+        $alreadyActed = false;
+        DB::transaction(function () use ($approval, $isReject, $request, $employee, $currentUser, $signatureFields, $payroll, $payrollId, &$allApproved, &$alreadyActed) {
+            // QA M3: two clicks at once both passed the checks above, so the final approval (and the staff-shop /
+            // loan settlement in finalizeAndLockPayroll) could run twice. Lock the run, re-check inside.
+            $lockedRun = Payroll::whereKey($payroll->id)->lockForUpdate()->first();
+            $fresh = PayrollApproval::whereKey($approval->id)->lockForUpdate()->first();
+            if (!$lockedRun || $lockedRun->status !== 'pending_approval' || !$fresh || $fresh->status !== 'pending') {
+                $alreadyActed = true;
+                return;
+            }
             $approval->update([
                 'status' => $isReject ? 'rejected' : 'approved',
                 'approver_id' => $employee->id,
@@ -1590,6 +1968,9 @@ class PayrollController extends Controller
                 }
             }
         });
+        if ($alreadyActed) {
+            return response()->json(['success' => false, 'message' => 'This step was already actioned. Refresh the page.'], 409);
+        }
 
         $period = Common::formatDate($payroll->start_date) . ' - ' . Common::formatDate($payroll->end_date);
         $approverName = $currentUser->first_name . ' ' . $currentUser->last_name;
@@ -1684,8 +2065,10 @@ class PayrollController extends Controller
         $employee = $currentUser->GetEmployee ?? null;
         $userApprovalStep = self::actionableStepFor($employee, $this->resort->resort_id, $payrollId);
 
-        // Check if current user is the supervisor (person who ran the payroll)
-        $isSupervisor = $employee && $employee->rank == 5; // SUP rank
+        // Whoever runs the payroll may send it: a supervisor, or Finance HOD / EXCOM (the same people index() lets in).
+        // Supervisors have been app-only since May 2026, so with "supervisor" alone nobody could send a run.
+        $isSupervisor = $employee && ((int) $employee->rank === 5
+            || (in_array((int) $employee->rank, [1, 2], true) && Common::isFinanceDepartment($employee->Dept_id ?? null)));
 
         return response()->json([
             'success' => true,
@@ -2336,7 +2719,8 @@ class PayrollController extends Controller
             $payroll = DB::table('payroll')->where('id', $request->payrollId)->where('resort_id', $resortId)->first(['start_date', 'end_date']);
             $dateRange = '';
             if ($payroll) {
-                $dateRange = Common::formatDate($payroll->start_date) . ' - ' . Common::formatDate($payroll->end_date);
+                // Read back by the page's scripts as DD-MM-YYYY, so not the organization's display format.
+                $dateRange = Carbon::parse($payroll->start_date)->format('d-m-Y') . ' - ' . Carbon::parse($payroll->end_date)->format('d-m-Y');
             }
             return response()->json([
                 'success' => !empty($empIds),
@@ -2508,30 +2892,13 @@ class PayrollController extends Controller
         // Day-offs and no-shows live in the roster, not in attendance rows.
         $rosterContext = Common::payrollRosterContext($resortId, $scopedEmployeeIds, $request->startDate, $request->endDate, $attendanceRecords->pluck('id'));
 
-        // Check if next month is Ramadan (based on start date)
-        $nextMonthDate = Carbon::parse($request->startDate)->addMonthNoOverflow()->startOfMonth();
-        // External lookup: a slow / unreachable / odd answer must not break the payroll
-        // calculation — treat it as "not Ramadan" (only affects the Ramadan-bonus hint).
-        // A successful answer is cached for the month, so the bonus can't flip between saving the run and the
-        // re-check at each approval step (G1) just because the lookup failed once.
-        $ramadanKey = 'payroll:ramadan:' . $nextMonthDate->format('Y-m');
-        $isNextMonthRamadan = \Cache::get($ramadanKey);
-        if ($isNextMonthRamadan === null) {
-            try {
-                $response = Http::timeout(5)->get("https://api.aladhan.com/v1/gToH", ['date' => $nextMonthDate->format('d M Y')]);
-                $isNextMonthRamadan = $response->successful() && (int) data_get($response->json(), 'data.hijri.month.number') === 9;
-                if ($response->successful()) {
-                    \Cache::put($ramadanKey, $isNextMonthRamadan, now()->addDays(62));
-                }
-            } catch (\Throwable $e) {
-                \Log::warning('Ramadan lookup failed: ' . $e->getMessage());
-                $isNextMonthRamadan = false;
-            }
-        }
-
         // One-off extra payments HR added to this run (G1) are paid as allowance lines.
         $extraPayments = $request->payrollId
-            ? PayrollManualEntry::live()->where('payroll_id', $request->payrollId)->where('kind', 'extra_payment')->get()->groupBy('employee_id')
+            ? PayrollManualEntry::live()->where('payroll_id', $request->payrollId)->where('kind', 'extra_payment')->get()->toBase()
+                // N3: the Ramadan allowance HR confirmed for this run — its own allowance line.
+                ->concat(DB::table('ramadan_allowances')->where('resort_id', $resortId)->where('payroll_id', $request->payrollId)
+                    ->get(['employee_id', 'amount', 'currency'])->each(function ($r) { $r->label = RamadanAllowance::LABEL; $r->ramadan = true; }))
+                ->groupBy('employee_id')
             : collect();
 
         // Load employee data
@@ -2540,14 +2907,15 @@ class PayrollController extends Controller
             ->get()
             ->keyBy('id');
 
-        // Group attendance by employee
-        $grouped = $attendanceRecords->groupBy('Emp_id')->map(function ($records, $empId) use (
+        // Group attendance by employee — every selected employee, not only those with attendance rows (QA M4:
+        // someone with no roster and no punch is unpaid under rule 9 but must stay visible, not drop out silently).
+        $byEmployee = $attendanceRecords->groupBy('Emp_id');
+        $grouped = collect($scopedEmployeeIds)->mapWithKeys(fn ($id) => [$id => $byEmployee[$id] ?? collect()])->map(function ($records, $empId) use (
             $employees,
             $currency,
             $settings,
             $request,
             $extraPayments,
-            $isNextMonthRamadan,
             $rosterContext
         ) {
             if (!isset($employees[$empId])) return null;
@@ -2565,7 +2933,9 @@ class PayrollController extends Controller
 
             $totalHours = $regularOT = $fridayOT = $holidayOT = 0;
             $attendance_id = null;
-            $presentCount = collect($recordsArray)->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'HalfDay'])->count();
+            // QA M5-C1: one day can hold several attendance rows (old double punches) — a date is paid once.
+            $presentCount = collect($recordsArray)->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'HalfDay'])
+                ->unique(fn ($r) => Carbon::parse($r->date)->toDateString())->count();
 
             // $presentCount above is a pure day-count — a 1-hour emergency
             // punch-out and a full 8-hour shift both counted as exactly one
@@ -2576,19 +2946,18 @@ class PayrollController extends Controller
             // so those numbers don't start showing confusing fractions).
             // Prorated by DayWiseTotalHours against a standard 8-hour day,
             // same 8-hour-day assumption the OT rate below already uses.
-            $presentDayEquivalent = 0.0;
+            $presentDayByDate = [];   // QA M5-C1: several rows on one date add up to at most one day
             foreach (collect($recordsArray)->whereIn('Status', ['Present', 'On-Time', 'Late', 'ShortLeave', 'HalfDay']) as $presentRec) {
+                $presentDate = Carbon::parse($presentRec->date)->toDateString();
                 $hasRecordedHours = !empty($presentRec->DayWiseTotalHours) && !in_array($presentRec->DayWiseTotalHours, ['0', '0:0', '0:00', '00:00'], true);
-                if (!$hasRecordedHours) {
-                    // No DayWiseTotalHours recorded (~12% of real Present rows,
-                    // confirmed against live data) — not the same thing as
-                    // "worked zero hours". Treat as a full day rather than
-                    // silently zeroing out pay for a data gap.
-                    $presentDayEquivalent += 1.0;
-                    continue;
-                }
-                $presentDayEquivalent += Common::payrollDayFraction($presentRec, $rosterContext);
+                // No DayWiseTotalHours recorded (~12% of real Present rows,
+                // confirmed against live data) — not the same thing as
+                // "worked zero hours". Treat as a full day rather than
+                // silently zeroing out pay for a data gap.
+                $presentDayByDate[$presentDate] = min(1.0, ($presentDayByDate[$presentDate] ?? 0.0)
+                    + ($hasRecordedHours ? Common::payrollDayFraction($presentRec, $rosterContext) : 1.0));
             }
+            $presentDayEquivalent = (float) array_sum($presentDayByDate);
 
             // A half day pays 50% of a full day (founder, 2026-10-15). It is stored as
             // 'HalfDayLeave' — the 'HalfDay' in the lists above isn't a real status — so it
@@ -2675,7 +3044,8 @@ class PayrollController extends Controller
                             ->whereYear('from_date', Carbon::parse($request->startDate)->year)
                             ->sum('total_days');
 
-                        if ($used < $benefitGrid->allocated_days) {
+                        // QA H7: $used already includes this leave, so the last day of a full allocation is still paid (was <).
+                        if ($used <= $benefitGrid->allocated_days) {
                             $leaveCategory = LeaveCategory::find($paidLeave->leave_category_id);
                             $isPaidLeave = ($leaveCategory->is_paid ?? 'paid') === 'paid';
 
@@ -2691,6 +3061,7 @@ class PayrollController extends Controller
                             if ($isPaidLeave) {
                                 $paidLeaveDays->push($date);
                                 $presentCount++;
+                                $presentDayEquivalent += 1.0; // QA H7: earned salary is driven by this, not $presentCount
                                 $absentCount--; // Move from absent to present (paid leave covers it)
                                 continue;
                             } else {
@@ -2706,45 +3077,87 @@ class PayrollController extends Controller
                 // No approved leave covers this day — stays as regular absent
                 // Salary is still deducted for absent days (no show = no pay)
             }
+
+            // QA H7: an approved leave day with no attendance row and no roster entry (the mobile approval writes
+            // no FullDayLeave row) was not counted at all, so paid leave went unpaid. Count it from the leave itself,
+            // with the same paid/unpaid rule as a FullDayLeave row.
+            $countedDates = collect($recordsArray)->pluck('date')->merge($dayMarks['no_shows']->pluck('date'))
+                ->merge($dayMarks['day_off_dates'])->mapWithKeys(fn ($d) => [Carbon::parse($d)->toDateString() => true])->all();
+            $leavesInPeriod = EmployeeLeave::where('emp_id', $empId)->where('status', 'Approved')
+                ->where('from_date', '<=', $request->endDate)->where('to_date', '>=', $request->startDate)->get();
+            foreach ($leavesInPeriod as $leave) {
+                $leaveCategory = LeaveCategory::find($leave->leave_category_id);
+                $isPaidLeave = Common::manningCategory($employee->employment_type ?? '') !== 'Permanent'
+                    ? $leave->is_paid_override === 'paid'
+                    : ($leaveCategory->is_paid ?? 'paid') === 'paid';
+                $lastLeaveDay = Carbon::parse($leave->to_date)->min(Carbon::parse($request->endDate));
+                for ($d = Carbon::parse($leave->from_date)->max(Carbon::parse($request->startDate)); $d->lte($lastLeaveDay); $d->addDay()) {
+                    $ymd = $d->toDateString();
+                    if (isset($countedDates[$ymd])) {
+                        continue;
+                    }
+                    $countedDates[$ymd] = true;
+                    $leaveDetails->push(['type' => $leaveCategory->leave_type ?? 'Unknown', 'color' => $leaveCategory->color ?? '#000000',
+                        'date' => $ymd, 'from' => $leave->from_date, 'to' => $leave->to_date, 'is_paid' => $isPaidLeave]);
+                    if ($isPaidLeave) {
+                        $paidLeaveDays->push($ymd);
+                        $presentCount++;
+                        $presentDayEquivalent += 1.0;
+                    } else {
+                        $unpaidAbsentCount++;
+                    }
+                }
+            }
             // dd($leaveDetails) ;
+            // QA C5/H1/H2 (rules 5-7, 13, 16): who gets overtime and the Friday / holiday premium comes from the
+            // Benefit Grid and the organization's exempt ranks (Common::payrollOtEntitlement).
+            $entitlement = Common::payrollOtEntitlement($employee);
+            $fridayPremiumHours = $holidayPremiumHours = 0.0;
             foreach ($recordsArray as $rec) {
                 $attendance_id = $rec->id;
-                if (!empty($rec->OverTime) && !in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)
-                    && strtolower(trim($rec->OTStatus ?? '')) === 'approved') {
+                // Was ->where('holiday_date', 'd M Y') against dd-mm-YYYY strings: never matched.
+                $premiumDay = Common::payrollPremiumDay((int) $this->resort->resort_id, $rec->date);
+                $recordedOt = 0.0;
+                if (!empty($rec->OverTime) && !in_array($rec->OverTime, ['0', '0:0', '0:00', '00:00', '00:00:00', '-', ''], true)) {
                     $otParts = explode(':', $rec->OverTime);
-                    $h = (int)($otParts[0] ?? 0);
-                    $m = (int)($otParts[1] ?? 0);
-                    $hours = $h + ($m / 60);
+                    $recordedOt = (int)($otParts[0] ?? 0) + ((int)($otParts[1] ?? 0) / 60);
+                }
+                if ($recordedOt > 0 && $entitlement['overtime']
+                    && strtolower(trim($rec->OTStatus ?? '')) === 'approved'
+                    && !in_array($rec->Status, Common::ATTENDANCE_NOT_WORKED, true)) {   // QA M5-C2: no OT on a day not worked
+                    $hours = $recordedOt;
                     $totalHours += $hours;
 
-                    // Classify OT: Friday OT, Holiday OT (public/resort holiday or DayOff), Regular OT
-                    $isFriday = Carbon::parse($rec->date)->isFriday();
-                    // Was ->where('holiday_date', 'd M Y') against dd-mm-YYYY strings: never matched.
-                    $isPublicHoliday = isset(Common::publicHolidayDates()[Carbon::parse($rec->date)->format('Y-m-d')]);
-                    $isResortHoliday = \DB::table('resortholidays')
-                        ->where('resort_id', $this->resort->resort_id)
-                        ->where('PublicHolidaydate', $rec->date)
-                        ->exists();
-                    $isDayOff = $rec->Status === 'DayOff';
-
-                    if ($isFriday) {
+                    // Classify OT: Friday OT, Holiday OT (public/organization holiday or DayOff), Regular OT.
+                    // Casuals and interns: Friday / holiday overtime is paid at the normal rate (rule 6).
+                    if ($premiumDay === 'friday' && $entitlement['premium_rates']) {
                         $fridayOT += $hours;
-                    } elseif ($isPublicHoliday || $isResortHoliday || $isDayOff) {
+                    } elseif (($premiumDay === 'holiday' && $entitlement['premium_rates']) || $rec->Status === 'DayOff') {
                         $holidayOT += $hours;
                     } else {
                         $regularOT += $hours;
                     }
                 }
 
-                // Friday present = entire shift counts as Friday OT (Friday is non-working day)
-                if (Carbon::parse($rec->date)->isFriday()
+                // A worked Friday / declared holiday (rule 5): the salary day already pays 1x, so the shift hours earn
+                // the extra (rate − 1) = 0.5x. Overtime hours are inside DayWiseTotalHours and are paid above once, so
+                // they are taken out (was: the whole day again at 1.5x on top of the salary day = 2.5x, and the
+                // overtime hours paid twice).
+                if ($premiumDay && $entitlement['premium_day']
                     && in_array($rec->Status, ['Present', 'On-Time', 'Late'])
                     && !empty($rec->DayWiseTotalHours)
                     && !in_array($rec->DayWiseTotalHours, ['0', '0:0', '0:00', '00:00'], true)) {
                     $dayParts = explode(':', $rec->DayWiseTotalHours);
                     $dayHours = (int)($dayParts[0] ?? 0) + ((int)($dayParts[1] ?? 0) / 60);
-                    $fridayOT += $dayHours;
-                    $totalHours += $dayHours;
+                    $shiftHours = min(max(0, $dayHours - $recordedOt), ($rosterContext['shift_minutes'][$rec->Shift_id ?? null] ?? 480) / 60);
+                    if ($premiumDay === 'friday') {
+                        $fridayOT += $shiftHours;
+                        $fridayPremiumHours += $shiftHours;
+                    } else {
+                        $holidayOT += $shiftHours;
+                        $holidayPremiumHours += $shiftHours;
+                    }
+                    $totalHours += $shiftHours;
                 }
             }
 
@@ -2784,11 +3197,22 @@ class PayrollController extends Controller
             $absentDeduct = 0;
 
             // OT formula: (monthly salary / total days in period / 8 hours) = per hour salary
-            // Normal OT = per hour × 1.25, Friday OT = per hour × 1.50, Holiday OT = per hour × 1.50
-            $perHourSalary = $basic / $totalDaysInPeriod / 8;
-            $regularOTPay = round($perHourSalary * 1.25 * $regularOT, 2);
-            $fridayOTPay = round($perHourSalary * 1.50 * $fridayOT, 2);
-            $holidayOTPay = round($perHourSalary * 1.50 * $holidayOT, 2);
+            // Normal OT = per hour × 1.25, Friday OT = per hour × 1.50, Holiday OT = per hour × 1.50 (defaults; per-resort policy)
+            $perHourSalary = $basic / $totalDaysInPeriod / PolicyResolver::get('payroll.ot_hours_per_day', $employee);
+            // A resort's payroll.ot_pay_formula (F2) replaces hourly × multiplier × hours; none set = the same figures as before.
+            $otVars = ['basic' => $basic, 'days_in_period' => $totalDaysInPeriod, 'hours_per_day' => PolicyResolver::get('payroll.ot_hours_per_day', $employee)];
+            $mNormal = PolicyResolver::get('payroll.ot_multiplier_normal', $employee);
+            $mFriday = PolicyResolver::get('payroll.ot_multiplier_friday', $employee);
+            $mHoliday = PolicyResolver::get('payroll.ot_multiplier_holiday', $employee);
+            $regularOTPay = round(Common::otPayFormula($employee, $perHourSalary, $regularOT, $mNormal, $otVars) ?? $perHourSalary * $mNormal * $regularOT, 2);
+            // friday_ot / holiday_ot show every premium hour; overtime hours earn the full rate, shift hours the
+            // extra over the salary day (QA C5/H2).
+            $fridayOvertime = $fridayOT - $fridayPremiumHours;
+            $holidayOvertime = $holidayOT - $holidayPremiumHours;
+            $fridayOTPay = round((Common::otPayFormula($employee, $perHourSalary, $fridayOvertime, $mFriday, $otVars) ?? $perHourSalary * $mFriday * $fridayOvertime)
+                + $perHourSalary * max(0, $mFriday - 1) * $fridayPremiumHours, 2);
+            $holidayOTPay = round((Common::otPayFormula($employee, $perHourSalary, $holidayOvertime, $mHoliday, $otVars) ?? $perHourSalary * $mHoliday * $holidayOvertime)
+                + $perHourSalary * max(0, $mHoliday - 1) * $holidayPremiumHours, 2);
             $totalOTPay = round($regularOTPay + $fridayOTPay + $holidayOTPay, 2);
 
             $allowanceDetails = EmployeeAllowance::with('allowanceName')
@@ -2815,7 +3239,7 @@ class PayrollController extends Controller
                 } elseif ($currency === 'Dollar' && $entry->currency === 'MVR') {
                     $amount /= $settings->DollertoMVR;
                 }
-                return ['name' => $entry->label ?: 'Extra payment', 'amount' => round($amount, 2), 'unit' => $entry->currency];
+                return ['name' => $entry->label ?: 'Extra payment', 'amount' => !empty($entry->ramadan) ? RamadanAllowance::cents($amount) : round($amount, 2), 'unit' => $entry->currency, 'ramadan' => !empty($entry->ramadan)];
             })->values();
             $totalAllowance += $extras->sum('amount');
 
@@ -2828,39 +3252,26 @@ class PayrollController extends Controller
                 $serviceCharge = $serviceCharge;
              }
             // dd($serviceCharge);
-            // Ramadan Bonus check
-            $ramadanBonus = 0;
-            if ($isNextMonthRamadan && $employee->resort?->benefitGrid) {
-                $grid = $employee->resort->benefitGrid;
-                $eligibility = $grid->ramadan_bonus_eligibility;
-                $isLocal = strtolower($employee->nationality) === 'maldivian';
-                $eligible = match ($eligibility) {
-                    'all' => true,
-                    'all_muslim' => $employee->religion === 'Muslim',
-                    'local_muslim' => $employee->religion === 'Muslim' && $isLocal,
-                    'all_local' => $isLocal,
-                    default => false
-                };
-                if ($eligible && $grid->ramadan_bonus) {
-                    $ramadanBonus = floatval($grid->ramadan_bonus);
-                    // Ramadan bonus is stored in USD, convert if display currency is MVR
-                    if ($currency === 'MVR') {
-                        $ramadanBonus *= $settings->DollertoMVR;
-                    }
-                }
-            }
-
             $deduction = DB::table('payroll_deductions')
             ->where('employee_id', $employee->id)
             ->where('payroll_id', $request->payrollId)
             ->value('total_deductions');
 
-            // dd($presentCount,$totalOTPay ,$totalAllowance ,$serviceCharge ,$earnedSalary , $ramadanBonus); 
+            // dd($presentCount,$totalOTPay ,$totalAllowance ,$serviceCharge ,$earnedSalary); 
 
-            $normalPay = round($totalOTPay + $totalAllowance + $serviceCharge + $earnedSalary + $ramadanBonus, 2);
+            // QA M4 (rules 9, 10): no paid day at all (no roster, no punch, no paid leave) = unpaid, profile
+            // allowances included; HR's one-off extra payments for the run still stand.
+            $noPaidDay = ($presentDayEquivalent + $dayOffCount) <= 0;
+            if ($noPaidDay) {
+                $totalAllowance = (float) $extras->sum('amount');
+                $allowanceBreakdown = [];
+            }
+
+            $normalPay = round($totalOTPay + $totalAllowance + $serviceCharge + $earnedSalary, 2);
 
             return [
                 'empid' => $employee->id,
+                'no_paid_day' => $noPaidDay,
                 'attendance_id' => $attendance_id,
                 'employee_id' => $employee->Emp_id,
                 'name' => $employee->resortAdmin->first_name . ' ' . $employee->resortAdmin->last_name,
@@ -2888,7 +3299,7 @@ class PayrollController extends Controller
                 'basic_salary' => $basic,
                 'total_deduction' => round($deduction ?? 0, 2),
                 'allowance_breakdown' => $allowanceBreakdown,
-                'allowances' => $employee->allowance->map(function ($a) use ($currency, $settings) {
+                'allowances' => ($noPaidDay ? collect() : $employee->allowance)->map(function ($a) use ($currency, $settings) {
                     $amount = $a->amount;
                     if ($currency === 'MVR' && $a->amount_unit === 'USD') {
                         $amount *= $settings->DollertoMVR;
@@ -2902,7 +3313,7 @@ class PayrollController extends Controller
                     ];
                 })->concat($extras)->values(),
                 'service_charge' => $serviceCharge,
-                'ramadan_bonus' => $ramadanBonus,
+                'ramadan_allowance' => round($extras->where('ramadan', true)->sum('amount'), 2),   // already one of 'allowances'
                 'normal_pay' => $normalPay,
                 'image' => Common::getResortUserPicture($employee->Admin_Parent_id),
                 'leave_types' => $this->formatLeaveTypes($leaveDetails),
@@ -2942,7 +3353,9 @@ class PayrollController extends Controller
             });
         }
 
-        return response()->json(['success' => true, 'data' => $grouped]);
+        $unpaid = $grouped->where('no_paid_day', true)->pluck('name')->map(fn ($n) => e($n));   // shown as toast HTML
+        return response()->json(['success' => true, 'data' => $grouped,
+            'warnings' => $unpaid->isEmpty() ? [] : ['No attendance, roster or paid leave in this period, so nothing is paid for: ' . $unpaid->implode(', ') . '.']]);
     }
 
     public function getDaysOffForEmployee($employeeId, $month, $year)
@@ -3032,18 +3445,25 @@ class PayrollController extends Controller
         // Both fixed to match the (already-correct) live estimate on the
         // Payroll dashboard, which uses the same outstanding-balance logic —
         // the two must agree.
+        // Shop QA C1: each purchase carries its own currency (payments.currency, snapshot at sale);
+        // price / cash_paid / payroll_deducted are in that currency. Convert each row to USD with the
+        // resort's rate, then to the run's currency — never read the (editable, deletable) product.
+        $rate = (float) ($settings->DollertoMVR ?? 0) ?: 15.42;
         $transactions = Payment::whereIn('payments.emp_id', $employeeIds)
             ->join('employees as e', 'e.id', '=', 'payments.emp_id')
-            ->join('products as p', 'p.id', '=', 'payments.product_id')
+            ->leftJoin('products as p', 'p.id', '=', 'payments.product_id')
             ->where('e.resort_id', $resortId)
             ->whereIn('payments.status', ['Consented', 'Partial Paid'])
             ->select(
                 'e.Emp_id',
-                'p.name as product_name',
+                DB::raw('COALESCE(payments.product_name, p.name) as product_name'),
                 'payments.quantity',
                 'payments.price',
+                'payments.currency',
                 'payments.cash_paid',
                 'payments.payroll_deducted',
+                'payments.settled_amount',
+                'payments.consent_channel',
                 'payments.status',
                 'payments.purchased_date'
             )
@@ -3051,46 +3471,36 @@ class PayrollController extends Controller
             ->get()
             ->groupBy('Emp_id');
 
-        // Get totals per employee
-        $staffShopData = Payment::whereIn('payments.emp_id', $employeeIds)
-            ->join('employees as e', 'e.id', '=', 'payments.emp_id')
-            ->where('e.resort_id', $resortId)
-            ->whereIn('payments.status', ['Consented', 'Partial Paid'])
-            ->select(
-                'e.Emp_id',
-                DB::raw("COALESCE(SUM(GREATEST(0, payments.price - payments.cash_paid - payments.payroll_deducted)), 0) as total_usd")
-            )
-            ->groupBy('e.Emp_id')
-            ->get()
-            ->mapWithKeys(function ($item) use ($currency, $settings, $transactions) {
-                $convRate = $settings->DollertoMVR ?? 15.42;
-                $total = ($currency === 'MVR') ? $item->total_usd * $convRate : $item->total_usd;
+        $show = fn ($own, $txn) => ($currency === 'MVR') ? Payment::toUsd($own, $txn->currency, $rate) * $rate : Payment::toUsd($own, $txn->currency, $rate);
 
-                // Build transaction details
-                $details = [];
-                if (isset($transactions[$item->Emp_id])) {
-                    foreach ($transactions[$item->Emp_id] as $txn) {
-                        $deductAmount = max(0, $txn->price - $txn->cash_paid - $txn->payroll_deducted);
-                        $deductDisplay = ($currency === 'MVR') ? $deductAmount * $convRate : $deductAmount;
+        $staffShopData = $transactions->map(function ($rows, $empCode) use ($show) {
+            $details = [];
+            $total = 0.0;
+            foreach ($rows as $txn) {
+                $deductOwn = max(0, $txn->price - $txn->cash_paid - $txn->payroll_deducted - (float) $txn->settled_amount);
+                $deductDisplay = $show($deductOwn, $txn);
+                $total += $deductDisplay;
 
-                        $details[] = [
-                            'product' => $txn->product_name,
-                            'qty' => $txn->quantity,
-                            'price' => round(($currency === 'MVR') ? $txn->price * $convRate : $txn->price, 2),
-                            'cash_paid' => round(($currency === 'MVR') ? $txn->cash_paid * $convRate : $txn->cash_paid, 2),
-                            'deduction' => round($deductDisplay, 2),
-                            'date' => Carbon::parse($txn->purchased_date)->format('d M Y'),
-                            'status' => $txn->status,
-                        ];
-                    }
-                }
+                $details[] = [
+                    'product' => $txn->product_name,
+                    'qty' => $txn->quantity,
+                    'currency' => $txn->currency ?: 'USD',
+                    'price' => round($show($txn->price, $txn), 2),
+                    'cash_paid' => round($show($txn->cash_paid, $txn), 2),
+                    'deduction' => round($deductDisplay, 2),
+                    'date' => Carbon::parse($txn->purchased_date)->format('d M Y'),
+                    'status' => $txn->status,
+                    // Rule 2: show when HR recorded the consent in person rather than the employee's phone.
+                    'consent' => $txn->consent_channel === 'in_person_hr' ? 'Consented in person (HR)' : 'Employee app',
+                ];
+            }
 
-                return [$item->Emp_id => [
-                    'Emp_id' => $item->Emp_id,
-                    'total' => round($total, 2),
-                    'transactions' => $details,
-                ]];
-            });
+            return [
+                'Emp_id' => $empCode,
+                'total' => round($total, 2),
+                'transactions' => $details,
+            ];
+        });
 
         return response()->json([
             'success' => true,
@@ -3279,83 +3689,26 @@ class PayrollController extends Controller
                 // Raw rank=3 (with a resort-wide, department-blind rank=2
                 // fallback) excluded this resort's real HR employee.
                 $notify_person = Employee::whereIn('id', Common::getResortHrEmployeeIds($this->resort->resort_id))->first();
-                if((float) $ewtMVR === 0.0)
-                {
+                // QA L2: one open record (and one notification) per employee and period, now tied to the employee
+                // (was employee_id null, created and notified again on every call).
+                $name = "{$employee->resortAdmin->first_name} {$employee->resortAdmin->last_name} ({$employee->position->position_title})";
+                $text = null;
+                if ((float) $ewtMVR === 0.0) {
+                    $text = "Employee {$name} has taxable income exceeding MVR 60,000 but no EWT deductions applied. Tax compliance requires applying standard EWT brackets.";
+                } else {
+                    $expectedEWT = (float) Common::calculateEWT($taxableIncomeMVR, (int) $this->resort->resort_id);
+                    if (round($expectedEWT, 2) !== round($ewtMVR, 2)) {
+                        $text = "EWT mismatch detected for Employee {$name}. Expected EWT: MVR " . round($expectedEWT, 2) . ", Calculated EWT: MVR " . round($ewtMVR, 2) . ". Please review the applied tax brackets or salary components.";
+                    }
+                }
+                if ($text && ($compliance = $this->newCompliance($payroll, $employee->id, 'Payroll', 'Payroll EWT Compliance', $text))) {
                     try {
-                        event(new ResortNotificationEvent(Common::nofitication(
-                                $this->resort->resort_id,
-                                10,
-                                'Payroll EWT Compliance',
-                                "Employee {$employee->resortAdmin->first_name} {$employee->resortAdmin->last_name} ({$employee->position->position_title}) has taxable income exceeding MVR 60,000 but no EWT deductions applied. Tax compliance requires applying standard EWT brackets.",
-                                0,
-                                $notify_person->id ?? 0,
-                                'Payroll'
-                        )));
+                        event(new ResortNotificationEvent(Common::nofitication($this->resort->resort_id, 10, 'Payroll EWT Compliance', $text, 0, $notify_person->id ?? 0, 'Payroll')));
                     } catch (\Exception $notifyErr) {
                         Log::warning('EWT compliance notification broadcast failed: ' . $notifyErr->getMessage());
                     }
-
-                    $compliance = Compliance::firstOrCreate([
-                            'resort_id' => $this->resort->resort_id,
-                            'employee_id' => null,
-                            'module_name' => 'Payroll',
-                            'compliance_breached_name' => 'Payroll EWT Compliance',
-                            'description' => "Employee {$employee->resortAdmin->first_name} {$employee->resortAdmin->last_name} ({$employee->position->position_title}) has taxable income exceeding MVR 60,000 but no EWT deductions applied. Tax compliance requires applying standard EWT brackets.",
-                            'reported_on' => Carbon::now(),
-                            'status' => 'Breached'
-                    ]);
                     Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
                 }
-                else
-                {
-                        $expectedEWT = 0;
-                        $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
-
-                        foreach ($brackets as $bracket) {
-                            $min = $bracket->min_salary;
-                            $max = is_null($bracket->max_salary) ? PHP_INT_MAX : $bracket->max_salary;
-                            $rate = $bracket->tax_rate;
-
-                            if ($taxableIncomeMVR > $min) {
-                                $taxableAmount = min($taxableIncomeMVR, $max) - $min;
-                                if ($taxableAmount > 0) {
-                                    $expectedEWT += $taxableAmount * ($rate / 100);
-                                }
-                            }
-                        }
-
-                        if (round($expectedEWT, 2) !== round($ewtMVR, 2)) {
-                                try {
-                                    event(new ResortNotificationEvent(Common::nofitication(
-                                        $this->resort->resort_id,
-                                        10,
-                                        'Payroll EWT Compliance',
-                                        "EWT mismatch detected for Employee {$employee->resortAdmin->first_name} {$employee->resortAdmin->last_name} ({$employee->position->position_title}). Expected EWT: MVR " . round($expectedEWT, 2) . ", Calculated EWT: MVR " . round($ewtMVR, 2) . ". Please review the applied tax brackets or salary components.",
-                                        0,
-                                        $notify_person->id ?? 0,
-                                        'Payroll'
-                                    )));
-                                } catch (\Exception $notifyErr) {
-                                    Log::warning('EWT mismatch notification broadcast failed: ' . $notifyErr->getMessage());
-                                }
-
-                                $compliance = Compliance::firstOrCreate([
-                                        'resort_id' => $this->resort->resort_id,
-                                        'employee_id' => null,
-                                        'module_name' => 'Payroll',
-                                        'compliance_breached_name' => 'Payroll EWT Compliance',
-                                        'description' => " EWT mismatch detected for Employee {$employee->resortAdmin->first_name} {$employee->resortAdmin->last_name} ({$employee->position->position_title}). 
-                                            Expected EWT: MVR " . round($expectedEWT, 2) . ", 
-                                            Calculated EWT: MVR " . round($ewtMVR, 2) . ". 
-                                            Please review the applied tax brackets or salary components.",                                        
-                                        'reported_on' => Carbon::now(),
-                                        'status' => 'Breached'
-                                ]);                        
-                                Compliance::logReminder($compliance->id, $compliance->resort_id, [$notify_person->id ?? 0], $this->resort->id ?? null);
-                        }
-
-                }
-
             }
 
             $pensionFinal = $row['deductions']['pension'];
@@ -3364,19 +3717,19 @@ class PayrollController extends Controller
             // Build EWT breakdown for tooltip
             $ewtBreakdown = [];
             if ($ewtMVR > 0) {
-                $brackets = DB::table('ewt_tax_brackets')->orderBy('min_salary')->get();
+                $brackets = Common::ewtBrackets((int) $this->resort->resort_id);
                 foreach ($brackets as $bracket) {
                     $min = $bracket->min_salary;
                     $max = is_null($bracket->max_salary) ? PHP_INT_MAX : $bracket->max_salary;
-                    $rate = $bracket->tax_rate;
-                    if ($taxableIncomeMVR > $min && $rate > 0) {
+                    $taxRate = $bracket->tax_rate;
+                    if ($taxableIncomeMVR > $min && $taxRate > 0) {
                         $taxableAmount = min($taxableIncomeMVR, $max) - $min;
                         if ($taxableAmount > 0) {
-                            $slabTax = $taxableAmount * ($rate / 100);
+                            $slabTax = $taxableAmount * ($taxRate / 100);
                             $maxDisplay = is_null($bracket->max_salary) ? 'Above' : number_format($max);
                             $ewtBreakdown[] = [
                                 'slab' => 'MVR ' . number_format($min) . ' - ' . ($bracket->max_salary ? 'MVR ' . number_format($max) : 'Above'),
-                                'rate' => $rate . '%',
+                                'rate' => $taxRate . '%',
                                 'taxable' => round(($currency === 'Dollar') ? $taxableAmount / $rate : $taxableAmount, 2),
                                 'tax' => round(($currency === 'Dollar') ? $slabTax / $rate : $slabTax, 2),
                             ];
@@ -4168,34 +4521,22 @@ class PayrollController extends Controller
             ->pluck('id')
             ->all();
 
-        $recoveryData = PayrollRecoverySchedule::whereIn('employee_id', $employeeIds)
-            ->where('status', 'Pending')
-            ->whereBetween('repayment_date', [$startDate, $endDate])
-            ->get()
+        // Answer in USD (computePayroll and the screen convert from USD). Each instalment is in its advance's own
+        // currency (QA C2: a 1,000 MVR instalment was deducted as USD 1,000). Only fully approved advances
+        // (QA H11, rule 2) and every Pending instalment due by the period end, so a missed month is collected by
+        // the next run (QA M1, rule 3) — finalizeAndLockPayroll closes out the same rows.
+        $fx = (float) (ResortSiteSettings::where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?? 0) ?: 15.42;
+        $recoveryData = Common::recoverableInstalments($employeeIds, Carbon::parse($endDate)->toDateString())
             ->groupBy('employee_id')
-            ->map(function ($group) {
+            ->map(function ($group) use ($fx) {
                 // amount IS the installment, interest already inside it (paymentRescheduleStore:
                 // interest_amount = installment − principal). Adding interest_amount again
                 // recovered the interest twice.
-                return $group->sum(fn ($item) => (float) ($item->amount ?? 0));
+                // Not rounded here: an MVR run converts back (× rate) and must land on the instalment exactly.
+                return $group->sum(fn ($item) => $item->currency === 'MVR' ? (float) $item->amount / $fx : (float) $item->amount);
             });
 
         return response()->json(['success' => true,'data' => $recoveryData]);
-    }
-
-    public function isRamadanMonth($carbonDate)
-    {
-        $day = $carbonDate->format('d');
-        $month = $carbonDate->format('m');
-        $year = $carbonDate->format('Y');
-
-        try {
-            $response = Http::timeout(5)->get("https://api.aladhan.com/v1/gToH", ['date' => "$day-$month-$year"]);
-            return $response->successful() && (int) data_get($response->json(), 'data.hijri.month.number') === 9; // 9 = Ramadan
-        } catch (\Throwable $e) {
-            \Log::warning('Ramadan lookup failed: ' . $e->getMessage());
-            return false;
-        }
     }
 
     public function downloadBankAndCashSheets(Request $request, $payroll_id)
@@ -4208,6 +4549,11 @@ class PayrollController extends Controller
                 'employees.employee.bankDetails', // required
                 'reviews.allowances'
             ])->where('resort_id', $this->resort->resort_id)->findOrFail($payroll_id);
+
+            // QA M10: money only goes out for a run every approver has signed (same rule as the BML/statutory files).
+            if (!in_array($payroll->status, ['approved', 'locked'], true)) {
+                return response()->json(['error' => 'Bank and cash sheets are only available once the payroll is approved and locked.'], 422);
+            }
 
             $spreadsheet = new Spreadsheet();
 
@@ -4237,9 +4583,17 @@ class PayrollController extends Controller
             // Add cash sheet
             $this->addCashSheet($spreadsheet, $cashEmployees, $payroll);
 
-            // ✅ Add unified bank employees to both sheets
-            $this->addBankSheet($spreadsheet, $bankEmployees, $payroll, 'Bank Sheet - MVR', 'MVR');
-            $this->addBankSheet($spreadsheet, $bankEmployees, $payroll, 'Bank Sheet - USD', 'USD');
+            // QA C3: each bank-paid employee goes on ONE sheet — the currency of their bank account (their salary
+            // currency when they hold both). Was: everyone on both sheets at full net pay, so paid twice. With no
+            // account at all they go on their salary-currency sheet, flagged, instead of "N/A".
+            // ponytail: whole net pay to one account; a USD/MVR payout split (QA N1) needs its own settings first.
+            $sheetCurrency = function ($emp) {
+                $accounts = collect($emp->bankDetails ?? [])->pluck('currency')->map(fn ($c) => strtoupper((string) $c))->filter();
+                $salary = strtoupper((string) ($emp->basic_salary_currency ?: 'USD')) === 'MVR' ? 'MVR' : 'USD';
+                return $accounts->contains($salary) ? $salary : ($accounts->first(fn ($c) => in_array($c, ['USD', 'MVR'], true)) ?? $salary);
+            };
+            $this->addBankSheet($spreadsheet, $bankEmployees->filter(fn ($e) => $sheetCurrency($e->employee) === 'MVR'), $payroll, 'Bank Sheet - MVR', 'MVR');
+            $this->addBankSheet($spreadsheet, $bankEmployees->filter(fn ($e) => $sheetCurrency($e->employee) === 'USD'), $payroll, 'Bank Sheet - USD', 'USD');
 
             $writer = new Xlsx($spreadsheet);
             $fileName = 'Payroll_Sheets_' . now()->format('Y_m_d') . '.xlsx';
@@ -4321,23 +4675,16 @@ class PayrollController extends Controller
             if (!$review) continue;
 
             // Find account matching the specific currency only
-            $bankAccount = optional($emp->bankDetails)->firstWhere('currency', $currency);
-            $accountNumber = $bankAccount?->account_no ?? 'N/A';
-            $accountName = $bankAccount?->account_name ?? ($emp->resortAdmin->first_name . ' ' . $emp->resortAdmin->last_name);
+            $bankAccount = collect($emp->bankDetails ?? [])->first(fn ($b) => strtoupper((string) $b->currency) === $currency);
+            $accountNumber = $bankAccount?->account_no ?: 'MISSING - add a ' . $currency . ' bank account';
 
-            $amount = 0;
-            $netSalary = $review->net_salary ?? 0;
-
-            if ($currency === 'USD') {
-                $amount = $netSalary;
-            }
-
-            if ($currency === 'MVR') {
-                // Convert net salary from USD to MVR
-                $settings = ResortSiteSettings::where('resort_id', $this->resort->resort_id)->first();
-                $rate = $settings->DollertoMVR ?? 15.42;
-                $amount = round($netSalary * $rate, 2);
-            }
+            // QA C3: net_salary is stored in the run's display currency (computePayroll), not always USD — convert
+            // from that. Was: the USD sheet printed an MVR figure and the MVR sheet multiplied it by 15.42 again.
+            $settings ??= ResortSiteSettings::where('resort_id', $this->resort->resort_id)->first();
+            $runUnit = ($settings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'USD';
+            $rate = (float) ($settings->DollertoMVR ?? 0) ?: 15.42;
+            $netSalary = (float) ($review->net_salary ?? 0);
+            $amount = round($runUnit === $currency ? $netSalary : ($currency === 'MVR' ? $netSalary * $rate : $netSalary / $rate), 2);
 
             // Skip if amount is zero or less
             if ($amount <= 0) continue;

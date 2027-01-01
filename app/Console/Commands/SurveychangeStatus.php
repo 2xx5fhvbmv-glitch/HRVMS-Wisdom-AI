@@ -46,6 +46,7 @@ class SurveychangeStatus extends Command
         // needing two separate catch-up runs.
         $today = Carbon::today()->toDateString();
         ParentSurvey::where('Start_date', '<=', $today)->where('Status', 'Publish')->update(['Status' => 'OnGoing']);
-        ParentSurvey::where('End_date', '<=', $today)->whereIn('Status', ['Publish', 'OnGoing'])->update(['Status' => 'Complete']);
+        // Survey H4 / rule 5: the end date is answerable until 23:59, so close only once it has passed.
+        ParentSurvey::where('End_date', '<', $today)->whereIn('Status', ['Publish', 'OnGoing'])->update(['Status' => 'Complete']);
     }
 }  

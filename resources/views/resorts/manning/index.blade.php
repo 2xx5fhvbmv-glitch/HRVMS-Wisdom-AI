@@ -29,7 +29,7 @@
             <div class="row justify-content-between g-3">
                 <div class="col-auto">
                     <div class="page-title">
-                        <span>WORKFORCE PLANNING</span>
+                        <span>PEOPLE MANAGEMENT</span>
                         <h1>{{ $page_title }}</h1>
                     </div>
                 </div>

@@ -153,7 +153,7 @@ class LiabilitiesController extends Controller
                 // date. The previous whereBetween('joining_date', ...) was
                 // the root cause of the wrong count flagged on this page.
                 $employees = Employee::with(['resortAdmin', 'position', 'department', 'VisaRenewal.VisaChild', 'WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild', 'WorkPermit', 'EmployeeInsurance.InsuranceChild', 'QuotaSlotRenewal'])
-                    ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+                    ->where('residency_type', 'expat')
                     ->where('status','Active')
                     ->where('resort_id', $this->resort->resort_id)
                     ->get()
@@ -279,7 +279,7 @@ class LiabilitiesController extends Controller
                 // Date window applies to the liability rows, not the employee
                 // joining date (which made the count regress to "employees
                 // who joined this month" — the bug flagged on this page).
-                $TotalExpactEmployee       = Employee::where('status','Active')->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])->where('resort_id', $this->resort->resort_id)->count();
+                $TotalExpactEmployee       = Employee::where('status','Active')->where('residency_type', 'expat')->where('resort_id', $this->resort->resort_id)->count();
                 $TotalExpactEmployeecounts = $TotalExpactEmployee;
                 $TotalExpactEmployeecounts = $TotalExpactEmployeecounts > 0 ? $TotalExpactEmployeecounts : 1; // zero can not be used in multiplication, so we set it to 1 if zero
 
@@ -382,7 +382,7 @@ class LiabilitiesController extends Controller
         $budgetPerEmp = $this->toUsd($config[$cfgKey]['amount'] ?? 0, $config[$cfgKey]['unit'] ?? 'MVR') * $months;
 
         $employees = Employee::with(['resortAdmin', 'position', 'department', 'WorkPermit', 'EmployeeInsurance', 'WorkPermitMedicalRenewal', 'QuotaSlotRenewal'])
-            ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+            ->where('residency_type', 'expat')
             ->where('status', 'Active')
             ->where('resort_id', $rid)
             ->get();
@@ -529,7 +529,7 @@ class LiabilitiesController extends Controller
          // Drill-in / per-category employee list also filters liabilities by
          // the date window, NOT the employee's joining_date.
          $employees = Employee::with(['resortAdmin', 'position', 'department', 'VisaRenewal.VisaChild', 'WorkPermitMedicalRenewal.WorkPermitMedicalRenewalChild', 'WorkPermit', 'EmployeeInsurance.InsuranceChild', 'QuotaSlotRenewal'])
-                    ->whereRaw('LOWER(TRIM(nationality)) != ?', ['maldivian'])
+                    ->where('residency_type', 'expat')
                     ->where('status','Active')
                     ->where('resort_id', $this->resort->resort_id)
                     ->get()

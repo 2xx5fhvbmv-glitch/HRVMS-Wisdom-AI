@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\People\Employee;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use App\Services\Policy\PolicyResolver;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
@@ -548,7 +549,7 @@ class EmployeeController extends Controller
             if (!$placement) {
                 return response()->json([
                     'success' => false,
-                    'message' => 'The selected vacancy does not exist for this resort or has not been approved yet.'
+                    'message' => 'The selected vacancy does not exist for this organization or has not been approved yet.'
                 ]);
             }
             // Verify-2 M3: hiring into an HR-rights position (HR department, rank 3, designated HR position) is HR head / master admin only.
@@ -622,7 +623,7 @@ class EmployeeController extends Controller
             // the Probation module ignores them.
             $isProbationary  = ($request->employment_status === 'Probationary');
             $probation_end_date = $isProbationary
-                ? Carbon::createFromFormat('Y-m-d', $joining_date)->addMonths(3)->format('Y-m-d')
+                ? Carbon::createFromFormat('Y-m-d', $joining_date)->addMonths((int) PolicyResolver::get('people.probation_months', null, null, $this->resort->resort_id))->format('Y-m-d')
                 : null;
             $probation_status = $isProbationary ? 'Active' : 'Confirmed';
 
@@ -766,7 +767,7 @@ class EmployeeController extends Controller
                             . strtoupper((string) $file->getClientOriginalExtension()),
                     ])->withInput();
                 }
-                $profilePicture = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
+                $profilePicture = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name,null,false);
 
                 if($profilePicture['status'] == 'success'){
                     $resortAdmin->profile_picture = $profilePicture['path'];
@@ -817,7 +818,8 @@ class EmployeeController extends Controller
             if(!empty($request->education)){
                 foreach ($request->education as $edu) {
 
-                    if($edu['document']){
+                    $edu_uploadedFile = null;
+                    if(!empty($edu['document'])){
                         $file = $edu['document'];
                         $edu_uploadedFile = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
                     }
@@ -829,7 +831,7 @@ class EmployeeController extends Controller
                         'degree' => $edu['degree_earned'],
                         'attendance_period' => $edu['attendance_period'],
                         'location' => $edu['location'],
-                        'certification' => $uploadedFile['path'] ?? null,
+                        'certification' => $edu_uploadedFile['path'] ?? null,
                     ]);
                 }
             }
@@ -838,6 +840,7 @@ class EmployeeController extends Controller
             if(!empty($request->experience)){
                 foreach ($request->experience as $exp) {
 
+                    $uploadedFile = null;
                     if( isset($exp['document']) && $exp['document']){
                         $file = $exp['document'];
                         $uploadedFile = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
@@ -866,8 +869,8 @@ class EmployeeController extends Controller
             // matches rank=3 anywhere or HR-department rank 1/2 correctly.
             $notify_person = Employee::whereIn('id', Common::getResortHrEmployeeIds($this->resort->resort_id))->first();
 
-            $minWageMVR = 8021; // Minimum wage in MVR
-            $minWageUSD = 520; // Minimum wage in USD
+            $minWageMVR = PolicyResolver::get('compliance.min_wage_mvr', $employee);
+            $minWageUSD = PolicyResolver::get('compliance.min_wage_usd', $employee);
                 if($employee->basic_salary < $minWageMVR && $employee->basic_salary_currency == 'MVR' || $employee->basic_salary < $minWageUSD && $employee->basic_salary_currency == 'USD') {
 
                     event(new ResortNotificationEvent(Common::nofitication(
@@ -900,11 +903,11 @@ class EmployeeController extends Controller
                 // Get counts
                 $totalEmployees = Employee::where('resort_id', $this->resort->resort_id)->count();
                 $expatCount = Employee::where('resort_id', $this->resort->resort_id)
-                        ->where('nationality', '!=', 'Maldivian')
+                        ->where('residency_type', 'expat')
                         ->count();
 
                 $localCount = Employee::where('resort_id', $this->resort->resort_id)
-                        ->where('nationality', 'Maldivian')
+                        ->where('residency_type', 'local')
                         ->count();
 
                 $compliance = null;
@@ -942,7 +945,7 @@ class EmployeeController extends Controller
                     }
                     // Expat-Local Ratio compliance End
 
-                    if($employee->nationality != 'Maldivian'){
+                    if(!Common::isLocal($employee)){
                         $ResortPosition = ResortPosition::where('resort_id', $this->resort->resort_id)
                             ->where('id', $employee->Position_id)
                             ->first();
@@ -1132,7 +1135,7 @@ class EmployeeController extends Controller
         $teams = SOSTeamManagementModel::where('resort_id',$resort_id)->get();
         $roles = SOSRolesAndPermission::where('resort_id',$resort_id)->get();
         $nationality = config('settings.nationalities');
-        if($employee->nationality != "Maldivian")
+        if(!Common::isLocal($employee))
         {
             $costs = ResortBudgetCost::where('resort_id', $resort_id)->where('cost_title','Operational Cost')->whereIn('details',['Both','Xpat Only'])->get();
         }
@@ -1182,8 +1185,8 @@ class EmployeeController extends Controller
                 ]);
             }
 
-            $minWageMVR = 8021; // Minimum wage in MVR
-            $minWageUSD = 520; // Minimum wage in MVR
+            $minWageMVR = PolicyResolver::get('compliance.min_wage_mvr', $employee);
+            $minWageUSD = PolicyResolver::get('compliance.min_wage_usd', $employee);
             // Check if the current employee's salary is below minimum wage
             $isBelowMinWage = false;
 
@@ -1455,7 +1458,7 @@ class EmployeeController extends Controller
             ->where('type', 'experience')
             ->first();
         if (!$template) {
-            return response()->json(['success' => false, 'message' => 'Experience/Employment Letter template not found for this resort. Please create one in People > Configuration.'], 404);
+            return response()->json(['success' => false, 'message' => 'Experience/Employment Letter template not found for this organization. Please create one in People > Configuration.'], 404);
         }
 
         $resort = Resort::findOrFail($resort_id);
@@ -1847,7 +1850,7 @@ class EmployeeController extends Controller
         $folder_name = $fileManagement->Folder_Name;
 
         if ($request->hasFile('profile_picture') && $employee->resortAdmin) {
-            $upload = Common::AWSEmployeeFileUpload($this->resort->resort_id, $request->file('profile_picture'), $folder_name);
+            $upload = Common::AWSEmployeeFileUpload($this->resort->resort_id, $request->file('profile_picture'), $folder_name, null, false);
             if (($upload['status'] ?? '') === 'success') {
                 $employee->resortAdmin->profile_picture = $upload['path'];
                 $employee->resortAdmin->save();
@@ -2431,7 +2434,7 @@ class EmployeeController extends Controller
             $ewtEligible = $totalEarningMVR >= 30000;
 
             // Calculate pension: 7% of basic salary (in MVR)
-            $pensionFinal = round(($basicSalaryInMVR * 0.07), 2);
+            $pensionFinal = round(($basicSalaryInMVR * (PolicyResolver::get('payroll.pension_employee_rate', null, null, $this->resort->resort_id) / 100)), 2);
 
             // Update employee
             $employee = Employee::where('resort_id', $this->resort->resort_id)->findOrFail($employeeId);
@@ -2650,17 +2653,14 @@ class EmployeeController extends Controller
         //     $filePath = Common::uploadFile($file, $fileName, $uploadPath);
         //     $education->certification = $filePath;
         // }
-        $folderName = FilemangementSystem::where('resort_id', $this->resort->resort_id)
-            ->where('Folder_Name', $education->employee_id)
-            ->where('Folder_Type', 'categorized')
-            ->first();
+        $empCode = Employee::where('resort_id', $this->resort->resort_id)->where('id', $education->employee_id)->value('Emp_id');
 
         if ($request->hasFile('certification')) {
             $file = $request->file('certification'); // ✅ Fix: define $file
             $fileName = time() . '_' . $file->getClientOriginalName();
-            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $folderName->Folder_Name);
+            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $empCode);
             if($aws['status'] == true){
-                $education->certification = $filePath;
+                $education->certification = $aws['path'];
             }
         }
 
@@ -2712,16 +2712,13 @@ class EmployeeController extends Controller
         //     $education->certification = $filePath;
         // }
 
-        $folderName = FilemangementSystem::where('resort_id', $this->resort->resort_id)
-            ->where('Folder_Name', $education->employee_id)
-            ->where('Folder_Type', 'categorized')
-            ->first();
+        $empCode = Employee::where('resort_id', $this->resort->resort_id)->where('id', $education->employee_id)->value('Emp_id');
 
         if ($request->hasFile('certification')) {
             $file = $request->file('certification'); // ✅ Fix: define $file
             $fileName = time() . '_' . $file->getClientOriginalName();
 
-            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $folderName->Folder_Name);
+            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $empCode);
             if($aws['status'] == true){
                 $education->certification = $aws['path'];
             }
@@ -2866,32 +2863,43 @@ class EmployeeController extends Controller
         }
         $flag = $request->doc_type;
         $url = config('services.ai_extract.base_url').'extract_education_exp_details?doc_type='.urlencode($flag);
-        $curl = curl_init();
-        $postFields = [
-            'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
-            'doc_type' => $flag,
-        ];
-        curl_setopt_array($curl, [
-            CURLOPT_URL => $url,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $postFields,
-            CURLOPT_HTTPHEADER => [
-                'Accept: application/json',
-                // The Wisdom AI service has no auth of its own beyond this
-                // shared-secret header (config/services.php 'wisdom_ai').
-                'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
-            ],
-        ]);
-        $response = curl_exec($curl);
-        $err = curl_error($curl);
-        curl_close($curl);
-        if($err)
+        // F7: the same file is read once per resort and doc type (AiProcessingCache); a failed read is not cached.
+        $AI_Data = \App\Services\AiProcessingCache::remember((int) $this->resort->resort_id, 'people.extract_details.' . $flag, (string) file_get_contents($file->getRealPath()), function () use ($url, $file, $flag) {
+            $curl = curl_init();
+            $postFields = [
+                'file' => new \CURLFile($file->getRealPath(), $file->getMimeType(), $file->getClientOriginalName()),
+                'doc_type' => $flag,
+            ];
+            curl_setopt_array($curl, [
+                CURLOPT_URL => $url,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_POST => true,
+                CURLOPT_POSTFIELDS => $postFields,
+                CURLOPT_HTTPHEADER => [
+                    'Accept: application/json',
+                    // The Wisdom AI service has no auth of its own beyond this
+                    // shared-secret header (config/services.php 'wisdom_ai').
+                    'X-Internal-Key: ' . config('services.wisdom_ai.internal_key'),
+                ],
+            ]);
+            $response = curl_exec($curl);
+            $err = curl_error($curl);
+            curl_close($curl);
+            if ($err) {
+                return ['__error' => $err, '__curl' => true];
+            }
+            $decoded = json_decode($response, true);
+            // FastAPI errors come back as {"detail": ...}: answer them as before, but don't cache them.
+            return is_array($decoded) && !isset($decoded['detail']) ? $decoded : ['__error' => 'no data', '__reply' => $decoded];
+        }, null, ['feature' => 'ai_service.extract_education_exp_details', 'provider' => 'ai_service', 'record_call' => true]);
+        if (!empty($AI_Data['__curl']))
         {
-            \Log::warning('extractDetails: AI service call failed', ['doc_type' => $flag, 'error' => $err]);
+            \Log::warning('extractDetails: AI service call failed', ['doc_type' => $flag, 'error' => $AI_Data['__error']]);
             return response()->json(['success' => false, 'message' => 'Could not read the document right now. Please fill the details in by hand.']);
         }
-        $AI_Data = json_decode($response, true);
+        if (isset($AI_Data['__error'])) {
+            $AI_Data = $AI_Data['__reply'];
+        }
         return response()->json(['success' => true, 'data' => $AI_Data ?? null]);
     }
 

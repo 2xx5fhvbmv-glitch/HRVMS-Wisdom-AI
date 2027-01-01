@@ -19,7 +19,8 @@ class DutyRoster extends Model
 
         self::saving(function ($model) {
             if (!$model->exists) {
-                $model->created_by = Auth::guard('resort-admin')->user()->id;
+                // QA M5-H6: nullsafe — the attendance import runs on the queue worker with nobody signed in.
+                $model->created_by = Auth::guard('resort-admin')->user()?->id;
             }
 
             if(Auth::guard('resort-admin')->check()) {

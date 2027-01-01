@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\People;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use App\Services\Policy\PolicyResolver;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\Validator;
 use App\Models\Employee;
@@ -110,11 +111,11 @@ class DashboardController extends Controller
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $localEmployees = Employee::where('nationality', 'Maldivian')->where('resort_id',$resort_id)
+        $localEmployees = Employee::where('residency_type', 'local')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$resort_id)
+        $expatEmployees = Employee::where('residency_type', 'expat')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
@@ -161,9 +162,10 @@ class DashboardController extends Controller
         //   AND the probation window has not ended — window end is
         //   probation_end_date, or joining_date + 3 months when it is unset.
         $probationToday  = Carbon::today();
-        $probationCutoff = $probationToday->copy()->subMonths(3)->toDateString();
-        // Effective probation-end date: the explicit column, or joining_date + 3 months.
-        $probationWindowSql = 'COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $resort_id);
+        $probationCutoff = $probationToday->copy()->subMonths($probationMonths)->toDateString();
+        // Effective probation-end date: the explicit column, or joining_date + probation months (policy, default 3).
+        $probationWindowSql = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $probationalEmployees = Employee::where('resort_id', $resort_id)
             ->whereIn('probation_status', ['Active', 'Extended'])
@@ -437,7 +439,14 @@ class DashboardController extends Controller
         $liabilityMonthlyTrend      = $liability['monthly_trend'];
         $liabilityCostComparison    = $liability['cost_comparison'];
 
-        return view('resorts.people.employee.hrdashboard',compact('page_title','resort','totalExitInitiated','pendingResignationsForHr','pendingResignationsForHrCount','average_salary_increase','total_active_employees','total_inactive_employees','total_new_hired','expected_employees','male_emp','female_emp','resort_divisions','localEmployees','expatEmployees','announcements','totalPublished','categoryCounts','probationalEmployees','activeProbationCount','failedProbationCount','completedProbationCount','total_promotions','recent_promotions','employeeInfoUpdateRequest','advanceSalary','guarantorCount','advanceSalaryRescheduleAmount','totalLoanRequests','totalAdvanceRequests','totalSalaryIncrementShortListedEmp','SLE_basic_salary','totalProposedIncrementAmount','averageIncrementPercentage','pandingIncrement','approvedIncrement','rejectedIncrement','onHoldIncrement','totalRepayment','exitClearances','ExitClearanceFormAssignments','exit_interviews','reasonLabels','reasonCounts','attritionLabels','attritionCounts','exit_interview_form','lineData','lineLabels','departments','total_resignations','withdraw_resignations','resignationCounts','count30','count15','count7','approvalPending','approvalApproved','approvalHeld','approvalRejected','oldestPendingApproval','liabilityYear','liabilityEstimated','liabilityActualPaid','liabilityPaidPercent','liabilityMonthlyTrend','liabilityCostComparison','resortLocationCount','maleLocationCount','trainingCompletionRate'));
+        // Wave C: workforce-health metrics (computed, dept-scoped) + AI-worded bullets from the queued job once stored.
+        $workforceHealth = null;
+        try {
+            $workforceHealth = \App\Services\People\WorkforceHealth::summary((int) $resort_id, is_array($scopedDeptIds) ? $scopedDeptIds : null);
+        } catch (\Throwable $e) {
+            \Log::warning('Workforce health failed: ' . $e->getMessage());
+        }
+        return view('resorts.people.employee.hrdashboard',compact('workforceHealth','page_title','resort','totalExitInitiated','pendingResignationsForHr','pendingResignationsForHrCount','average_salary_increase','total_active_employees','total_inactive_employees','total_new_hired','expected_employees','male_emp','female_emp','resort_divisions','localEmployees','expatEmployees','announcements','totalPublished','categoryCounts','probationalEmployees','activeProbationCount','failedProbationCount','completedProbationCount','total_promotions','recent_promotions','employeeInfoUpdateRequest','advanceSalary','guarantorCount','advanceSalaryRescheduleAmount','totalLoanRequests','totalAdvanceRequests','totalSalaryIncrementShortListedEmp','SLE_basic_salary','totalProposedIncrementAmount','averageIncrementPercentage','pandingIncrement','approvedIncrement','rejectedIncrement','onHoldIncrement','totalRepayment','exitClearances','ExitClearanceFormAssignments','exit_interviews','reasonLabels','reasonCounts','attritionLabels','attritionCounts','exit_interview_form','lineData','lineLabels','departments','total_resignations','withdraw_resignations','resignationCounts','count30','count15','count7','approvalPending','approvalApproved','approvalHeld','approvalRejected','oldestPendingApproval','liabilityYear','liabilityEstimated','liabilityActualPaid','liabilityPaidPercent','liabilityMonthlyTrend','liabilityCostComparison','resortLocationCount','maleLocationCount','trainingCompletionRate'));
     }
 
     public function admin_dashboard()
@@ -493,9 +502,9 @@ class DashboardController extends Controller
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))
             ->tap($activeScope)
             ->count();
-        $localEmployees = Employee::where('nationality', 'Maldivian')->where('resort_id',$resort_id)
+        $localEmployees = Employee::where('residency_type', 'local')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))->tap($activeScope)->count();
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')->where('resort_id',$resort_id)
+        $expatEmployees = Employee::where('residency_type', 'expat')->where('resort_id',$resort_id)
             ->when(is_array($scopedDeptIds), fn($q) => $q->whereIn('Dept_id', $scopedDeptIds))->tap($activeScope)->count();
         // No limit — the dashboard Announcements table paginates client-side
         // (DataTables, 4 per page), so it needs the full list.
@@ -540,9 +549,10 @@ class DashboardController extends Controller
         //   AND the probation window has not ended — window end is
         //   probation_end_date, or joining_date + 3 months when it is unset.
         $probationToday  = Carbon::today();
-        $probationCutoff = $probationToday->copy()->subMonths(3)->toDateString();
-        // Effective probation-end date: the explicit column, or joining_date + 3 months.
-        $probationWindowSql = 'COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL 3 MONTH))';
+        $probationMonths = (int) PolicyResolver::get('people.probation_months', null, null, $resort_id);
+        $probationCutoff = $probationToday->copy()->subMonths($probationMonths)->toDateString();
+        // Effective probation-end date: the explicit column, or joining_date + probation months (policy, default 3).
+        $probationWindowSql = "COALESCE(probation_end_date, DATE_ADD(joining_date, INTERVAL {$probationMonths} MONTH))";
 
         $probationalEmployees = Employee::where('resort_id', $resort_id)
             ->whereIn('probation_status', ['Active', 'Extended'])
@@ -816,7 +826,14 @@ class DashboardController extends Controller
         $liabilityMonthlyTrend      = $liability['monthly_trend'];
         $liabilityCostComparison    = $liability['cost_comparison'];
 
-        return view('resorts.people.employee.admindashboard',compact('page_title','resort','totalExitInitiated','pendingResignationsForHr','pendingResignationsForHrCount','average_salary_increase','total_active_employees','total_inactive_employees','total_new_hired','expected_employees','male_emp','female_emp','resort_divisions','localEmployees','expatEmployees','announcements','totalPublished','categoryCounts','probationalEmployees','activeProbationCount','failedProbationCount','completedProbationCount','total_promotions','recent_promotions','employeeInfoUpdateRequest','advanceSalary','guarantorCount','advanceSalaryRescheduleAmount','totalLoanRequests','totalAdvanceRequests','totalSalaryIncrementShortListedEmp','SLE_basic_salary','totalProposedIncrementAmount','averageIncrementPercentage','pandingIncrement','approvedIncrement','rejectedIncrement','onHoldIncrement','totalRepayment','exitClearances','ExitClearanceFormAssignments','exit_interviews','reasonLabels','reasonCounts','attritionLabels','attritionCounts','exit_interview_form','lineData','lineLabels','departments','total_resignations','withdraw_resignations','resignationCounts','count30','count15','count7','approvalPending','approvalApproved','approvalHeld','approvalRejected','oldestPendingApproval','liabilityYear','liabilityEstimated','liabilityActualPaid','liabilityPaidPercent','liabilityMonthlyTrend','liabilityCostComparison','resortLocationCount','maleLocationCount','trainingCompletionRate'));
+        // Wave C: workforce-health metrics (computed, dept-scoped) + AI-worded bullets from the queued job once stored.
+        $workforceHealth = null;
+        try {
+            $workforceHealth = \App\Services\People\WorkforceHealth::summary((int) $resort_id, is_array($scopedDeptIds) ? $scopedDeptIds : null);
+        } catch (\Throwable $e) {
+            \Log::warning('Workforce health failed: ' . $e->getMessage());
+        }
+        return view('resorts.people.employee.admindashboard',compact('workforceHealth','page_title','resort','totalExitInitiated','pendingResignationsForHr','pendingResignationsForHrCount','average_salary_increase','total_active_employees','total_inactive_employees','total_new_hired','expected_employees','male_emp','female_emp','resort_divisions','localEmployees','expatEmployees','announcements','totalPublished','categoryCounts','probationalEmployees','activeProbationCount','failedProbationCount','completedProbationCount','total_promotions','recent_promotions','employeeInfoUpdateRequest','advanceSalary','guarantorCount','advanceSalaryRescheduleAmount','totalLoanRequests','totalAdvanceRequests','totalSalaryIncrementShortListedEmp','SLE_basic_salary','totalProposedIncrementAmount','averageIncrementPercentage','pandingIncrement','approvedIncrement','rejectedIncrement','onHoldIncrement','totalRepayment','exitClearances','ExitClearanceFormAssignments','exit_interviews','reasonLabels','reasonCounts','attritionLabels','attritionCounts','exit_interview_form','lineData','lineLabels','departments','total_resignations','withdraw_resignations','resignationCounts','count30','count15','count7','approvalPending','approvalApproved','approvalHeld','approvalRejected','oldestPendingApproval','liabilityYear','liabilityEstimated','liabilityActualPaid','liabilityPaidPercent','liabilityMonthlyTrend','liabilityCostComparison','resortLocationCount','maleLocationCount','trainingCompletionRate'));
     }
 
     /**
@@ -1039,12 +1056,12 @@ class DashboardController extends Controller
     {
         $resort_id = $this->resort->resort_id;
         // Count local employees (Maldivian)
-        $localEmployees = Employee::where('nationality', 'Maldivian')
+        $localEmployees = Employee::where('residency_type', 'local')
                                 ->where('resort_id', $resort_id)
                                 ->count();
 
         // Count expatriate employees (non-Maldivian)
-        $expatEmployees = Employee::where('nationality', '!=', 'Maldivian')
+        $expatEmployees = Employee::where('residency_type', 'expat')
                                 ->where('resort_id', $resort_id)
                                 ->count();
 

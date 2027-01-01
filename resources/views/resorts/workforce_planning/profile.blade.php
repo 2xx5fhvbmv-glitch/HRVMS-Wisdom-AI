@@ -74,7 +74,7 @@
                                          their actual rank (HOD, HR, GM, etc). --}}
                                     @php $type = config('settings.Position_Rank.' . $profile->GetEmployee->rank, 'Employee'); @endphp
                                 @else
-                                    @php $type="Resort Admin"; @endphp
+                                    @php $type="Organization Admin"; @endphp
                                 @endif
                                 <input type="text" readonly id="type" name="type" class="form-control" value="{{ old('type',$type) }}"/>
                             </div>

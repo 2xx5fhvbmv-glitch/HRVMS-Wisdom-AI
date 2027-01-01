@@ -27,5 +27,7 @@
         <server name="QUEUE_CONNECTION" value="sync"/>
         <server name="SESSION_DRIVER" value="array"/>
         <server name="TELESCOPE_ENABLED" value="false"/>
+        <!-- Wisdom AI has no model default (owner rule 7); tests that fake the provider need one set. -->
+        <server name="OPENROUTER_MODEL" value="anthropic/claude-haiku-5.5"/>
     </php>
 </phpunit>

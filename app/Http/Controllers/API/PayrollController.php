@@ -201,6 +201,8 @@ class PayrollController extends Controller
                                                                 'psc.service_charge_amount',
                                                                 'pr.earnings_allowance',
                                                                 'pr.earnings_basic',
+                                                                'pr.net_salary',
+                                                                'pr.total_earnings',
                                                                 'pd.ewt',
                                                                 'pd.staff_shop',
                                                                 'pd.pension',
@@ -214,11 +216,18 @@ class PayrollController extends Controller
                 //     return response()->json(['error' => 'Payroll data not found'], 404);
                 // }
 
-                $earningsTotal                          =   ($payroll->earnings_basic ?? 0) + ($payroll->service_charge_amount ?? 0) + ($payroll->earnings_allowance ?? 0);
+                // Payroll QA H13: the run's own stored figures, as the web payslip shows them. Was rebuilt here as
+                // allowance + full monthly basic − deductions: no overtime, service charge or bonus, and basic in
+                // place of the salary actually earned.
+                $earningsTotal                          =   (float) ($payroll->total_earnings ?? 0);
 
-                $totalAmount                            =   ($payroll->earnings_basic ?? 0)+ ($payroll->service_charge_amount ?? 0) + ($payroll->earnings_allowance ?? 0 ) - ($payroll->total_deductions ?? 0);
+                $totalAmount                            =   (float) ($payroll->net_salary ?? 0);
 
-                $payrollNetSalary                           =   ($payroll->earnings_allowance ?? 0) + ($payroll->earnings_basic ?? 0) - ($payroll->total_deductions ?? 0);
+                $payrollNetSalary                           =   (float) ($payroll->net_salary ?? 0);
+                // Employer share = employee share × employer ÷ employee rate policy (7 and 7 by default, so equal as before).
+                $pensionRate                            =   (float) \App\Services\Policy\PolicyResolver::get('payroll.pension_employee_rate', $this->user->GetEmployee);
+                $employerRate                           =   (float) \App\Services\Policy\PolicyResolver::get('payroll.pension_employer_rate', $this->user->GetEmployee);
+                $employerPension                        =   $pensionRate > 0 ? round(($payroll->pension ?? 0) * $employerRate / $pensionRate, 2) : 0.0;
                 $data = [
                     'payrollCost'                       => $payrollCost,
                     'otCost'                            => $otCost,
@@ -243,17 +252,17 @@ class PayrollController extends Controller
                     'salary'                            => round($payroll->earnings_basic ?? 0,2),
                     'earnings'                          => round($earningsTotal, 2),  // Ensuring two decimal places
                     'deductions'                        => round($payroll->total_deductions ?? 0, 2),
-                    'pension_total'                     => round(($payroll->pension ?? 0) * 2, 2),
+                    'pension_total'                     => round(($payroll->pension ?? 0) + $employerPension, 2),
                     'pension'                           => [
                     'employee_pension'                  => round($payroll->pension ?? 0,2),
-                    'employer_pension'                  => round($payroll->pension ?? 0,2),
+                    'employer_pension'                  => round($employerPension,2),
                     // No per-employee/per-resort pension rate is stored
                     // anywhere in the schema (checked — same dead
                     // '$employee->contribution' reference, always falling
                     // back to this same hardcoded value, exists in the web
                     // Pension module too) — a real configurable rate needs a
                     // new settings field, not a query fix.
-                    'pension_percentage'                => '7%',
+                    'pension_percentage'                => rtrim(rtrim(number_format($pensionRate, 2), '0'), '.') . '%',
                     ],
                     'city_ledger'                       => round($payroll->city_ledger ?? 0, 2),
                     // Tuck Shop expenses. pd.staff_shop was already selected
@@ -382,7 +391,7 @@ class PayrollController extends Controller
                                                             ->orderBy('payroll.start_date', 'desc')
                                                             ->select(
                                                                 'payroll.id', 'payroll.start_date', 'ptaa.total_ot', 'pr.earnings_allowance',
-                                                                'pr.earnings_basic', 'pd.total_deductions'
+                                                                'pr.earnings_basic', 'pd.total_deductions', 'pr.net_salary'
                                                             )->first();
             $currentPeriodMessage                       =   $this->processingMessage($employee_id, $payrollCategory, $payrollNetSalAndOT->start_date ?? null);
              // Ensure payroll data is always present
@@ -391,10 +400,9 @@ class PayrollController extends Controller
                 'total_ot'                              =>   $payrollNetSalAndOT->total_ot ?? 0,
                 'earnings_allowance'                    =>   $payrollNetSalAndOT->earnings_allowance ?? 0,
                 'earnings_basic'                        =>   $payrollNetSalAndOT->earnings_basic ?? 0,
-                'total_deductions'                      =>   $payrollNetSalAndOT->total_deductions ?? 0
+                'total_deductions'                      =>   $payrollNetSalAndOT->total_deductions ?? 0,
+                'net_salary'                            =>   round((float) ($payrollNetSalAndOT->net_salary ?? 0), 2),   // QA H13: stored net
             ];
-        
-            $payrollNetSalAndOT->net_salary = round(($payrollNetSalAndOT->earnings_allowance ?? 0) + ($payrollNetSalAndOT->earnings_basic ?? 0) - ($payrollNetSalAndOT->total_deductions ?? 0), 2);
                                                             
             // This is the actual "View All Payslips" list — was INNER JOIN
             // on deductions/reviews/service_charges, so any payroll period
@@ -421,9 +429,9 @@ class PayrollController extends Controller
                                                             ->select(
                                                                 'payroll.id',  'payroll.resort_id', 'payroll.start_date',
                                                                 'payroll.end_date', 'payroll.payment_date', 'psc.service_charge_amount',
-                                                                'pr.earnings_allowance', 'pr.earnings_basic', 'pd.total_deductions'
+                                                                'pr.earnings_allowance', 'pr.earnings_basic', 'pd.total_deductions', 'pr.net_salary'
                                                             )->get()->map(function($row){
-                                                                $row->net_salary = round(($row->earnings_allowance ?? 0) + ($row->earnings_basic ?? 0) - ($row->total_deductions ?? 0), 2);
+                                                                $row->net_salary = round((float) ($row->net_salary ?? 0), 2);   // QA H13: stored net
                                                                 return $row;
                                                             });
                                                             
@@ -522,6 +530,7 @@ class PayrollController extends Controller
                                                                     'payroll.*', 'ra.first_name', 'ra.last_name', 'ra.profile_picture',
                                                                     'ra.id as admin_id', 'rp.position_title as position', 'rd.name as department', 'e.joining_date',
                                                                     'e.Emp_id', 'psc.total_working_days', 'psc.service_charge_amount', 'pr.id as review_id', 'pr.earnings_basic',
+                                                                    'pr.net_salary', 'pr.total_earnings',
                                                                     'pr.earnings_allowance', 'pd.ewt', 'pd.staff_shop', 'pd.pension', 'pd.advance_loan',
                                                                     'pd.attendance_deduction','pd.city_ledger', 'pd.other', 'pd.total_deductions'
                                                                 )->first();
@@ -529,9 +538,10 @@ class PayrollController extends Controller
                 return response()->json(['success' => false, 'error' => 'Payroll data not found'], 200);
             }
 
-            $totalAmount                                =   ($payroll->earnings_basic ?? 0) + ($payroll->service_charge_amount ?? 0) + ($payroll->earnings_allowance ?? 0) - ($payroll->total_deductions ?? 0);
-            $earningtotalAmount                         =   ($payroll->earnings_basic ?? 0) + ($payroll->earnings_allowance?? 0);
-            $payrollNetSalary                           =   ($payroll->earnings_allowance ?? 0) + ($payroll->earnings_basic ?? 0) - ($payroll->total_deductions ?? 0);
+            // Payroll QA H13: the run's stored net and total earnings (overtime, service charge and earned salary included).
+            $totalAmount                                =   (float) ($payroll->net_salary ?? 0);
+            $earningtotalAmount                         =   (float) ($payroll->total_earnings ?? 0);
+            $payrollNetSalary                           =   (float) ($payroll->net_salary ?? 0);
 
             $payrollEmpData                             =   [
                 'Emp_id'                                =>  $payroll->Emp_id,
@@ -690,6 +700,7 @@ class PayrollController extends Controller
                                                                     'payroll.*', 'ra.first_name', 'ra.last_name', 'ra.profile_picture',
                                                                     'ra.id as admin_id', 'rp.position_title as position', 'rd.name as department', 'e.joining_date',
                                                                     'e.Emp_id', 'psc.total_working_days', 'psc.service_charge_amount', 'pr.earnings_basic',
+                                                                    'pr.net_salary', 'pr.total_earnings',
                                                                     'pr.earnings_allowance', 'pd.ewt', 'pd.staff_shop', 'pd.pension',
                                                                     'pd.attendance_deduction','pd.city_ledger', 'pd.other', 'pd.total_deductions'
                                                                 )->first();
@@ -697,9 +708,10 @@ class PayrollController extends Controller
             return null;
         }
 
-        $totalAmount                                =   ($payroll->earnings_basic ?? 0) + ($payroll->service_charge_amount ?? 0) + ($payroll->earnings_allowance ?? 0) - ($payroll->total_deductions ?? 0);
-            $earningtotalAmount                         =   ($payroll->earnings_basic ?? 0) + ($payroll->earnings_allowance?? 0);
-            $payrollNetSalary                           =   ($payroll->earnings_allowance ?? 0) + ($payroll->earnings_basic ?? 0) - ($payroll->total_deductions ?? 0);
+            // Payroll QA H13: the run's stored net and total earnings (overtime, service charge and earned salary included).
+            $totalAmount                                =   (float) ($payroll->net_salary ?? 0);
+            $earningtotalAmount                         =   (float) ($payroll->total_earnings ?? 0);
+            $payrollNetSalary                           =   (float) ($payroll->net_salary ?? 0);
            
             $payrollEmpData                             =   [
                 'admin_id'                              =>  $payroll->admin_id,

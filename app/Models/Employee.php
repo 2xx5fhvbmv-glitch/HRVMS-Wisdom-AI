@@ -120,6 +120,7 @@ class Employee extends Model
         'service_provider_name',
         'visa_expiry_date',
         'work_permit_expiry_date',
+        'residency_type',
     ];
 
     public static function boot(){
@@ -138,6 +139,42 @@ class Employee extends Model
             if(Auth::guard('resort-admin')->check()) {
                 $model->modified_by = Auth::guard('resort-admin')->user()->id;
             }
+
+            // F4: residency follows nationality (resort's people.local_nationality policy) unless set explicitly.
+            if ($model->isDirty('nationality') && !$model->isDirty('residency_type')) {
+                $model->residency_type = \App\Helpers\Common::residencyTypeFor($model->nationality, $model->resort_id);
+            }
+        });
+
+        // Advanced Rules: "employee created" rules (tasks / notifications) for user actions only; never blocks the insert.
+        self::created(function ($model) {
+            if (\App\Services\Policy\RuleEngine::userAction()) {   // not for imports / queue / console
+                \App\Services\Policy\RuleEngine::fire('employee_created', $model, [], 'employee:' . $model->id);
+            }
+        });
+
+        // A deleted employee's login is switched off, web and mobile (login QA rule 3). Never blocks the delete.
+        self::deleted(function ($model) {
+            try {
+                if ($model->Admin_Parent_id && !self::where('Admin_Parent_id', $model->Admin_Parent_id)->exists()) {
+                    DB::table('resort_admins')->where('id', $model->Admin_Parent_id)->where('type', 'sub')->update(['status' => 'inactive']);
+                    \App\Helpers\Common::revokeAllApiTokens(ResortAdmin::find($model->Admin_Parent_id));
+                }
+            } catch (\Throwable $e) {
+                \Log::warning('Employee deleted: login switch-off failed: ' . $e->getMessage());
+            }
+        });
+
+        // Several emergency contacts: the flat emg_cont_* columns stay the primary contact (row 0) — keep it in step.
+        self::saved(function ($model) {
+            \App\Services\PeopleService::syncPrimaryContact($model);
+        });
+
+        // Accommodation rule 8 / M6: a leaver's open housekeeping tasks and repairs go back to their heads. Never throws.
+        self::updated(function ($model) {
+            if ($model->wasChanged('status') && in_array($model->status, ['Inactive', 'Terminated'], true)) {
+                \App\Helpers\Common::returnOpenWorkOfLeaver($model);
+            }
         });
 
         // Every active employee needs a categorized folder in the file-
@@ -150,26 +187,40 @@ class Employee extends Model
             if (empty($model->Emp_id) || empty($model->resort_id)) {
                 return;
             }
-            $exists = DB::table('filemangement_systems')
+            $rootId = DB::table('filemangement_systems')
                 ->where('resort_id', $model->resort_id)
                 ->where('Folder_Name', $model->Emp_id)
                 ->where('Folder_Type', 'categorized')
                 ->where('UnderON', 0)
-                ->exists();
-            if ($exists) {
-                return;
+                ->value('id');
+            if (!$rootId) {
+                $rootId = DB::table('filemangement_systems')->insertGetId([
+                    'resort_id'        => $model->resort_id,
+                    'Folder_unique_id' => Str::random(10),
+                    'UnderON'          => 0,
+                    'Folder_Name'      => $model->Emp_id,
+                    'Folder_Type'      => 'categorized',
+                    'created_by'       => null,
+                    'modified_by'      => null,
+                    'created_at'       => now(),
+                    'updated_at'       => now(),
+                ]);
             }
-            DB::table('filemangement_systems')->insert([
-                'resort_id'        => $model->resort_id,
-                'Folder_unique_id' => Str::random(10),
-                'UnderON'          => 0,
-                'Folder_Name'      => $model->Emp_id,
-                'Folder_Type'      => 'categorized',
-                'created_by'       => null,
-                'modified_by'      => null,
-                'created_at'       => now(),
-                'updated_at'       => now(),
-            ]);
+            // Wave B: the full standard subfolder tree, as system folders (the same rows
+            // Common::AWSEmployeeFileUpload would otherwise create on first upload). Missing ones only.
+            $have = DB::table('filemangement_systems')->where('resort_id', $model->resort_id)->where('UnderON', $rootId)
+                ->pluck('Folder_Name')->all();
+            $rows = [];
+            foreach (array_diff(FilemangementSystem::STANDARD_EMPLOYEE_SUBFOLDERS, $have) as $name) {
+                $rows[] = [
+                    'resort_id' => $model->resort_id, 'Folder_unique_id' => substr(md5(uniqid($name, true)), 0, 10),
+                    'UnderON' => $rootId, 'Folder_Name' => $name, 'Folder_Type' => 'categorized', 'is_system_generated' => 1,
+                    'created_at' => now(), 'updated_at' => now(),
+                ];
+            }
+            if ($rows) {
+                DB::table('filemangement_systems')->insert($rows);
+            }
         });
 
         // Audit N2: someone who can no longer log in stops getting chat pushes and leaves every chat group. Done when
@@ -391,14 +442,30 @@ class Employee extends Model
     }
     public function resignation()
     {
+        // The employee's current separation: Approved, or Completed once exit clearance is done
+        // (clearance comes before the final settlement, which must keep finding it — audit M6 C1).
         return $this->hasOne(EmployeeResignation::class, 'employee_id', 'id')
-                    ->where('status', 'Approved'); // Only show approved resignations
+                    ->whereIn('status', ['Approved', 'Completed'])
+                    ->orderByDesc('id');
     }
 
     public function VisaExpiryDetails()
     {
         return $this->hasOne(VisaEmployeeExpiryData::class, 'employee_id', 'id');
     }
+    /**
+     * Who the Visa module covers (Visa audit M1, rules 7 and 9): expats on a
+     * permanent employment type (the Xpat Employees page's list) who have not
+     * left. Offboarding stays in until they are made Inactive. Used by the visa
+     * reminder / breach jobs and the fee lists.
+     */
+    public function scopeVisaCovered($query)
+    {
+        return $query->where('residency_type', 'expat')
+            ->whereIn('employment_type', \App\Helpers\Common::manningCategoryEmploymentTypes('Permanent'))
+            ->where(fn ($q) => $q->whereNull('status')->orWhereNotIn('status', self::LEAVER_STATUSES));
+    }
+
     public function WorkPermitMedicalRenewal()
     {
         return $this->hasOne(WorkPermitMedicalRenewal::class, 'employee_id', 'id');

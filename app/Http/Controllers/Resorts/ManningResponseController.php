@@ -47,6 +47,16 @@ class ManningResponseController extends Controller
         // manning (or simply doesn't send this) behaves exactly as before.
         $employmentType = $request->input('employment_type', 'Permanent');
 
+        // WFP audit H3 (rule 5): the position must be this organization's, and in the caller's department unless
+        // they see every department — names of another department's staff were readable by position id.
+        $positionDept = ResortPosition::where('resort_id', $resort_id)->where('id', $positionId)->value('dept_id');
+        if ($positionDept === null) {
+            return response()->json([], 404);
+        }
+        if ($denied = $this->deptDenied($positionDept)) {
+            return $denied;
+        }
+
         // Fetch active employees for the given position in the specific
         // resort AND category — without this, typing a headcount on the
         // Casual tab could show Permanent employees (or vice versa)
@@ -99,6 +109,11 @@ class ManningResponseController extends Controller
         // resort_id was accepted as plain client input — always derive it
         // from the authenticated resort-admin instead.
         $resort_id = Auth::guard('resort-admin')->user()->resort_id;
+
+        // WFP audit H3 (rule 5): own department only for HODs/ExComs.
+        if ($denied = $this->deptDenied($dept_id)) {
+            return $denied;
+        }
 
         // Fetch manning response for the current year and position
         // Use first() to get a single record
@@ -204,6 +219,11 @@ class ManningResponseController extends Controller
                 }
             }
 
+            if ($err = $this->planInputError($validated)) {
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $err, 'msg' => $err], 422);
+            }
+
             [$monthRows, $totals] = $this->monthlyCounts($validated['monthly_data'], (array) $request->input('filled_positions', []));
 
             // Check if a ManningResponse already exists for the given resort, department, year AND category
@@ -212,6 +232,16 @@ class ManningResponseController extends Controller
                 ->where('year', $validated['year'])
                 ->where('employment_type', $validated['employment_type'])
                 ->first();
+
+            // WFP audit H1 / C1 (rules 1 and 4): a plan can be (re)submitted only while new or sent back (draft) and
+            // never once the GM approved it — same rule saveDraft() applies. Was: delete + overwrite at any stage.
+            if ($manningResponse && ($manningResponse->status !== 'draft' || Common::budgetIsLocked($validated['resort_id'], $manningResponse->id))) {
+                DB::rollBack();
+                $msg = Common::budgetIsLocked($validated['resort_id'], $manningResponse->id)
+                    ? 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'
+                    : 'This plan has already been submitted. It can be changed only after HR or the GM sends it back.';
+                return response()->json(['success' => false, 'message' => $msg, 'msg' => $msg], 422);
+            }
 
             if ($manningResponse) {
                 // If a record exists, delete the existing PositionMonthlyData
@@ -319,6 +349,36 @@ class ManningResponseController extends Controller
         }
     }
 
+    /** 403 when a HOD/ExCom asks for another department (HR, Finance and the GM see every department). */
+    private function deptDenied($deptId)
+    {
+        $level = Common::budgetAccessLevel();
+        if ($level === 'full') {
+            return null;
+        }
+        $scoped = Common::getScopedDepartmentIds();
+        if ($level === 'none' || (is_array($scoped) && !in_array((int) $deptId, $scoped, true))) {
+            return response()->json(['success' => false, 'message' => 'You do not have access to this department.'], 403);
+        }
+        return null;
+    }
+
+    /**
+     * WFP audit M5 (rule 9): a plan is only for the next year, and every position in it (the monthly_data keys)
+     * must be a position of this organization and of the plan's department. Returns the refusal message or null.
+     * ponytail: "next year" = now()->year + 1, the same year Common::manningRequestLock() asks for.
+     */
+    private function planInputError(array $validated): ?string
+    {
+        if ((int) $validated['year'] !== now()->year + 1) {
+            return 'Manning and budget plans can only be made for ' . (now()->year + 1) . '.';
+        }
+        $ids = array_map('intval', array_keys($validated['monthly_data']));
+        $own = ResortPosition::where('resort_id', $validated['resort_id'])->where('dept_id', $validated['dept_id'])
+            ->whereIn('id', $ids)->count();
+        return $own === count(array_unique($ids)) ? null : 'Every position in the plan must belong to this department.';
+    }
+
     /**
      * One submission's position_monthly_data rows with each month's vacancies worked out here, never taken
      * from the form (founder, 2026-11-03): filled is capped at the month's headcount, vacant = headcount − filled.
@@ -375,6 +435,11 @@ class ManningResponseController extends Controller
             if (is_array($scopedDeptIds) && !in_array((int) $validated['dept_id'], $scopedDeptIds, true)) {
                 DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'You do not have access to this department.'], 403);
+            }
+
+            if ($err = $this->planInputError($validated)) { // WFP audit M5
+                DB::rollBack();
+                return response()->json(['success' => false, 'message' => $err], 422);
             }
 
             $existing = ManningResponse::where([
@@ -523,6 +588,11 @@ class ManningResponseController extends Controller
         // Always resolve the draft against the authenticated resort-admin's
         // own resort so a crafted URL can't read another resort's draft.
         $resortId = Auth::guard('resort-admin')->user()->resort_id;
+
+        // WFP audit H3 (rule 5): HODs/ExComs read only their own department's plan.
+        if ($denied = $this->deptDenied($deptId)) {
+            return $denied;
+        }
 
         // Prepare the manning response query
         $manningResponseQuery = ManningResponse::where('resort_id', $resortId)
@@ -687,7 +757,8 @@ class ManningResponseController extends Controller
                     'bs.status as budget_status',
 
                 )
-                ->where('bs.status',"!=", "Rejected")
+                // WFP audit L3: a plan with no status row yet was hidden (the != turned the left join into an inner one).
+                ->where(fn ($q) => $q->whereNull('bs.status')->orWhere('bs.status', '!=', 'Rejected'))
                 ->orderBy('bs.id', 'desc')
                 ->groupBy('p.id', 'p.position_title', 'mr.id', 'p.dept_id', 'bs.id', 'bs.status')
                 ->havingRaw('COUNT(e.id) > 0')
@@ -732,7 +803,11 @@ class ManningResponseController extends Controller
                             if ($employees->isNotEmpty() && $position->Budget_id != "")
                             {
 
-                                $smrp =  StoreManningResponseParent::updateOrCreate(
+                                // WFP audit L3 / C1: viewing must not rewrite an approved (locked) budget's figures.
+                                $viewLocked = Common::budgetIsLocked($resortId, $position->Budget_id);
+                                $smrp =  $viewLocked
+                                    ? StoreManningResponseParent::firstOrCreate(["Resort_id" => $resortId, "Department_id" => $position->dept_id, "Budget_id" => $position->Budget_id])
+                                    : StoreManningResponseParent::updateOrCreate(
                                     [
                                         "Resort_id" => $resortId,
                                         "Department_id" =>$position->dept_id,
@@ -746,7 +821,7 @@ class ManningResponseController extends Controller
                                 );
                                 foreach ($employees as $emp)
                                 {
-                                    StoreManningResponseChild::updateOrCreate(
+                                    if (!$viewLocked) StoreManningResponseChild::updateOrCreate(
                                         [
                                             "Parent_SMRP_id" => $smrp->id,
                                             'Emp_id' => $emp->Empid
@@ -795,7 +870,7 @@ class ManningResponseController extends Controller
                                     )
                                     ->groupBy('t4.id', 't4.position_title')
                                     ->first();
-                                    $emp->Proposed_Basic_salary  =   $vacant_positions->Proposed_Basic_salary;
+                                    $emp->Proposed_Basic_salary  =   $vacant_positions->Proposed_Basic_salary ?? $emp->basic_salary; // L3: null-safe
                                     $emp->vacantData = $vacant_positions;
                                 }
 
@@ -828,10 +903,13 @@ class ManningResponseController extends Controller
     public function updateBudgetData(Request $request, $id){
         // dd($request);
         // Create a validator instance using the Validator facade
+        // WFP audit H4 (rule 6): figures are 0 or more, months 1-12.
         $validator = Validator::make($request->all(), [
-            'basic_salary' => 'required|numeric',
-            'proposed_basic_salary' => 'required|numeric',
+            'basic_salary' => 'required|numeric|min:0',
+            'proposed_basic_salary' => 'required|numeric|min:0',
             'month_data' => 'required|array',
+            'month_data.*.month' => 'sometimes|integer|between:1,12',
+            'month_data.*.salary' => 'sometimes|nullable|numeric|min:0',
         ]);
 
         // Check if validation fails
@@ -854,6 +932,11 @@ class ManningResponseController extends Controller
 
         if (!$budget) {
             return response()->json(['message' => 'Budget item not found.'], 404);
+        }
+
+        // WFP audit C1 (rule 1): an approved budget is locked until the GM reopens it.
+        if (Common::budgetIsLocked($resortId, StoreManningResponseParent::where('id', $budget->Parent_SMRP_id)->value('Budget_id'))) {
+            return response()->json(['message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
         }
 
         // W-04: department check — HOD/EXCOM only their own department's
@@ -893,7 +976,16 @@ class ManningResponseController extends Controller
                 ->where('Resort_id', Auth::guard('resort-admin')->user()->resort_id)
                 ->first();
 
+            // WFP audit H4 (rule 6): a total is never negative or text.
+            if (!is_numeric($request->Total_Department_budget) || $request->Total_Department_budget < 0) {
+                return response()->json(['success' => false, 'message' => 'The department total must be a number of 0 or more.'], 422);
+            }
+
             if ($parent) {
+                // WFP audit C1 (rule 1): locked once approved.
+                if (Common::budgetIsLocked($parent->Resort_id, $parent->Budget_id)) {
+                    return response()->json(['success' => false, 'message' => 'This budget has been approved by the GM and is locked. Only the GM can reopen it.'], 423);
+                }
                 // W-04: department check, using the found record's own
                 // Department_id (not the client-sent Department_id used to
                 // find it) — HR/Finance bypass, see updateBudgetData() above.

@@ -102,7 +102,7 @@ class SheetMapper
     }
 
     /** Cached mapping first, AI only for a never-seen layout. */
-    public static function guess(array $rows, string $fileName): array
+    public static function guess(array $rows, string $fileName, int $resortId = 0): array
     {
         $prints = array_filter(array_map([self::class, 'fingerprint'], array_slice($rows, 0, 40)));
         if ($prints) {
@@ -112,7 +112,7 @@ class SheetMapper
             }
         }
 
-        return self::askAi($rows, $fileName);
+        return self::askAi($rows, $fileName, $resortId);
     }
 
     public static function remember(array $mapping, string $source): void
@@ -349,7 +349,7 @@ class SheetMapper
         return null;
     }
 
-    private static function askAi(array $rows, string $fileName): array
+    private static function askAi(array $rows, string $fileName, int $resortId = 0): array
     {
         $fail = fn ($msg) => ['mapping' => null, 'source' => null, 'tokens' => 0, 'error' => $msg];
         $key = config('services.openrouter.key');
@@ -392,34 +392,57 @@ unknown: nothing fits; columns {}.
 Map only columns that clearly match. Never invent columns.
 TXT;
 
-        try {
-            $resp = Http::withToken($key)
-                ->withHeaders(['HTTP-Referer' => config('app.url'), 'X-Title' => 'HRVMS Resort Data Setup'])
-                ->timeout(60)
-                ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
-                    'model'       => config('services.openrouter.model'),
-                    'messages'    => [
-                        ['role' => 'system', 'content' => $system],
-                        ['role' => 'user', 'content' => "File: {$fileName}\n" . implode("\n", $lines)],
-                    ],
-                    'temperature' => 0,
-                    // Reasoning models spend max_tokens on thinking too; keep it low.
-                    'reasoning'   => ['effort' => 'low'],
-                    'max_tokens'  => 2000,
+        // A layout whose fingerprint missed (or had too few labels to fingerprint) but whose exact sample was asked
+        // before gets the stored answer: cached per resort by sha256 of the prompt (AiProcessingCache).
+        $user = "File: {$fileName}\n" . implode("\n", $lines);
+        $model = \App\Services\Ai\AiModels::for('data_setup.mapping');
+        $called = false;
+        $result = \App\Services\AiProcessingCache::remember($resortId, 'data_setup.mapping', $system . "\n" . $user,
+            function () use ($key, $model, $system, $user, $resortId, &$called) {
+                $called = true;
+                $started = microtime(true);
+                try {
+                    $resp = Http::withToken($key)
+                        ->withHeaders(['HTTP-Referer' => config('app.url'), 'X-Title' => 'HRVMS Resort Data Setup'])
+                        ->timeout(60)
+                        ->post(rtrim(config('services.openrouter.base_url'), '/') . '/chat/completions', [
+                            'model'       => $model,
+                            'messages'    => [
+                                ['role' => 'system', 'content' => $system],
+                                ['role' => 'user', 'content' => $user],
+                            ],
+                            'temperature' => 0,
+                            // Reasoning models spend max_tokens on thinking too; keep it low.
+                            'reasoning'   => ['effort' => 'low'],
+                            'max_tokens'  => 2000,
+                            'usage'       => ['include' => true],
+                        ]);
+                } catch (\Throwable $e) {
+                    Log::warning('Resort data setup: AI request failed', ['error' => $e->getMessage()]);
+                    \App\Services\Ai\AiUsage::record(['resort_id' => $resortId ?: null, 'feature' => 'data_setup.mapping', 'provider' => 'openrouter', 'model' => $model,
+                        'duration_ms' => (int) ((microtime(true) - $started) * 1000), 'status' => 'error', 'user_id' => null]);
+                    return ['__error' => 'Could not reach the AI service — map the columns manually below.'];
+                }
+                \App\Services\Ai\AiUsage::record(array_filter(\App\Services\Ai\AiUsage::fromOpenRouter((array) $resp->json()), fn ($v) => $v !== null) + [
+                    'resort_id' => $resortId ?: null, 'feature' => 'data_setup.mapping', 'provider' => 'openrouter', 'model' => $model,
+                    'duration_ms' => (int) ((microtime(true) - $started) * 1000), 'status' => $resp->successful() ? 'ok' : 'error', 'user_id' => null,
                 ]);
-        } catch (\Throwable $e) {
-            Log::warning('Resort data setup: AI request failed', ['error' => $e->getMessage()]);
-            return $fail('Could not reach the AI service — map the columns manually below.');
-        }
+                if (!$resp->successful()) {
+                    Log::warning('Resort data setup: AI non-200', ['status' => $resp->status(), 'body' => mb_substr($resp->body(), 0, 500)]);
+                    return ['__error' => 'AI service returned an error (HTTP ' . $resp->status() . ') — map the columns manually below.'];
+                }
+                $content = (string) $resp->json('choices.0.message.content', '');
+                $answer = preg_match('/\{.*\}/s', $content, $m) ? json_decode($m[0], true) : null;
+                $tokens = (int) $resp->json('usage.total_tokens', 0);
+                // An unreadable answer carries __error so it is not cached.
+                return is_array($answer) ? ['tokens' => $tokens, 'answer' => $answer] : ['__error' => '', 'tokens' => $tokens];
+            }, $model, ['feature' => 'data_setup.mapping', 'provider' => 'openrouter', 'user_id' => null]);
 
-        if (!$resp->successful()) {
-            Log::warning('Resort data setup: AI non-200', ['status' => $resp->status(), 'body' => mb_substr($resp->body(), 0, 500)]);
-            return $fail('AI service returned an error (HTTP ' . $resp->status() . ') — map the columns manually below.');
+        if (!empty($result['__error'])) {
+            return $fail($result['__error']);
         }
-
-        $tokens = (int) $resp->json('usage.total_tokens', 0);
-        $content = (string) $resp->json('choices.0.message.content', '');
-        $answer = preg_match('/\{.*\}/s', $content, $m) ? json_decode($m[0], true) : null;
+        $tokens = $called ? (int) ($result['tokens'] ?? 0) : 0; // a stored answer cost nothing now
+        $answer = $result['answer'] ?? null;
         if (!is_array($answer) || !isset($answer['type'], $answer['header_row']) || !is_array($answer['columns'] ?? null)) {
             return ['mapping' => null, 'source' => null, 'tokens' => $tokens, 'error' => 'AI answer could not be read — map the columns manually below.'];
         }

@@ -23,6 +23,11 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(RazorpayService::class, function ($app) {
             return new RazorpayService();
         });
+
+        // On-prem adapter: mobile push driver (PUSH_DRIVER=fcm default | null | log). bind, not singleton, so a config change applies.
+        $this->app->bind(\App\Services\Push\PushSender::class, fn () => in_array(config('services.push.driver', 'fcm'), ['null', 'log'], true)
+            ? new \App\Services\Push\NullPushSender()
+            : new \App\Services\Push\FcmPushSender());
     }
 
     /**
@@ -37,6 +42,11 @@ class AppServiceProvider extends ServiceProvider
         // Demo ENV: the demo resort's email only ever reaches the demo inbox (no-op unless DEMO_MODE).
         \Illuminate\Support\Facades\Event::listen(\Illuminate\Mail\Events\MessageSending::class, [\App\Support\Demo\DemoMail::class, 'redirect']);
         \Illuminate\Support\Facades\Queue::before(fn () => \App\Support\Demo\DemoMail::reset());
+        // Per-request memos (PolicyResolver, once() in Common::moduleEnabled) must not outlive a job in a long-running worker.
+        \Illuminate\Support\Facades\Queue::before(function () {
+            \App\Services\Policy\PolicyResolver::flush();
+            \Illuminate\Support\Once::flush();
+        });
         // AuthenticateSession keys the stored password hash by guard, not user: drop it on every login so a new user in
         // the same session (re-login, switching impersonated resort) isn't compared with the previous user's hash.
         // Also drop the Wisdom chat history, so a new user never continues the previous user's conversation (L4).

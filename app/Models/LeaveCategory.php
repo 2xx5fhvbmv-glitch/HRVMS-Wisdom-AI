@@ -27,7 +27,8 @@ class LeaveCategory extends Model
         'color',
         'leave_category',
         'combine_with_other',
-        'is_paid'
+        'is_paid',
+        'requires_travel_check', // W2 expat travel gate
     ];
 
     public static function boot(){

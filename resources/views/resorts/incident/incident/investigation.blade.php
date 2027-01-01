@@ -226,7 +226,7 @@
                         </div>
                         <div class="row mt-2 police-date-time d-none">
                             <div class="col-md-3">
-                                <input type="text" class="form-control datepicker iv-inp" placeholder="Police Date" name="police_date" id="police_date" value="{{isset($investigations[0]) &&  $investigations[0]->police_date ?? '' }}" @if(isset($investigations[0]) && $investigations[0]->police_date) readonly @endif>
+                                <input type="text" class="form-control datepicker iv-inp" placeholder="Police Date" name="police_date" id="police_date" value="{{ $investigations[0]->police_date ?? '' }}" @if(isset($investigations[0]) && $investigations[0]->police_date) readonly @endif>
                             </div>
                             <div class="col-md-3">
                                 <input type="time" class="form-control iv-inp" placeholder="Police Time" name="police_time" id="police_time" value="{{ $investigations[0]->police_time ?? '' }}" @if(isset($investigations[0]) && $investigations[0]->police_time) readonly @endif>
@@ -270,9 +270,9 @@
                         <div class="iv-auth">
                             <span class="nm">Ministry</span>
                             <div class="iv-pillset">
-                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="yesMinistry" value="yes" {{isset($investigations[0]) && $investigations[0]->Ministry_notified === 'yes' ? 'checked' : '' }} {{isset($investigations[0]) && $investigations[0]->Ministry_notified ? 'disabled' : '' }}><label for="yesMinistry">Yes</label>
-                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="noMinistry" value="no" {{isset($investigations[0]) && $investigations[0]->Ministry_notified === 'no' ? 'checked' : '' }} {{isset($investigations[0]) && $investigations[0]->Ministry_notified ? 'disabled' : '' }}><label for="noMinistry">No</label>
-                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="notReqMinistry" value="not_required" {{ isset($investigations[0]) && $investigations[0]->Ministry_notified === 'not_required' ? 'checked' : '' }} {{isset($investigations[0]) && $investigations[0]->Ministry_notified ? 'disabled' : '' }}><label for="notReqMinistry">Not required</label>
+                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="yesMinistry" value="yes" {{isset($investigations[0]) && $investigations[0]->Ministry_notified === 'yes' ? 'checked' : '' }} {{-- QA 18-M8: a 'No' can still be changed to Yes later --}}{{ isset($investigations[0]) && in_array($investigations[0]->Ministry_notified, ['yes','not_required'], true) ? 'disabled' : '' }}><label for="yesMinistry">Yes</label>
+                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="noMinistry" value="no" {{isset($investigations[0]) && $investigations[0]->Ministry_notified === 'no' ? 'checked' : '' }} {{ isset($investigations[0]) && in_array($investigations[0]->Ministry_notified, ['yes','not_required'], true) ? 'disabled' : '' }}><label for="noMinistry">No</label>
+                                <input type="radio" class="pill-radio Ministry-option" name="Ministry_notified" id="notReqMinistry" value="not_required" {{ isset($investigations[0]) && $investigations[0]->Ministry_notified === 'not_required' ? 'checked' : '' }} {{ isset($investigations[0]) && in_array($investigations[0]->Ministry_notified, ['yes','not_required'], true) ? 'disabled' : '' }}><label for="notReqMinistry">Not required</label>
                             </div>
                         </div>
                         <div class="row mt-2 Ministry-date-time d-none">
@@ -637,35 +637,10 @@
                                 <textarea class="form-control iv-inp" id="resolutionNotes" placeholder="Summarize the resolution, decisions, and any final actions&hellip;"></textarea>
                             </div>
                             <div class="iv-idrail">
+                                {{-- QA 18-C1: the stage is never typed; recording findings moves it forward. --}}
                                 <div>
-                                    <label for="status" class="iv-fl">Status</label>
-                                    <div class="iv-selwrap">
-                                        <select class="form-select dd-native-select" name="status" id="status" aria-label="Status">
-                                            <option value="">Select status</option>
-                                            @if($statuses)
-                                                @foreach($statuses as $st)
-                                                    <option value="{{$st}}" {{ $incident->status == $st ? 'selected' : '' }}>{{$st}}</option>
-                                                @endforeach
-                                            @endif
-                                        </select>
-                                        <div class="dd" data-target="#status">
-                                            <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                <span class="dd-lbl">{{ $incident->status ?: 'Select status' }}</span>
-                                                <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
-                                            </button>
-                                            <div class="dd-panel" role="listbox" aria-label="Status">
-                                                <div class="dd-search"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/></svg><input type="text" placeholder="Find a status…"></div>
-                                                <div class="dd-scroll">
-                                                    <div class="dd-item{{ !$incident->status ? ' active' : '' }}" role="option" data-value=""><span class="dd-nm">Select status</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                    @if($statuses)
-                                                        @foreach($statuses as $st)
-                                                            <div class="dd-item{{ $incident->status == $st ? ' active' : '' }}" role="option" data-value="{{ $st }}"><span class="dd-nm">{{ $st }}</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
-                                                        @endforeach
-                                                    @endif
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
+                                    <label class="iv-fl">Stage</label>
+                                    <div class="form-control iv-inp" style="background:transparent">{{ $incident->status ?: 'Reported' }}</div>
                                 </div>
                             </div>
                         </div>
@@ -960,7 +935,6 @@ textarea.iv-inp{max-width:820px}
                 pre_mea: $('#pre_mea').val(),
                 action_taken: $('#action_taken').val(),
                 approval: $('#inlineCheckbox1').is(':checked') ? 1 : 0,
-                status: $('#status').val(),
                 _token: '{{ csrf_token() }}',
                  Ministry_notified_date: $('#Ministry_notified_date').val(),
                 Ministry_time: $('#Ministry_time').val(),
@@ -984,7 +958,7 @@ textarea.iv-inp{max-width:820px}
                     }
                 },
                 error: function(response) {
-                    toastr.error('Error saving incident investigation. Please check inputs.', "Error", {
+                    toastr.error((response.responseJSON && response.responseJSON.message) || 'Error saving incident investigation. Please check inputs.', "Error", {
                         positionClass: 'toast-bottom-right'
                     });
                 }
@@ -1010,7 +984,7 @@ textarea.iv-inp{max-width:820px}
                     toastr.success(response.message, "Success", { positionClass: 'toast-bottom-right' });
                 },
                 error: function (xhr) {
-                    toastr.error("Failed to send request. Please try again.", "Error", { positionClass: 'toast-bottom-right' });
+                    toastr.error((xhr.responseJSON && xhr.responseJSON.message) || "Failed to send request. Please try again.", "Error", { positionClass: 'toast-bottom-right' });
                 }
             });
         });
@@ -1035,8 +1009,8 @@ textarea.iv-inp{max-width:820px}
                             positionClass: 'toast-bottom-right'
                         });
                     },
-                    error: function () {
-                        toastr.error('Failed to update approval status.', 'Error', {
+                    error: function (xhr) {
+                        toastr.error((xhr.responseJSON && xhr.responseJSON.message) || 'Failed to update approval status.', 'Error', {
                             positionClass: 'toast-bottom-right'
                         });
                         $('#inlineCheckbox1').prop('checked', false); // revert if failed

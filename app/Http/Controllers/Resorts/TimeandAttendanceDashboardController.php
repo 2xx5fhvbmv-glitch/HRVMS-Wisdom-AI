@@ -2101,8 +2101,7 @@ class TimeandAttendanceDashboardController extends Controller
     public function ManualCheckInOut(Request $request)
     {
         try {
-            DB::beginTransaction();
-
+            // QA M5-M9: the transaction starts right before the writes, so the early returns below leave none open.
             $rosterId = $request->roster_id;
             $action = $request->action; // 'check_in' or 'check_out'
             // $today = Carbon::today()->format('Y-m-d');
@@ -2125,9 +2124,12 @@ class TimeandAttendanceDashboardController extends Controller
             if (!Common::canManageAttendanceFor($dutyRoster->Emp_id, $this->resort->GetEmployee)) {
                 return response()->json(['success' => false, 'message' => 'You are not authorized to check in/out this employee.'], 403);
             }
+            if ($lockReason = Common::attendanceLockReason($this->resort->resort_id, $today)) {   // QA M5-H8 (rule 5)
+                return response()->json(['success' => false, 'message' => $lockReason], 422);
+            }
 
             // Get shift settings
-            $shiftSettings = DB::table('shift_settings')->where('id', $dutyRoster->Shift_id)->first();
+            $shiftSettings = DB::table('shift_settings')->where('id', $dutyRoster->Shift_id)->where('resort_id', $this->resort->resort_id)->first();
             if (!$shiftSettings) {
                 return response()->json(['success' => false, 'message' => 'Shift settings not found.']);
             }
@@ -2150,6 +2152,11 @@ class TimeandAttendanceDashboardController extends Controller
                 if ($alreadyCheckedIn) {
                     return response()->json(['success' => false, 'message' => 'Employee has already checked in.']);
                 }
+                // QA M5-H10 (rule 7): a day on approved leave is not turned into a worked day here.
+                if ($attendance && in_array($attendance->Status, ['FullDayLeave', 'Sick'], true)) {
+                    return response()->json(['success' => false, 'message' => 'The employee is on approved leave on this day. Ask HR to cancel the leave first.'], 422);
+                }
+                DB::beginTransaction();
                $StartTime = $request->time? Carbon::parse($request->time)->format('H:i'): Carbon::parse($shiftSettings->StartTime)->format('H:i');
                 // Create or update attendance record for check-in
                 if (!$attendance) {
@@ -2194,15 +2201,24 @@ class TimeandAttendanceDashboardController extends Controller
                     return response()->json(['success' => false, 'message' => 'Employee has already checked out.']);
                 }
                 $EndTime = $request->time? Carbon::parse($request->time)->format('H:i'): Carbon::parse($shiftSettings->EndTime)->format('H:i');
+                DB::beginTransaction();
 
                 // Update attendance record for check-out
                 $attendance->CheckingOutTime = $EndTime;
                 $attendance->CheckInCheckOut_Type = 'Manual';
 
-                // Calculate total hours worked
+                // Calculate total hours worked. QA M5-H3: a check-out earlier on the clock than the check-in is the next
+                // morning of a night shift (an absolute difference made 20:00-04:00 sixteen hours); breaks come off as in the app.
                 $checkInTime = Carbon::parse($attendance->CheckingTime);
                 $checkOutTime = Carbon::parse($EndTime);
-                $totalMinutes = (int) $checkInTime->diffInMinutes($checkOutTime, true);
+                if ($checkOutTime->lt($checkInTime)) {
+                    $checkOutTime->addDay();
+                }
+                $breakMinutes = BreakAttendaces::where('Parent_attd_id', $attendance->id)->get()->sum(function ($b) {
+                    [$bh, $bm] = array_pad(explode(':', (string) ($b->Total_Break_Time ?: '0:0')), 2, 0);
+                    return (int) $bh * 60 + (int) $bm;
+                });
+                $totalMinutes = max(0, (int) $checkInTime->diffInMinutes($checkOutTime, true) - $breakMinutes);
                 $hours = floor($totalMinutes / 60);
                 $minutes = $totalMinutes % 60;
                 $attendance->DayWiseTotalHours = sprintf('%02d:%02d', $hours, $minutes);
@@ -2235,7 +2251,9 @@ class TimeandAttendanceDashboardController extends Controller
                     $shiftSettings->StartTime,
                     $shiftSettings->EndTime,
                     $today,
-                    $breakData->toArray()
+                    $breakData->toArray(),
+                    '00:00',
+                    $this->resort->resort_id
                 );
                 if (!empty($overtimeEntries)) {
                     Common::createOvertimeEntries(
@@ -2251,95 +2269,8 @@ class TimeandAttendanceDashboardController extends Controller
 
                 DB::commit();
                 return response()->json(['success' => true, 'message' => 'Check-out recorded successfully.']);
-            } elseif ($action === 'overtime_pending') {
-                $employeeId = $dutyRoster->Emp_id; // from frontend
-            
-                // Get pending OT record
-                $employeeOt = EmployeeOvertime::where('Emp_id', $employeeId)
-                    ->where('date', $today)
-                    ->where('status', 'pending')
-                    ->first();
-                    // Get pending OT record
-                $duty_roster_entries = DB::table('duty_roster_entries')->where('Emp_id', $employeeId)
-                    ->where('date', $today)
-                    ->where('OTStatus', null)
-                    ->first();
-                    
-                if (!$employeeOt) {
-                    return response()->json(['success' => false, 'message' => 'Pending OT not found.']);
-                }
-                $otDate = $employeeOt->date;
-            
-                // Get the duty roster for that employee on that date
-                $dutyRoster = DB::table('duty_rosters')
-                    ->where('Emp_id', $employeeId)
-                    ->whereRaw("
-                        STR_TO_DATE(SUBSTRING_INDEX(ShiftDate, ' - ', 1), '%m/%d/%Y') <= ?
-                        AND STR_TO_DATE(SUBSTRING_INDEX(ShiftDate, ' - ', -1), '%m/%d/%Y') >= ?
-                    ", [$otDate, $otDate])
-                    ->first();
-            
-                if (!$dutyRoster) {
-                    return response()->json(['success' => false, 'message' => 'Duty roster not found for OT.']);
-                }
-            
-                // Get shift settings for the roster
-                
-                $shift = DB::table('shift_settings')->where('id', $dutyRoster->Shift_id)->first();
-                if (!$shift) {
-                    return response()->json(['success' => false, 'message' => 'Shift settings not found for OT.']);   }
-                    // Shift EndTime is FULL datetime like: 2026-01-01 09:18:09
-                    $shiftEnd = $shift->EndTime;
-                    
-                    // OT end time can be manual (time only like 11:00) or fallback
-                    // $otEnd = $request->time ?? $shift->EndTime+ duty_roster_entries->OverTime;
-                    
-                    $otEnd = $request->time? Carbon::parse($request->time)->format('H:i'): Carbon::parse($employeeOt->end_time)->format('H:i');
-                    // 1️⃣ OT starts exactly at shift end (FULL datetime → parse directly)
-                    $startTime = Carbon::parse($employeeOt->start_time);
-                    
-                    // 2️⃣ OT end handling
-                    // If OT end has DATE already → parse directly
-                    // Else (time only) → attach date from startTime
-                    if (preg_match('/^\d{4}-\d{2}-\d{2}/', $otEnd)) {
-                        $endTime = Carbon::parse($otEnd);
-                    } else {
-                        $endTime = Carbon::parse(
-                            $startTime->format('Y-m-d') . ' ' . $otEnd
-                        );
-                    }
-                    
-                    // 3️⃣ Overnight OT handling
-                    if ($endTime->lessThan($startTime)) {
-                        $endTime->addDay();
-                    }
-                    
-                    // 4️⃣ Calculate total OT
-                    $totalMinutes = (int) $startTime->diffInMinutes($endTime, true);
-                    $hours = floor($totalMinutes / 60);
-                    $minutes = $totalMinutes % 60;
-                    
-                    // 5️⃣ Save OT
-                    $employeeOt->start_time = $startTime->format('H:i');
-                    $employeeOt->end_time = $endTime->format('H:i');
-                    $employeeOt->total_time = sprintf('%02d:%02d', $hours, $minutes);
-                    $employeeOt->status = 'approved';
-                    $employeeOt->approved_by = auth()->user()->id ?? null;
-                    $employeeOt->approved_at = now();
-                    $employeeOt->save();
-
-                    
-                    $duty_roster_entries->OTStatus = 'approved';
-                    $duty_roster_entries->OTApproved_By = auth()->user()->id ?? null;
-                    $duty_roster_entries->save();
-                    
-                    DB::commit();                    
-                    
-                return response()->json(['success' => true, 'message' => 'Pending OT recorded successfully.']);
-
-         
-        
-
+            // QA M5-M9: the old 'overtime_pending' action here always failed (wrong date format, then save() on a
+            // query-builder row) — overtime is decided in the overtime form (GetOvertimeEntries / UpdateOvertimeStatus).
         } else {
                 return response()->json(['success' => false, 'message' => 'Invalid action.']);
             }
@@ -2363,20 +2294,27 @@ class TimeandAttendanceDashboardController extends Controller
                 return response()->json(['success' => false, 'message' => 'Employee ID and date are required.']);
             }
 
-            // Get employee details
-            $employee = Employee::with('resortAdmin')->find($empId);
+            // QA M5-H5: was an unscoped find() — any portal user could read another organization's overtime.
+            // Own organization only, and only someone who manages this employee's attendance (HR, own HOD/EXCOM)
+            // or sees every department (GM view).
+            $employee = Employee::with('resortAdmin')->where('resort_id', $this->resort->resort_id)->find($empId);
             if (!$employee) {
                 return response()->json(['success' => false, 'message' => 'Employee not found.']);
+            }
+            if (!Common::hasFullDataAccess() && !Common::canManageAttendanceFor($employee->id)) {
+                return response()->json(['success' => false, 'message' => 'You are not authorized to view this employee\'s overtime.'], 403);
             }
 
             // Get overtime entries for this employee and date
             $overtimeEntries = EmployeeOvertime::where('Emp_id', $empId)
+                ->where('resort_id', $this->resort->resort_id)
                 ->whereDate('date', $date)
                 ->orderBy('start_time', 'asc')
                 ->get();
 
             // Get duty roster entry to get overtime from duty_roster_entries
             $dutyRosterEntry = DutyRosterEntry::where('Emp_id', $empId)
+                ->where('resort_id', $this->resort->resort_id)
                 ->whereDate('date', $date)
                 ->first();
 
@@ -2385,7 +2323,7 @@ class TimeandAttendanceDashboardController extends Controller
             // Get shift info if available
             $shiftName = 'N/A';
             if ($dutyRosterEntry && $dutyRosterEntry->Shift_id) {
-                $shift = DB::table('shift_settings')->where('id', $dutyRosterEntry->Shift_id)->first();
+                $shift = DB::table('shift_settings')->where('id', $dutyRosterEntry->Shift_id)->where('resort_id', $this->resort->resort_id)->first();
                 if ($shift) {
                     $shiftName = $shift->ShiftName ?? 'N/A';
                 }
@@ -2439,15 +2377,22 @@ class TimeandAttendanceDashboardController extends Controller
             $approvedBy = $this->resort->id;
 
             if (empty($entries)) {
+                DB::rollBack();
                 return response()->json(['success' => false, 'message' => 'No entries provided.']);
             }
 
+            $decided = []; // QA M5-M1: [Emp_id => [date => status]] for the employee's notice
             foreach ($entries as $entryData) {
                 $entryId = $entryData['id'] ?? null;
                 $status = $entryData['status'] ?? 'pending';
 
                 if (!$entryId) {
                     continue;
+                }
+                // QA M5-M1/H8: only the three real statuses ('banana' used to be stored as blank and zero the day's overtime).
+                if (!in_array($status, ['pending', 'approved', 'rejected'], true)) {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'Unknown overtime status.'], 422);
                 }
 
                 // A-01: was an unscoped find($entryId) with zero role
@@ -2461,6 +2406,14 @@ class TimeandAttendanceDashboardController extends Controller
                 }
                 if (!Common::canManageAttendanceFor($overtime->Emp_id, $this->resort->GetEmployee)) {
                     continue;
+                }
+                if ($status === $overtime->status) {
+                    continue;
+                }
+                // A decision is final (same rule as the phone): approve → reject → approve used to flip freely.
+                if ($overtime->status !== 'pending') {
+                    DB::rollBack();
+                    return response()->json(['success' => false, 'message' => 'This overtime has already been ' . $overtime->status . ' and cannot be changed.'], 422);
                 }
 
                 $updateData = [
@@ -2476,9 +2429,23 @@ class TimeandAttendanceDashboardController extends Controller
 
                 $overtime->update($updateData);
                 Common::syncAttendanceOvertime($overtime->parent_attendance_id, $approvedBy);
+                if ($status !== 'pending') {
+                    $decided[(int) $overtime->Emp_id][Carbon::parse($overtime->date)->format('d M Y')][(int) $overtime->id] = $status;
+                }
             }
 
             DB::commit();
+            foreach ($decided as $empId => $days) {
+                try {
+                    foreach ($days as $day => $statuses) {
+                        $verb = count(array_unique($statuses)) > 1 ? 'reviewed' : reset($statuses);
+                        Common::notifyEmployees($this->resort->resort_id, [$empId], 'Overtime ' . ucfirst($verb),
+                            'Your overtime for ' . $day . ' has been ' . $verb . '.', 'DutyRoster', array_key_first($statuses), 'overtime-' . $verb);
+                    }
+                } catch (\Throwable $ne) {
+                    \Log::warning('Overtime decision notification failed: ' . $ne->getMessage());
+                }
+            }
             return response()->json(['success' => true, 'message' => 'Overtime status updated successfully.']);
         } catch (\Exception $e) {
             DB::rollBack();

@@ -1,9 +1,9 @@
 @extends('admin.layouts.app')
 
 @if($isNew == 1)
-  @section('page_tab_title' ,"Create Resort")
+  @section('page_tab_title' ,"Create Organization")
 @else
-  @section('page_tab_title' ,"Edit Resort")
+  @section('page_tab_title' ,"Edit Organization")
 @endif
 
 @section('content')
@@ -14,9 +14,9 @@
       <div class="card ">
         <div class="card-header">
           @if( $isNew == 1 )
-            <h1>Create Resort</h1>
+            <h1>Create Organization</h1>
           @else
-            <h1>Edit Resort</h1>
+            <h1>Edit Organization</h1>
           @endif
         </div>
         <form method=" post" name="formStore" id="formStore" enctype="multipart/form-data" @if(empty($data->id)) action="{{ route('admin.resorts.store') }}" @else action="{{ route('admin.resorts.update', $data->id) }}" @endif >
@@ -26,16 +26,16 @@
           @endif
 
           <div class="card-body">
-            <h3>Resort Basic Information</h3>
+            <h3>Organization Basic Information</h3>
             <hr/>
             <div class="row">
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Name <span class="red-mark">*</span></label>
+                  <label>Organization Name <span class="red-mark">*</span></label>
                   <input data-parsley-validate-script
                       data-parsley-validate-script-message="Remove script tags"
                       data-parsley-errors-container="#div-resort_name"
-                      data-parsley-required-message="Resort name is required."
+                      data-parsley-required-message="Organization name is required."
                       data-parsley-maxlength="50"
                       data-parsley-maxlength-message="Maximum 50 characters allowed" 
                       required
@@ -45,24 +45,24 @@
                       name="resort_name"
                       id="resort_name"
                       class="form-control"
-                      placeholder="Resort Name"
+                      placeholder="Organization Name"
                       value="{{$data->resort_name}}">
                   <div id="div-resort_name"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort ID <span class="red-mark">*</span></label>
+                  <label>Organization ID <span class="red-mark">*</span></label>
                   <input
                   data-parsley-validate-script
                   data-parsley-validate-script-message="Script tags are not allowed." data-parsley-errors-container="#div-resort_id"
-                  required type="text"  class="form-control" placeholder="Resort ID" value="{{$data->resort_id?$data->resort_id:$resort_id}}" readonly name="resort_id" id="resort_id">
+                  required type="text"  class="form-control" placeholder="Organization ID" value="{{$data->resort_id?$data->resort_id:$resort_id}}" readonly name="resort_id" id="resort_id">
                   <div id="div-resort_id"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Email <span class="red-mark">*</span></label>
+                  <label>Organization Email <span class="red-mark">*</span></label>
                   <input
                    required
                   data-parsley-validate-script
@@ -71,54 +71,54 @@
                   data-parsley-custom-email="true"
                   pattern="^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
                   data-parsley-pattern-message="Invalid email address"
-                  data-parsley-required-message="Resort email is required."
-                  name="resort_email" id="resort_email" type="email" required class="form-control" value="{{$data->resort_email}}" placeholder="Resort Email">
+                  data-parsley-required-message="Organization email is required."
+                  name="resort_email" id="resort_email" type="email" required class="form-control" value="{{$data->resort_email}}" placeholder="Organization Email">
                   <div id="div-resort_email"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Contact No <span class="red-mark">*</span></label>
+                  <label>Organization Contact No <span class="red-mark">*</span></label>
                   <input
                     data-parsley-errors-container="#div-resort_phone"
                     data-parsley-pattern="^(\+960\d{7}|\d{7}|\d{10})$"
                     data-parsley-pattern-message="Invalid phone number. Please enter a 7-digit, 10-digit, or a valid +960 format number."
-                    data-parsley-required-message="Resort Contact No is required."
-                    type="text" class="form-control" name="resort_phone" id="resort_phone" placeholder="Resort Contact No"
+                    data-parsley-required-message="Organization Contact No is required."
+                    type="text" class="form-control" name="resort_phone" id="resort_phone" placeholder="Organization Contact No"
                     value="{{$data->resort_phone}}" required>
                   <div id="div-resort_phone"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort IT Email <span class="red-mark">*</span></label>
+                  <label>Organization IT Email <span class="red-mark">*</span></label>
                   <input
                   data-parsley-errors-container="#div-resort_it_email"
                   data-parsley-custom-email="true"
                   data-parsley-pattern-message="Invalid email address"
-                  data-parsley-required-message="Resort IT Email is required."
-                  name="resort_it_email" id="resort_it_email" type="email" required class="form-control" value="{{$data->resort_it_email}}" placeholder="Resort IT Email">
+                  data-parsley-required-message="Organization IT Email is required."
+                  name="resort_it_email" id="resort_it_email" type="email" required class="form-control" value="{{$data->resort_it_email}}" placeholder="Organization IT Email">
                   <div id="div-resort_it_email"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort IT Contact No <span class="red-mark">*</span></label>
+                  <label>Organization IT Contact No <span class="red-mark">*</span></label>
                   <input
                   data-parsley-errors-container="#div-resort_it_phone"
                   data-parsley-pattern="^(\+960\d{7}|\d{7}|\d{10})$"
                   data-parsley-pattern-message="Invalid phone number. Please enter a 7-digit, 10-digit, or a valid +960 format number."
-                  data-parsley-required-message="Resort IT Contact No is required."
-                  type="text" class="form-control" name="resort_it_phone" id="resort_it_phone" placeholder="Resort IT Contact No" value="{{$data->resort_it_phone}}" required>
+                  data-parsley-required-message="Organization IT Contact No is required."
+                  type="text" class="form-control" name="resort_it_phone" id="resort_it_phone" placeholder="Organization IT Contact No" value="{{$data->resort_it_phone}}" required>
                   <div id="div-resort_it_phone"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Status <span class="red-mark">*</span></label>
+                  <label>Organization Status <span class="red-mark">*</span></label>
                   <select
                   required data-parsley-errors-container="#div-resort_status"
-                  data-parsley-required-message="Resort Status is required."
+                  data-parsley-required-message="Organization Status is required."
                   name="resort_status" id="resort_status" class="select-2-gen form-control" required>
                     <option selected disabled>Select a value</option>
                     @foreach($statuses as $key => $value)
@@ -130,39 +130,39 @@
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Prefix <span class="red-mark">*</span></label>
+                  <label>Organization Prefix <span class="red-mark">*</span></label>
                   <input
                   data-parsley-errors-container="#div-resort_prefix"
                   data-parsley-validate-script
                   data-parsley-validate-script-message="Script tags are not allowed."
-                  data-parsley-required-message="Resort Prefix is required."
-                  type="text" class="form-control" name="resort_prefix" id="resort_prefix" placeholder="Resort Prefix e.g APV, SAM" value="{{$data->resort_prefix}}" required >
+                  data-parsley-required-message="Organization Prefix is required."
+                  type="text" class="form-control" name="resort_prefix" id="resort_prefix" placeholder="Organization Prefix e.g APV, SAM" value="{{$data->resort_prefix}}" required >
                   <div id="div-resort_prefix"></div>
                 </div>
               </div>
             </div>
 
-            <h3>Resort Address</h3>
+            <h3>Organization Address</h3>
             <hr/>
             <div class="row">
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Address Line1 <span class="red-mark">*</span></label>
+                  <label>Organization Address Line1 <span class="red-mark">*</span></label>
                   <input
                   data-parsley-validate-script
                   data-parsley-validate-script-message="Script tags are not allowed."
-                  data-parsley-required-message="Resort Address Line1 is required."
+                  data-parsley-required-message="Organization Address Line1 is required."
                   type="text" name="address1" id="address1" class="form-control" placeholder="Address Line 1" value="{{$data->address1 ?? old('address1') }}" required>
                   <div id="div-address1"></div>
                 </div>
               </div>
               <div class="col-sm-4">
                 <div class="form-group">
-                  <label>Resort Address Line2 <span class="red-mark">*</span></label>
+                  <label>Organization Address Line2 <span class="red-mark">*</span></label>
                   <input
                   data-parsley-validate-script
                   data-parsley-validate-script-message="Script tags are not allowed."
-                  data-parsley-required-message="Resort Address Line2 is required."
+                  data-parsley-required-message="Organization Address Line2 is required."
                   type="text" name="address2" id="address2" class="form-control" placeholder="Address Line 2" value="{{$data->address2 ?? old('address2') }}" required>
                   <div id="div-address2"></div>
                 </div>
@@ -222,7 +222,7 @@
               </div>
             </div>
 
-            <h3>Resort Head Office Address</h3>
+            <h3>Organization Head Office Address</h3>
             <hr/>
             <div class="row">
               <div class="col-sm-4">
@@ -303,7 +303,7 @@
             <hr/>
             <div class="row">
               <div class="col-lg-12">
-                <label class="form-label" for="same_billing_address">Same Resort Address into Billing
+                <label class="form-label" for="same_billing_address">Same Organization Address into Billing
                   Address?</label>
                   <span class="red-mark">*</span>
                   <div class="row">
@@ -536,6 +536,31 @@
                 </div>
                 <div class="col-sm-6">
                   <div class="form-group">
+                    <label>Client Type <span class="red-mark">*</span></label>
+                    @php $hosp = old('is_hospitality', $isNew ? '' : (int) ($data->is_hospitality ?? 1)); @endphp
+                    <select name="is_hospitality" id="is_hospitality" class="form-control" required data-parsley-required-message="Client type is required.">
+                      <option value="" @selected($hosp === '')>Select</option>
+                      <option value="1" @selected((string) $hosp === '1')>Hospitality</option>
+                      <option value="0" @selected((string) $hosp === '0')>Non-hospitality</option>
+                    </select>
+                    <small class="text-muted">Non-hospitality clients have no clinic step on sick / maternity leave.</small>
+                  </div>
+                </div>
+                <div class="col-sm-6">
+                  <div class="form-group">
+                    <label>Industry</label>
+                    @php $industryId = old('industry_id', $data->industry_id ?? ''); @endphp
+                    <select name="industry_id" id="industry_id" class="form-control">
+                      <option value="">Not set</option>
+                      @foreach(\Illuminate\Support\Facades\DB::table('industries')->where(fn ($q) => $q->where('is_active', 1)->orWhere('id', $industryId ?: 0))->orderBy('name')->get() as $ind)
+                        <option value="{{ $ind->id }}" @selected((string) $industryId === (string) $ind->id)>{{ $ind->name }}</option>
+                      @endforeach
+                    </select>
+                    <small class="text-muted">Only suggests a starter pack on the Permissions page — nothing is changed by choosing it.</small>
+                  </div>
+                </div>
+                <div class="col-sm-6">
+                  <div class="form-group">
                     <label>Wisdom AI Daily Messages Per User</label>
                     <input min="1" type="number" name="wisdom_daily_limit" id="wisdom_daily_limit" class="form-control" placeholder="Default: HR / GM 100, others 50" value="{{ $data->wisdom_daily_limit ?? old('wisdom_daily_limit') }}">
                   </div>
@@ -543,7 +568,8 @@
                 <div class="col-sm-6">
                   <div class="form-group">
                     <label>Wisdom AI Monthly Budget (USD)</label>
-                    <input min="0" step="0.01" type="number" name="wisdom_monthly_budget" id="wisdom_monthly_budget" class="form-control" placeholder="Blank = platform default" value="{{ $data->wisdom_monthly_budget ?? old('wisdom_monthly_budget') }}">
+                    <input min="0" step="0.01" type="number" name="wisdom_monthly_budget" id="wisdom_monthly_budget" class="form-control" placeholder="Blank = platform default (USD {{ config('services.wisdom_ai.resort_monthly_budget') }})" value="{{ $data->wisdom_monthly_budget ?? old('wisdom_monthly_budget') }}">
+                    <small class="text-muted">Cap in force: USD {{ number_format((float) ($data->wisdom_monthly_budget ?: config('services.wisdom_ai.resort_monthly_budget')), 2) }} a month. Calls stop at 100%; the owner is emailed at 80%.</small>
                   </div>
                 </div>
             </div>

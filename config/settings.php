@@ -782,9 +782,11 @@ return [
 
 	'DisciplinaryApprovalRole'
 	=> [
-		'1' => "Suspension",
-		'2' => "Dismissal",
-		'3' => "Appeals",
+		// N4: who approves every disciplinary action (App\Services\DisciplinaryApproval). 8 and 9 are employees.rank.
+		// The old values 1-3 (Suspension, Dismissal, Appeals) named no approver: a saved one falls back to the GM.
+		'8' => "General Manager (GM)",
+		'9' => "Managing Director (MD)",
+		'101' => "HR Head",
 	],
     'CleaningSchedule' => ['Daily', 'Weekly', 'By Weekly', 'Monthly'],
     'RoomStatus' => ['Available', 'Occupied', 'Under Maintenance', 'Maintenance Required', 'Under Maintenance', 'Not in Operation'],
@@ -1119,6 +1121,14 @@ return [
 		'Yoruba' => 'Yoruba - Nigeria',
 		'Zulu' => 'Zulu - South Africa',
 	],
+
+	// Client CR 10: modules hidden in Super Admin > Permissions' Non-hospitality view (display only — stored ticks are kept).
+	// Shop N4: cash a shopkeeper records counts only after the employee confirms it in the app. Turn on
+	// (SHOP_CASH_CONFIRMATION=true) once the app has that screen; before that cash would stay unconfirmed.
+	'shop_cash_confirmation' => (bool) env('SHOP_CASH_CONFIRMATION', false),
+
+	// ponytail: default guess until the client confirms the split (question 10.1).
+	'hospitality_only_modules' => ['Accommodation', 'SOS'],
 
 	];
 ?>

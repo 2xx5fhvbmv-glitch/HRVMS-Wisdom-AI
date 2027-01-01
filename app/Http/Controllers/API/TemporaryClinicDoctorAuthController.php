@@ -22,6 +22,7 @@ class TemporaryClinicDoctorAuthController extends Controller
         $validator = Validator::make($request->all(), [
             'email' => 'required|email',
             'password' => 'required',
+            'resort_id' => 'nullable|integer',   // sent after the doctor picked one of several organizations
         ]);
 
         if ($validator->fails()) {
@@ -29,26 +30,39 @@ class TemporaryClinicDoctorAuthController extends Controller
         }
 
         try {
-            $doctor = TemporaryClinicDoctor::where('email', $request->email)->first();
+            // Clinic L3: one email may have an account at several organizations, each with its own password, lockout
+            // and token. Every account is checked whatever resort_id says, and the refusal never depends on
+            // resort_id, so without the right password nobody learns which organizations an email belongs to.
+            $accounts = TemporaryClinicDoctor::where('email', $request->email)->get();
+            // Per-account lockout, same shared helpers as the employee login (a locked account's password is not checked).
+            [$locked, $open] = $accounts->partition(fn ($d) => Common::isAccountLocked($d));
+            [$matched, $wrong] = $open->partition(fn ($d) => Hash::check((string) $request->password, $d->password));
 
-            // Per-account lockout, same shared helpers as the employee login (checked before the password).
-            if ($doctor && Common::isAccountLocked($doctor)) {
-                Common::logLoginAttempt('clinic-doctor', $request->email, false, $request);
-                return response()->json(['success' => false, 'message' => 'Too many failed login attempts. Please try again in a few minutes.'], 200);
+            // Audit L2: a closed account gets the same reply as a wrong password, so the login never confirms its password.
+            $matched = $matched->filter->isActive()
+                ->when($request->filled('resort_id'), fn ($c) => $c->where('resort_id', (int) $request->resort_id))->values();
+            if ($matched->count() > 1) {
+                $matched = $matched->filter->resort->values();   // an archived organization cannot be chosen
             }
 
-            if (!$doctor || !Hash::check((string) $request->password, $doctor->password)) {
+            if ($matched->isEmpty()) {
                 // Audit run-4: failures land in login_attempts like the employee login.
                 Common::logLoginAttempt('clinic-doctor', $request->email, false, $request);
-                if ($doctor) {
-                    Common::registerFailedLogin($doctor);
-                }
-                return response()->json(['success' => false, 'message' => 'Invalid email or password.'], 200);
+                $wrong->each(fn ($d) => Common::registerFailedLogin($d));
+                return response()->json(['success' => false, 'message' => $locked->isNotEmpty()
+                    ? 'Too many failed login attempts. Please try again in a few minutes.'
+                    : 'Invalid email or password.'], 200);
             }
 
-            if (!$doctor->isActive()) {
-                return response()->json(['success' => false, 'message' => 'This account has been deactivated or has expired.'], 200);
+            if ($matched->count() > 1) {
+                return response()->json([
+                    'success' => false,
+                    'code' => 'CHOOSE_ORGANIZATION',
+                    'message' => 'You work for more than one organization. Please choose one.',
+                    'organizations' => $matched->map(fn ($d) => ['id' => $d->resort_id, 'name' => $d->resort->resort_name])->all(),
+                ], 200);
             }
+            $doctor = $matched->first();
 
             $token = $doctor->createToken('TemporaryClinicDoctorToken')->accessToken;
             Common::logLoginAttempt('clinic-doctor', $request->email, true, $request);

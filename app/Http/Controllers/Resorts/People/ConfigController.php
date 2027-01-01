@@ -56,7 +56,7 @@ class ConfigController extends Controller
                 ->exists();
     
             if ($exists) {
-                $errors["category_name.$index"] = ["The category '$name' already exists for this resort."];
+                $errors["category_name.$index"] = ["The category '$name' already exists for this organization."];
             }
         }
     
@@ -127,7 +127,7 @@ class ConfigController extends Controller
             ],
         ], [
             'name.required' => 'The Category Name field is required. Please write something.',
-            'name.unique' => 'The Category Name already exists for this resort.',
+            'name.unique' => 'The Category Name already exists for this organization.',
             'name.max' => 'The maximum allowed length for the Category Name is 50 characters.',
         ]);
 
@@ -171,6 +171,14 @@ class ConfigController extends Controller
             return response()->json(['success' => false, 'message' => 'Unauthorized action.'], 403);
         }
         $id = base64_decode($id);
+        // Module 15 C2: the announcement FK cascades, so deleting a used category erased every announcement in it.
+        $inUse = \App\Models\Announcement::where('title', $id)->count();
+        if ($inUse > 0) {
+            return response()->json([
+                'success' => false,
+                'message' => "This category is used by {$inUse} announcement(s) and cannot be deleted. Rename it instead.",
+            ], 422);
+        }
         DB::beginTransaction();
         try
         {

@@ -48,13 +48,37 @@
 					<li class="nav-item">
 						<a href="{{route('admin.resorts.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), array('admin.resorts.index','admin.resorts.create', 'admin.resorts.edit'))) active @endif">
 							<i class="fa fa-building nav-icon"></i>
-							<p>Resorts</p>
+							<p>Organizations</p>
 						</a>
 					</li>
 					<li class="nav-item">
 						<a href="{{route('admin.resort_data_setup.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), array('admin.resort_data_setup.index','admin.resort_data_setup.show'))) active @endif">
 							<i class="fa fa-file-import nav-icon"></i>
-							<p>Resort Data Setup</p>
+							<p>Organization Data Setup</p>
+						</a>
+					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.ai_usage.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.ai_usage.index') active @endif">
+							<i class="fas fa-robot nav-icon"></i>
+							<p>AI Usage</p>
+						</a>
+					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.billing.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), ['admin.billing.index','admin.billing.show'])) active @endif">
+							<i class="fas fa-file-invoice-dollar nav-icon"></i>
+							<p>Billing</p>
+						</a>
+					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.industries.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.industries.index') active @endif">
+							<i class="fas fa-industry nav-icon"></i>
+							<p>Industries</p>
+						</a>
+					</li>
+					<li class="nav-item">
+						<a href="{{route('admin.company_groups.index')}}" class="nav-link @if(Route::currentRouteName() == 'admin.company_groups.index') active @endif">
+							<i class="fas fa-sitemap nav-icon"></i>
+							<p>Groups</p>
 						</a>
 					</li>
 					@if(\App\Support\Demo\Demo::enabled() && (Auth::guard('admin')->user()->type ?? null) === 'super')
@@ -109,7 +133,7 @@
 							<li class="nav-item">
 								<a href="{{route('admin.Modules.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), array('admin.Modules.index','admin.Modules.create','admin.Modules.edit'))) active @endif">
 									<i class="far fa-circle nav-icon"></i>
-									<p>Resort Modules</p>
+									<p>Organization Modules</p>
 								</a>
 							</li>
                         @endif
@@ -117,7 +141,7 @@
 							<li class="nav-item">
 								<a href="{{route('admin.ModulePages.index')}}" class="nav-link @if(in_array(Route::currentRouteName(), array('admin.ModulePages.index','admin.ModulePages.create','admin.ModulePages.edit'))) active @endif">
 									<i class="far fa-circle nav-icon"></i>
-									<p>Resort Pages</p>
+									<p>Organization Pages</p>
 								</a>
 							</li>
                         @endif

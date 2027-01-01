@@ -1052,7 +1052,8 @@ $("#DocumentSegmentationForm").on("submit", function(e)
                     </td>
                     <td class="py-1">
                         <div class="form-group">
-                            <input type="number" min="1" class="form-control" id="Amt" value="${Amount}"  required data-parsley-required-message="Please Enter Amount"  name="Amt" placeholder="Please Enter Amount"> 
+                            <input type="number" min="0" step="0.01" class="form-control" id="Amt" value="${Amount}"  required data-parsley-required-message="Please Enter Amount"  name="Amt" placeholder="Please Enter Amount"> 
+                            <input type="text" class="form-control mt-1" name="reason" maxlength="255" placeholder="Reason, if you change the balance">
                         </div>
                     </td>
                     <td class="py-1">
@@ -1078,6 +1079,7 @@ $("#DocumentSegmentationForm").on("submit", function(e)
                     Main_id:Main_id,
                     WalletName:WalletName,
                     Amt:Amount,
+                    reason: $row.find("input[name='reason']").val(),
                 },
                 success: function(response) {
                     if(response.success == true) { // Ensure response contains a success key

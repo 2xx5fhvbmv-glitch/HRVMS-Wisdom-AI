@@ -216,6 +216,7 @@
                                                     data-color="{{ $category->color }}"
                                                     data-combine-with-other="{{ $category->combine_with_other }}"
                                                     data-is-paid="{{ $category->is_paid ?? 'paid' }}"
+                                                    data-requires-travel-check="{{ (int) $category->requires_travel_check }}"
                                                     data-leave-category="{{ $category->leave_category }}">
                                                         <img src="{{ URL::asset('resorts_assets/images/edit.svg')}}" alt="icon">
                                                     </a>
@@ -366,6 +367,13 @@
                                                 </div>
                                             </div>
                                         </div>
+                                    </div>
+
+                                    <div class="col-sm-6">
+                                        <label class="form-label d-block">TRAVEL DOCUMENT CHECK</label>
+                                        <input type="hidden" name="requires_travel_check" value="0">
+                                        <label class="form-check-label"><input type="checkbox" class="form-check-input me-1" name="requires_travel_check" id="add_requires_travel_check" value="1">
+                                            Requires travel document check (warn when an expat's work permit, visa or passport expires during or soon after this leave)</label>
                                     </div>
 
                                     @if(count($LeaveCategories ?? []) >= 1)
@@ -551,6 +559,13 @@
                                 </div>
                             </div>
                         </div>
+
+                                    <div class="col-sm-6">
+                                        <label class="form-label d-block">TRAVEL DOCUMENT CHECK</label>
+                                        <input type="hidden" name="requires_travel_check" value="0">
+                                        <label class="form-check-label"><input type="checkbox" class="form-check-input me-1" name="requires_travel_check" id="edit_requires_travel_check" value="1">
+                                            Requires travel document check (warn when an expat's work permit, visa or passport expires during or soon after this leave)</label>
+                                    </div>
 
                         @if(!empty($LeaveCategories) && count($LeaveCategories) >= 1)
                             <div class="col-sm-6">
@@ -1100,6 +1115,7 @@
             const color = $(this).data("color");
             const combineWithOther = $(this).data("combine-with-other");
             const isPaid = $(this).data("is-paid") || 'paid';
+            const requiresTravelCheck = Number($(this).data("requires-travel-check")) === 1;
             const leaveCategory = $(this).data("leave-category");
             var eligibilityValues = $(this).data('eligibility');
 
@@ -1128,6 +1144,7 @@
             $('#editLeave-modal #edit_number_of_times').val(numberOfTimes);
             $('#editLeave-modal #edit_color').val(color);
             $('#editLeave-modal #edit_is_paid').val(isPaid).trigger('change');
+            $('#editLeave-modal #edit_requires_travel_check').prop('checked', requiresTravelCheck);
             $('#editLeave-modal #edit_combine_with_other').val(combineWithOther).trigger('change');
             // leave_category: show wrap and set value when "Combine" is Yes so selected items show as tags
             var leaveCategoryArr = [];
