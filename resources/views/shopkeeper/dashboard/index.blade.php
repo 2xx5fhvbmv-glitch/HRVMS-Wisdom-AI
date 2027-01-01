@@ -301,10 +301,7 @@
                     d.year = selectedYear;  // Send selected year
                 },
                 dataSrc: function(json) {
-                    // Calculate total price from fetched data
-                    let total = json.data.reduce((sum, payment) => sum + (payment.status && payment.status.indexOf('Expired') !== -1 ? 0 : parseFloat(payment.price || 0)), 0);
-                    // Update total amount in the UI
-                    $('#total-receivable-amount').text(formatAmount(total, 'USD'));
+                    $('#total-receivable-amount').text(formatAmount(json.total_receivable, 'USD'));
                     return json.data;
                 }
             },

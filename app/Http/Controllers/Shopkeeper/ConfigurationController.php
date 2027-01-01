@@ -76,7 +76,7 @@ class ConfigurationController extends Controller
                     // Case 2: Binary data (manually created product)
                     if (is_resource($qr) || is_string($qr)) {
                         try {
-                            $base64 = 'data:image/png;base64,' . base64_encode($qr);
+                            $base64 = 'data:image/svg+xml;base64,' . base64_encode($qr);
                             return '<img src="' . $base64 . '" alt="QR Code" style="width:64px; height:64px;">';
                         } catch (\Exception $e) {
                             return 'Invalid QR Code';
@@ -91,7 +91,7 @@ class ConfigurationController extends Controller
                             ' . ($row->is_active ? '' : '<span class="badge badge-theme me-2">Switched off</span>') . '
                             <button type="button" class="btn btn-sm eb-btn-secondary me-2 switch-row-btn" data-active="' . (int) $row->is_active . '"
                             data-product-id="' . (int) $row->id . '">' . ($row->is_active ? 'Switch off' : 'Switch on') . '</button>
-                            <a href="#" class="btn-tableIcon btnIcon-orange"
+                            <a href="#" class="btn-tableIcon btnIcon-neutral view-row-btn" title="View product"
                             data-product-id="' . htmlspecialchars($row->id, ENT_QUOTES, 'UTF-8') . '">
                                 <i class="fa-regular fa-eye"></i>
                             </a>

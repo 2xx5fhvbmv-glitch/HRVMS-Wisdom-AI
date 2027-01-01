@@ -980,7 +980,7 @@ class PayrollReportController extends Controller
             ->leftJoin('resort_admins as ra', 'ra.id', '=', 'e.Admin_Parent_id')
             ->leftJoin('products as pr2', 'pr2.id', '=', 'pmt.product_id')
             ->where('e.resort_id', $this->resort->resort_id)
-            ->where('pmt.status', '!=', 'Expired')   // a request sent again is a new row: never count the sale twice
+            ->whereNotIn('pmt.status', ['Rejected', 'Expired'])   // never bought; a request sent again is a new row
             ->when($scoped !== null, fn($x) => $x->whereIn('e.Dept_id', $scoped))
             ->when($filters['department'], fn($x) => $x->where('e.Dept_id', $filters['department']))
             ->when($filters['employee'] ?? null, fn($x) => $x->where('e.id', $filters['employee']));

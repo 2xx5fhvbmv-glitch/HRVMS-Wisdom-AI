@@ -140,6 +140,39 @@ class ShopNewFeaturesTest extends TestCase
         $this->assertSame(1, $this->notices($this->shop->id, 'Cash Not Counted'));
     }
 
+    public function test_total_receivable_is_what_is_still_owed_in_one_currency()
+    {
+        DB::table('resort_site_settings')->where('resort_id', $this->resortId)->update(['DollertoMVR' => 20]);
+        $this->sale('Consented');
+        $this->sale('Partial Paid', ['cash_paid' => 30, 'payroll_deducted' => 20]);
+        $this->sale('Consented', ['price' => 200, 'currency' => 'MVR']);   // 10 USD
+        foreach (['Paid', 'Rejected', 'Pending Consent', 'Expired'] as $notOwed) {
+            $this->sale($notOwed);
+        }
+        $this->asShop();
+        $json = $this->get(route('dashboard.payment.list', ['draw' => 1, 'start' => 0, 'length' => 1]), ['X-Requested-With' => 'XMLHttpRequest'])->assertOk()->json();
+        $this->assertCount(1, $json['data']);   // the total covers every page
+        $this->assertEquals(160, $json['total_receivable']);
+    }
+
+    public function test_the_purchase_report_leaves_out_rejected_purchases()
+    {
+        DB::table('payments')->where('emp_id', $this->employee->id)->delete();
+        $this->sale('Consented');
+        $this->sale('Rejected');
+        $this->as('hr');
+        $report = app(\App\Http\Controllers\Resorts\PayrollReportController::class)->tuckshopPurchases(['payroll' => null, 'department' => null, 'employee' => $this->employee->id]);
+        $this->assertSame([2], array_column($report['rows'], 'Total Quantity'));
+    }
+
+    public function test_the_eye_button_opens_the_product()
+    {
+        $this->asShop();
+        $row = $this->get(route('shopkeeper.products.list'), ['X-Requested-With' => 'XMLHttpRequest'])->assertOk()->json('data.0');
+        $this->assertStringContainsString('view-row-btn', $row['action']);
+        $this->get(route('shopkeeper.products.show', $this->product))->assertOk()->assertJson(['name' => 'Soap']);
+    }
+
     public function test_another_employee_cannot_confirm_the_cash()
     {
         $other = DB::table('employees')->where('resort_id', $this->resortId)->where('id', '!=', $this->employee->id)->value('id');

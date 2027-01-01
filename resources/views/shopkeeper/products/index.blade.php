@@ -118,7 +118,7 @@
 
                     // Set QR code in the modal
                     if (response.qr_code) {
-                        $('#view-modal').find('img[alt="Qr code"]').attr('src', `data:image/png;base64,${response.qr_code}`);
+                        $('#view-modal').find('img[alt="Qr code"]').attr('src', response.qr_code);
                     } else {
                         $('#view-modal').find('img[alt="Qr code"]').attr('src', ''); // Fallback if no QR code
                     }

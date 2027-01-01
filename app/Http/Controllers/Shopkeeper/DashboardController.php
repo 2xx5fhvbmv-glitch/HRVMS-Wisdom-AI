@@ -82,8 +82,15 @@ class DashboardController extends Controller
                     DB::raw('EXISTS (SELECT 1 FROM payments r WHERE r.resent_from = payments.id) as was_resent'),
                 ])
                 ->get();
-        
+
+            // Still owed on every purchase of the period (not only the page shown), each in its own currency -> USD.
+            // (Common::getUsdToMvrRate() only knows resort-admin logins.)
+            $rate = DB::table('resort_site_settings')->where('resort_id', $this->shopkeeper->resort_id)->value('DollertoMVR');
+            $receivable = $tableData->whereIn('status', ['Consented', 'Partial Paid'])
+                ->sum(fn ($p) => Payment::toUsd(max(0, $p->outstanding), $p->currency, $rate));
+
             return datatables()->of($tableData)
+                ->with('total_receivable', round($receivable, 2))
                 ->addColumn('currency_type', function ($row) {
                     $ct = $row->product_currency_type ?? 'USD';
                     return $ct === 'MVR' ? 'MVR' : 'Dollar';
