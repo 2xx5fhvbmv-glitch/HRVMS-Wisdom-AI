@@ -105,7 +105,8 @@ class GrivanceController extends Controller
             // Verify-2 M2: the XHR carried the full model + GetEmployee (name, photo, ...) even when the column
             // showed "Confidential". Send only these fields, and no identity for a confidential ('Yes') or
             // anonymous ('No') submission unless this viewer is in Identity_Disclosed_To.
-            $rows = collect($GrivanceSubmissionModel ?? [])->map(function ($g) use ($assinged_id) {
+            $days = \App\Services\CaseDeadlines::days((int) $this->resort->resort_id);
+            $rows = collect($GrivanceSubmissionModel ?? [])->map(function ($g) use ($assinged_id, $days) {
                 $masked = in_array($g->Grivance_Submission_Type, ['Yes', 'No'], true)
                     && !in_array($assinged_id, $g->Identity_Disclosed_To ?? []);
                 $admin = optional($g->GetEmployee)->resortAdmin;
@@ -118,6 +119,7 @@ class GrivanceController extends Controller
                     'Confidentiality'        => $g->Grivance_Submission_Type === 'Yes' ? 'Confidential'
                                                  : ($g->Grivance_Submission_Type === 'No' ? 'Anonymous' : 'NotApplicable'),
                     'status'                 => $g->status,
+                    'Overdue'                => \App\Services\CaseDeadlines::isOverdue($g, $days),
                     'SentToGM'               => $g->SentToGM,
                     'Gm_Decision'            => $g->Gm_Decision,
                     'created_at'             => $g->getRawOriginal('created_at'),

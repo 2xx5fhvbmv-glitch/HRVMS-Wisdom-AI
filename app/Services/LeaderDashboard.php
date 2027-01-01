@@ -119,7 +119,7 @@ class LeaderDashboard
             // grievances) — a department head never gets them, not even in the page data.
             'open_grievances' => Common::isGrievanceHR($this->employee) ? DB::table('grivance_submission_models')->where('resort_id', $this->resortId)->whereNull('deleted_at')
                 ->whereIn('status', ['pending', 'in_review'])->whereIn('Employee_id', $ids)->count() : null,
-            'disciplinary_cases' => Common::isHR($this->employee) ? DB::table('disciplinary_submits')->where('resort_id', $this->resortId)
+            'disciplinary_cases' => Common::isHR($this->employee) ? DB::table('disciplinary_submits')->where('resort_id', $this->resortId)->where('approval_status', 'approved')
                 ->whereIn('status', ['pending', 'In_Review', 'Acknowledged'])->whereIn('Employee_id', $ids)->count() : null,
             // Leavers (approved resignations whose last working day fell in the window) ÷ current headcount.
             'turnover_annual' => $headcount ? round($leavers(365) / $headcount * 100, 1) : null,

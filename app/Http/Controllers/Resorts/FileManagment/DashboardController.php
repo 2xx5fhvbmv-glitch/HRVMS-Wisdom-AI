@@ -298,8 +298,8 @@ class DashboardController extends Controller
                                             $i->FileName =  !empty($i->NewFileName) ?  $i->NewFileName : $i->FileName;
                                             $i->ModifiedBy = $i->first_name.' '.$i->last_name; 
                                             $i->Time = $i->created_at->format('H:i:s');
-                                            $i->Timestamp = $i->created_at->format('d M Y H:i A');
-                                            $i->Size = $i->File_Size .' KB';
+                                            $i->Timestamp = $i->created_at->format('d M Y h:i A');
+                                            $i->Size = ($i->file_size ?? $i->File_Size) .' KB';
                                             $imgExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp'];
                                             $docExtensions = ['doc', 'docx',  'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt', 'rtf'];
                                             $zipExtensions = ['zip', 'rar', '7z', 'tar', 'gz'];

@@ -126,7 +126,7 @@
                                 <input type="file" class="custom-file-input" id="attachment" name="attachment[]" multiple>
                                 <label class="custom-file-label" for="attachment">Choose file</label>
                             </div>
-                            <small class="form-text text-muted">Max. 32MB</small>
+                            <small class="form-text text-muted">Images, PDF or Word, up to 20 MB each</small>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -359,7 +359,8 @@
                 location.reload(); // Refresh page to show the new reply
             },
             error: function(xhr) {
-                toastr.error('An error occurred while sending the reply.', "Error", {
+                var errors = xhr.responseJSON && xhr.responseJSON.errors;
+                toastr.error(errors ? Object.values(errors)[0][0] : 'An error occurred while sending the reply.', "Error", {
                     positionClass: 'toast-bottom-right'
                 });
             }

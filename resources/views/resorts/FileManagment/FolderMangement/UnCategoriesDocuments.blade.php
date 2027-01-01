@@ -145,6 +145,9 @@
 <nav id="context-menu" class="context-menu">
    <ul>
       <li><a href="#renameDocument-modal" class="passContext-menu" data-bs-toggle="modal">Rename</a></li>
+      @if(Common::isFileManagementPrivileged())
+      <li><a href="{{ route('FileManage.FileVersionList') }}" class="passContext-menu" id="versionHistoryLink">Older versions</a></li>
+      @endif
    </ul>
 </nav>
 <!-- modal -->
@@ -968,6 +971,7 @@
                var renameFile = taskItemInContext.getAttribute("data-name");
    
                
+               $("#versionHistoryLink").attr('href', @json(route('FileManage.FileVersionList')) + '?file=' + encodeURIComponent(dataId));
                $("#file_id").val( dataId); // Add data-id to the context menu
                
                $("#renameFile").val( renameFile); // Add data-id to the context menu

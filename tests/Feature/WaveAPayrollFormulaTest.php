@@ -38,6 +38,10 @@ class WaveAPayrollFormulaTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Early in a month, sample punches still waiting for a zone review fall inside last month's run and rightly stop it.
+        if (now()->day < 25) {
+            $this->travelTo(now()->subMonthNoOverflow()->setDay(28)->setTime(10, 0));
+        }
         config(['cache.default' => 'array', 'demo.enabled' => true, 'demo.password' => 'Demo#Pass2026', 'demo.resort_code' => 'DEMOTEST95',
             'demo.resort_email' => 'resort@demo.thewisdom.ai', 'demo.prefix' => 'DWA']);
         Demo::refresh();

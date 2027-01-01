@@ -150,7 +150,7 @@
                 { data: 'Grivance_CategoryName', name: 'Grivance_CategoryName', className: 'text-nowrap' },
                 { data: 'Grivance_EmployeeName', name: 'Grivance_EmployeeName', className: 'text-nowrap' },
                 { data:'Confidentiality',name:'Confidentiality',className:'text-nowrap'},
-                { data:'status',name:'Status',className:'text-nowrap'},
+                { data:'status',name:'Status',className:'text-nowrap', render: (d, t, r) => t === 'display' && r.Overdue ? $('<i>').text(d).html() + ' <span class="badge bg-danger">Overdue</span>' : d },
                 { data:'CreatedAt', name:'created_at', className:'text-nowrap'},
                 { data: 'Action', name: 'Action', orderable: false, searchable: false },
             ]

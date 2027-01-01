@@ -494,6 +494,7 @@ return [
 
         'Disciplinary Cases' => [
             'table'       => 'disciplinary_submits',
+            'where'       => ['approval_status' => 'approved'],
             'access'      => 'disciplinary',
             'employee_fk' => 'Employee_id',
             'fields' => [

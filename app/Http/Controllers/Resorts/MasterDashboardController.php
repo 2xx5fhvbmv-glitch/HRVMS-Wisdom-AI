@@ -929,7 +929,7 @@ class MasterDashboardController extends Controller
                     $applicant->name = ucfirst($applicant->first_name . ' ' . $applicant->last_name);
                     $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
                     $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-                    $applicant->profileImg = URL::asset($applicant->passport_photo);
+                    $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? url(config('settings.default_picture')));
                     $applicant->Notes = isset($applicant->notes) ? base64_encode($applicant->notes) : '';
                     $applicant->applicant_id = base64_encode($applicant->ApplicantStatus_id);
                     return $applicant;
@@ -1233,10 +1233,10 @@ class MasterDashboardController extends Controller
             $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
 
             $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-            $applicant->profileImg = URL::asset($applicant->passport_photo);
+            $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? url(config('settings.default_picture')));
             $applicant->Notes = base64_encode($applicant->notes);
             $applicant->applicant_id = base64_encode($applicant->applicant_status_id);
-            $applicant->passport_photo =URL::asset( $applicant->passport_photo);
+            $applicant->passport_photo =(Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? null);
 
             return $applicant;
         });
@@ -1599,7 +1599,7 @@ class MasterDashboardController extends Controller
                     $applicant->name = ucfirst($applicant->first_name . ' ' . $applicant->last_name);
                     $applicant->InterViewDate = Carbon::parse($applicant->InterViewDate)->format('d M');
                     $applicant->rank_name = $config[$applicant->As_ApprovedBy] ?? 'Wisdom AI';
-                    $applicant->profileImg = URL::asset($applicant->passport_photo);
+                    $applicant->profileImg = (Common::GetApplicantAWSFile($applicant->passport_photo)['NewURLshow'] ?? null);
                     $applicant->Notes = isset($applicant->notes) ? base64_encode($applicant->notes) : '';
                     $applicant->applicant_id = base64_encode($applicant->ApplicantStatus_id);
                     return $applicant;

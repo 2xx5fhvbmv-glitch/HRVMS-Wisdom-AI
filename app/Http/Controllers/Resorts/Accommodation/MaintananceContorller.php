@@ -276,7 +276,7 @@ class MaintananceContorller extends Controller
             if(isset($m_id->id))
             {
 
-                $status = ['Open','Assinged','In-Progress','Resolvedawaiting','Closed'];
+                $status = ['Open',\App\Support\MaintenanceStatus::STEP_ASSIGNED,'In-Progress',\App\Support\MaintenanceStatus::STEP_AWAITING,'Closed'];
 
                     ChildMaintananceRequest::create([
                         'maintanance_request_id' => $m_id->id,
@@ -688,7 +688,7 @@ class MaintananceContorller extends Controller
                     {
                         return '<span class="badge badge-themeWarning">Assigned</span>';
                     }
-                    elseif($row->Status=='ResolvedAwaiting')
+                    elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                     {
                         return '<span class="badge badge-info">Resolved Awaiting</span>';
                     }
@@ -800,7 +800,7 @@ class MaintananceContorller extends Controller
             return response()->json(['success' => false, 'message' => 'Only a pending or approved request can be put on hold.'], 422);
         }
         if ($flag != 'On-Hold') {
-            if (!in_array($mainRequest->Status, ['Resolvedawaiting', 'ResolvedAwaiting'], true)) {
+            if (!in_array($mainRequest->Status, [\App\Support\MaintenanceStatus::AWAITING], true)) {
                 return response()->json(['success' => false, 'message' => 'Only a finished repair waiting for the requester can be closed.'], 422);
             }
             if (trim((string) $request->input('reason')) === '') {
@@ -913,7 +913,7 @@ class MaintananceContorller extends Controller
             'Approved'         => ['Approved', 'badge-success'],
             'Rejected'         => ['Rejected', 'badge-danger'],
             'On-Hold'          => ['On Hold', 'badge-warning'],
-            'ResolvedAwaiting' => ['Resolved - Awaiting Confirmation', 'badge-info'],
+            \App\Support\MaintenanceStatus::AWAITING => ['Resolved - Awaiting Confirmation', 'badge-info'],
             'Closed'           => ['Closed', 'badge-secondary'],
         ];
         [$label, $class] = $statusBadges[$MaintanaceRequest->RawStatus] ?? [$MaintanaceRequest->RawStatus, 'badge-secondary'];
@@ -1219,7 +1219,7 @@ class MaintananceContorller extends Controller
             }
             {
                 $check->ApprovedBy= $this->resort->GetEmployee->id;
-                $check->Status= 'Assinged';
+                $check->Status= \App\Support\MaintenanceStatus::STEP_ASSIGNED;
                 $check->save();
                 MaintanaceRequest::where('id',$task_id)->where('resort_id', $this->resort->resort_id)->update(['Assigned_To'=>$emp_id,'Status'=>'Assigned']);
                 ChildMaintananceRequest::create([
@@ -1636,7 +1636,7 @@ class MaintananceContorller extends Controller
                         {
                             return '<span class="badge badge-themeWarning">Assigned</span>';
                         }
-                        elseif($row->Status=='ResolvedAwaiting')
+                        elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                         {
                             return '<span class="badge badge-info">Resolved Awaiting</span>';
                         }
@@ -1787,7 +1787,7 @@ class MaintananceContorller extends Controller
                 {
                     return '<span class="badge badge-themeWarning">Assigned</span>';
                 }
-                elseif($row->Status=='Resolvedawaiting')
+                elseif($row->Status==\App\Support\MaintenanceStatus::AWAITING)
                 {
                     return '<span class="badge badge-themeWarning">Resolved awaiting Confirmation</span>';
                 }

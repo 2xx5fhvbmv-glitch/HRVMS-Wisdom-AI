@@ -48,7 +48,7 @@
                             <thead>
                                 <tr>
                                     <th class="text-nowrap"> Category Name </th>
-                                    <th> Resolved Duration</th>
+                                    <th> Tell the GM after (days past the due date)</th>
                                     <th class="text-nowrap">Action</th>
                                 </tr>
                             </thead>
@@ -152,8 +152,8 @@
                 let selectedCat = grievanceCategories.find(item => item.id == Grievance_Cat_id);
 
                 let durations = Array.from({length: 10}, (_, i) => i + 1);
-                let optionsHtml1 = durations.map(i => `<option value="${i}" ${resolved_duration == i ? 'selected' : ''}>${i} business days</option>`).join('');
-                let durationItemsHtml = durations.map(i => `<div class="dd-item${resolved_duration == i ? ' active' : ''}" role="option" data-value="${i}"><span class="dd-nm">${i} business days</span>${tickSvg}</div>`).join('');
+                let optionsHtml1 = durations.map(i => `<option value="${i}" ${resolved_duration == i ? 'selected' : ''}>${i} days</option>`).join('');
+                let durationItemsHtml = durations.map(i => `<div class="dd-item${resolved_duration == i ? ' active' : ''}" role="option" data-value="${i}"><span class="dd-nm">${i} days</span>${tickSvg}</div>`).join('');
                 let selectedDuration = durations.find(i => resolved_duration == i);
 
                 var editRowHtml = `
@@ -181,7 +181,7 @@
                             </select>
                             <div class="dd" data-target="#resolved_duration_esc">
                                 <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                    <span class="dd-lbl">${selectedDuration ? selectedDuration + ' business days' : 'Select duration'}</span>
+                                    <span class="dd-lbl">${selectedDuration ? selectedDuration + ' days' : 'Select duration'}</span>
                                     <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                 </button>
                                 <div class="dd-panel" role="listbox" aria-label="Resolved duration">

@@ -34,12 +34,22 @@ class disciplinarySubmit extends Model
                             'Assigned',
                             'created_by',
                             'modified_by',
-                            'SendtoHr'
+                            'SendtoHr',
+                            'approval_status',
+                            'hr_confirmed_by',
+                            'hr_confirmed_at'
                         ];
+
+    // The approval trail stays server-side (the accused reads their own case as JSON in the app).
+    protected $hidden = ['approval_status', 'hr_confirmed_by', 'hr_confirmed_at', 'approval_decided_by', 'approval_decided_at', 'approval_reason', 'due_reminded_at'];
     
     public static function boot()
     {
         parent::boot();
+        // N4 (rule 7): a case that is not approved does not exist for anyone — dashboards, app, calendar, reports, WAI,
+        // promotion checks. Only the approval steps lift this (App\Services\DisciplinaryApproval, the case list and page).
+        // Raw DB::table('disciplinary_submits') reads must add approval_status = 'approved' themselves.
+        static::addGlobalScope('approved', fn ($q) => $q->where('disciplinary_submits.approval_status', 'approved'));
         self::saving(function ($model) {
             if (!$model->exists) 
             {

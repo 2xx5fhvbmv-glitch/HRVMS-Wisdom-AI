@@ -604,7 +604,7 @@ class AccommodationController extends Controller
             $inventoryItems                                 =   InventoryModule::where('resort_id', $this->resort_id)->pluck('ItemName', 'id');
 
             $MaintanaceRequest                              =   (clone $baseQuery)
-                                                                    ->whereNotIn('maintanace_requests.Status', ['Closed','ResolvedAwaiting'])
+                                                                    ->whereNotIn('maintanace_requests.Status', ['Closed',\App\Support\MaintenanceStatus::AWAITING])
                                                                     ->orderBy('maintanace_requests.created_at', 'desc')
                                                                     ->get(['maintanace_requests.*','t1.id as Parentid', 't1.first_name', 't1.last_name'])
                                                                     ->map(function ($row) use ($EscalationDay, $inventoryItems) {
@@ -621,7 +621,7 @@ class AccommodationController extends Controller
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join) use ($employee_id) {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("camr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
                                                                     ->get([
@@ -792,7 +792,7 @@ class AccommodationController extends Controller
                 $MaintanaceRequest->EffectedAmenity         =   $InventoryModule ? ucfirst($InventoryModule->ItemName) : '';
             }
 
-            $childMaintCompleteComment                       =   ChildMaintananceRequest::where('maintanance_request_id',$id)->where('rank',6)->where('Status','Resolvedawaiting')
+            $childMaintCompleteComment                       =   ChildMaintananceRequest::where('maintanance_request_id',$id)->where('rank',6)->where('Status',\App\Support\MaintenanceStatus::STEP_AWAITING)
                                                                     ->first();
                                                                    
             if ($childMaintCompleteComment) {
@@ -2636,13 +2636,13 @@ class AccommodationController extends Controller
                                                                     ->join("child_maintanance_requests as cmr", function ($join) use ($employee_id) {
                                                                         $join->on("cmr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("cmr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("cmr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("cmr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
                                                                    
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join) use ($employee_id) {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.ApprovedBy", "=", $employee_id)
-                                                                            ->where("camr.Status", "=", "Assinged"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED);
                                                                     })
 
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
@@ -2817,7 +2817,7 @@ class AccommodationController extends Controller
             
             ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->where('Status','pending')
                 ->update([
-                    'Status'                                =>  "Assinged",
+                    'Status'                                =>  \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                     'ApprovedBy'                            =>  $employee_id,
                     'rank'                                  =>  $employee->rank,
                 ]);
@@ -3136,7 +3136,7 @@ class AccommodationController extends Controller
 
                 // Check if Maintenance Request is already in progress
                 $existingChildRequest                           =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                    ->where('Status', 'Resolvedawaiting')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_AWAITING)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->first();
                 if ($existingChildRequest) {
@@ -3146,7 +3146,7 @@ class AccommodationController extends Controller
                                                                         ->where('ApprovedBy',$employee_id)
                                                                         ->where('Status', 'pending')
                                                                         ->update([
-                                                                            'Status'    => "Resolvedawaiting",
+                                                                            'Status'    => \App\Support\MaintenanceStatus::STEP_AWAITING,
                                                                             'rank'      => $employee->rank,
                                                                             'comments'  => $request->input('comments', null),
                                                                         ]);
@@ -3159,7 +3159,7 @@ class AccommodationController extends Controller
                 // jobs (web child rows carry no rank, so the old rank-11 lookup found nobody and the job died here).
                 $heads                                          =   Common::engineeringHeadIds($this->resort_id);
                 $assignStep                                     =   ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('Status', 'Assinged')->where('resort_id', $this->resort_id)
+                                                                        ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)->where('resort_id', $this->resort_id)
                                                                         ->orderByDesc('id')->first();
                 $headId                                         =   ($assignStep && in_array((int) $assignStep->ApprovedBy, $heads, true)) ? (int) $assignStep->ApprovedBy : ($heads[0] ?? null);
                 if ($headId) {
@@ -3168,7 +3168,7 @@ class AccommodationController extends Controller
                         'child_maintanance_request_id'  => $assignStep->id ?? ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->orderByDesc('id')->value('id'),
                         'maintanance_request_id'        => $maintanance->id,
                         'ApprovedBy'                    => $headId,
-                        'Status'                        => 'Assinged',
+                        'Status'                        => \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                         'date'                          => date('Y-m-d'),
                         'rank'                          => Employee::where('id', $headId)->value('rank'),
                     ]);
@@ -3187,7 +3187,7 @@ class AccommodationController extends Controller
                         );
                 } else {
                     // No Engineering head at all: the job goes straight to the requester to confirm, never stalls.
-                    $maintanance->update(['Status' => 'Resolvedawaiting']);
+                    $maintanance->update(['Status' => \App\Support\MaintenanceStatus::AWAITING]);
                     Common::notifyEmployees($this->resort_id, array_values(array_unique(array_merge([(int) $maintanance->Raised_By], Common::getResortHrEmployeeIds($this->resort_id)))),
                         'Maintenance Request Completed', 'The repair is done. Please confirm it in the app.', 'Accommodation', $maintanance->id);
                 }
@@ -3239,7 +3239,7 @@ class AccommodationController extends Controller
                 // Check if Maintenance Request is already in Approved
                 $existingChildApprRequest                           =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                             ->where('maintanance_request_id', $requestId)
-                                                                            ->where('Status', 'Assinged')
+                                                                            ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                             ->where('resort_id', $this->resort_id)
                                                                             ->first();
                 if (!$existingChildApprRequest) {
@@ -3250,11 +3250,11 @@ class AccommodationController extends Controller
             
                 $updatedRows                                    =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                         ->where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('Status', 'Assinged')
+                                                                        ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                         ->update([
                                                                             'Status'     => "Approved",
                                                                         ]);
-                $maintanance->Status                            = 'Resolvedawaiting';                                   
+                $maintanance->Status                            = \App\Support\MaintenanceStatus::AWAITING;                                   
                 $maintanance->save();
 
                 // C4: the HR person who approved it (the HR head is rank 1/2, not 3), else the organization's HR head.
@@ -3271,7 +3271,7 @@ class AccommodationController extends Controller
                         'child_maintanance_request_id'  => $findHRChildRequest->id ?? ChildMaintananceRequest::where('maintanance_request_id', $maintanance->id)->orderByDesc('id')->value('id'),
                         'maintanance_request_id'        => $maintanance->id,
                         'ApprovedBy'                    => $hrApproverId,
-                        'Status'                        => 'Assinged',
+                        'Status'                        => \App\Support\MaintenanceStatus::STEP_ASSIGNED,
                         'date'                          => date('Y-m-d'),
                         'rank'                          => Employee::where('id', $hrApproverId)->value('rank'),
                     ]);
@@ -3352,7 +3352,7 @@ class AccommodationController extends Controller
                 // Check if Maintenance Request is already in Approved
                 $existingChildApprRequest                   =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                     ->where('maintanance_request_id', $requestId)
-                                                                    ->where('Status', 'Assinged')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                     ->where('resort_id', $this->resort_id)
                                                                     ->first();
                 if (!$existingChildApprRequest) {
@@ -3361,7 +3361,7 @@ class AccommodationController extends Controller
 
                 $updatedRows                                =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                     ->where('maintanance_request_id', $maintanance->id)
-                                                                    ->where('Status', 'Assinged')
+                                                                    ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                     ->update([
                                                                         'Status'     => "Approved",
                                                                     ]);

@@ -767,7 +767,7 @@ class EmployeeController extends Controller
                             . strtoupper((string) $file->getClientOriginalExtension()),
                     ])->withInput();
                 }
-                $profilePicture = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
+                $profilePicture = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name,null,false);
 
                 if($profilePicture['status'] == 'success'){
                     $resortAdmin->profile_picture = $profilePicture['path'];
@@ -818,7 +818,8 @@ class EmployeeController extends Controller
             if(!empty($request->education)){
                 foreach ($request->education as $edu) {
 
-                    if($edu['document']){
+                    $edu_uploadedFile = null;
+                    if(!empty($edu['document'])){
                         $file = $edu['document'];
                         $edu_uploadedFile = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
                     }
@@ -830,7 +831,7 @@ class EmployeeController extends Controller
                         'degree' => $edu['degree_earned'],
                         'attendance_period' => $edu['attendance_period'],
                         'location' => $edu['location'],
-                        'certification' => $uploadedFile['path'] ?? null,
+                        'certification' => $edu_uploadedFile['path'] ?? null,
                     ]);
                 }
             }
@@ -839,6 +840,7 @@ class EmployeeController extends Controller
             if(!empty($request->experience)){
                 foreach ($request->experience as $exp) {
 
+                    $uploadedFile = null;
                     if( isset($exp['document']) && $exp['document']){
                         $file = $exp['document'];
                         $uploadedFile = Common::AWSEmployeeFileUpload($this->resort->resort_id,$file,$folder_name);
@@ -1848,7 +1850,7 @@ class EmployeeController extends Controller
         $folder_name = $fileManagement->Folder_Name;
 
         if ($request->hasFile('profile_picture') && $employee->resortAdmin) {
-            $upload = Common::AWSEmployeeFileUpload($this->resort->resort_id, $request->file('profile_picture'), $folder_name);
+            $upload = Common::AWSEmployeeFileUpload($this->resort->resort_id, $request->file('profile_picture'), $folder_name, null, false);
             if (($upload['status'] ?? '') === 'success') {
                 $employee->resortAdmin->profile_picture = $upload['path'];
                 $employee->resortAdmin->save();
@@ -2651,17 +2653,14 @@ class EmployeeController extends Controller
         //     $filePath = Common::uploadFile($file, $fileName, $uploadPath);
         //     $education->certification = $filePath;
         // }
-        $folderName = FilemangementSystem::where('resort_id', $this->resort->resort_id)
-            ->where('Folder_Name', $education->employee_id)
-            ->where('Folder_Type', 'categorized')
-            ->first();
+        $empCode = Employee::where('resort_id', $this->resort->resort_id)->where('id', $education->employee_id)->value('Emp_id');
 
         if ($request->hasFile('certification')) {
             $file = $request->file('certification'); // ✅ Fix: define $file
             $fileName = time() . '_' . $file->getClientOriginalName();
-            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $folderName->Folder_Name);
+            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $empCode);
             if($aws['status'] == true){
-                $education->certification = $filePath;
+                $education->certification = $aws['path'];
             }
         }
 
@@ -2713,16 +2712,13 @@ class EmployeeController extends Controller
         //     $education->certification = $filePath;
         // }
 
-        $folderName = FilemangementSystem::where('resort_id', $this->resort->resort_id)
-            ->where('Folder_Name', $education->employee_id)
-            ->where('Folder_Type', 'categorized')
-            ->first();
+        $empCode = Employee::where('resort_id', $this->resort->resort_id)->where('id', $education->employee_id)->value('Emp_id');
 
         if ($request->hasFile('certification')) {
             $file = $request->file('certification'); // ✅ Fix: define $file
             $fileName = time() . '_' . $file->getClientOriginalName();
 
-            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $folderName->Folder_Name);
+            $aws = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $empCode);
             if($aws['status'] == true){
                 $education->certification = $aws['path'];
             }

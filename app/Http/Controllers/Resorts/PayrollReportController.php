@@ -990,7 +990,7 @@ class PayrollReportController extends Controller
 
         // Consolidate to one row per employee: item list + total quantity + total amount.
         // Shop QA C1: the purchase's own name and currency; price already includes the quantity. Shown in USD.
-        $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?: 15.42);
+        $shopRate = $this->runRate($runs);
         $rows = $q->get(['e.id as eid', 'e.Emp_id', $this->nameExpr(), DB::raw('COALESCE(pmt.product_name, pr2.name) as item'), 'pmt.quantity',
                 DB::raw("CASE WHEN pmt.currency = 'MVR' THEN pmt.price / " . $shopRate . " ELSE pmt.price END as price")])
             ->groupBy('eid')->map(function ($grp) {
@@ -1006,6 +1006,13 @@ class PayrollReportController extends Controller
             })->values()->all();
 
         return ['columns' => ['Employee ID', 'Employee Name', 'Total Items', 'Total Quantity', 'Total Amount'], 'rows' => $rows];
+    }
+
+    /** The exchange rate of the run shown (settings audit M3); today's setting when the report covers several runs or none. */
+    private function runRate($runs): float
+    {
+        return (float) ($runs->count() === 1 ? $runs->first()->fx_rate : null)
+            ?: (float) (DB::table('resort_site_settings')->where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?: 15.42);
     }
 
     /** #30 Salary Advance Report. */
@@ -1244,7 +1251,7 @@ class PayrollReportController extends Controller
         $shop = [];
         if ($periodStart && $periodEnd) {
             // payments.price already includes the quantity and is in the purchase's own currency (shop QA C1/M4).
-            $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $rid)->value('DollertoMVR') ?: 15.42);
+            $shopRate = $this->runRate($this->payrollRuns($pid));
             $shop = DB::table('payments')
                 ->whereBetween('purchased_date', [$periodStart, $periodEnd])
                 ->whereIn('status', ['Consented', 'Partial Paid', 'Paid']) // never Rejected / unconsented
@@ -1434,7 +1441,7 @@ class PayrollReportController extends Controller
             // (price already includes the quantity and is in the purchase's own currency).
             ->whereIn('pmt.status', ['Consented', 'Partial Paid'])
             ->when($scoped !== null, fn($x) => $x->whereIn('e.Dept_id', $scoped));
-        $shopRate = (float) (DB::table('resort_site_settings')->where('resort_id', $this->resort->resort_id)->value('DollertoMVR') ?: 15.42);
+        $shopRate = $this->runRate($runs);
 
         if ($runs->isNotEmpty()) {
             $q->whereBetween('pmt.purchased_date', [$runs->min('start_date'), $runs->max('end_date')]);

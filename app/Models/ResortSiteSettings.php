@@ -17,6 +17,42 @@ class ResortSiteSettings extends Model
         'emergency_police_number','emergency_fire_number','emergency_mndf_number','casual_payment_model', 'sos_escalation_minutes',
     ];
 
+    /** The payroll run whose stored rate and currency are in force for this request (PayrollRunRate). */
+    private static ?Payroll $run = null;
+
+    public static function useRun(?Payroll $run): void
+    {
+        self::$run = $run && $run->fx_rate > 0 ? $run : null;
+    }
+
+    /** Runs $work with the run's own rate and currency in force. */
+    public static function withRun(?Payroll $run, \Closure $work)
+    {
+        $before = self::$run;
+        self::useRun($run);
+        try {
+            return $work();
+        } finally {
+            self::$run = $before;
+        }
+    }
+
+    private function runValue(string $column, $live)
+    {
+        return self::$run && (int) self::$run->resort_id === (int) ($this->attributes['resort_id'] ?? self::$run->resort_id)
+            ? (self::$run->{$column} ?? $live) : $live;
+    }
+
+    public function getDollertoMVRAttribute($value)
+    {
+        return $this->runValue('fx_rate', $value);
+    }
+
+    public function getCurrencyAttribute($value)
+    {
+        return $this->runValue('fx_currency', $value);
+    }
+
     public static function boot(){
         parent::boot();
 

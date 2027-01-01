@@ -12,6 +12,8 @@ return [
     'FileManage.DeleteFile' => ['Employees.Documents', 'delete'], // controller
     'FileManage.FileVersionDashboardList' => ['FileManagment.hr.dashboard', 'view'], // controller
     'FileManage.FileVersionList' => ['Employees.Documents', 'view'], // controller
+    'FileManage.FileVersionOpen' => ['Employees.Documents', 'view'], // controller
+    'FileManage.FileVersionRestore' => ['Employees.Documents', 'edit'], // controller
     'FileManage.FolderList' => ['Employees.Documents', 'view'], // controller
     'FileManage.GetFolder' => ['Employees.Documents', 'view'], // controller
     'FileManage.GetFolderFiles' => ['Employees.Documents', 'view'], // controller
@@ -35,6 +37,7 @@ return [
     'GrievanceAndDisciplinery.Appeals.UpdateHearingStatus' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
     'GrievanceAndDisciplinery.Appeals.Withdraw' => ['GrievanceAndDisciplinery.Hrdashboard', 'edit'], // url-prefix
     'GrievanceAndDisciplinery.Disciplinary.CreateDisciplinary' => ['GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex', 'view'], // controller
+    'GrievanceAndDisciplinery.Disciplinary.Decision' => ['GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex', 'edit'], // controller
     'GrievanceAndDisciplinery.Disciplinary.DisciplineryEmailTamplate' => ['GrievanceAndDisciplinery.config.index', 'edit'], // controller
     'GrievanceAndDisciplinery.Disciplinary.GetCategoryWiseOffence' => ['GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex', 'view'], // controller
     'GrievanceAndDisciplinery.Disciplinary.GetEmailTamplate' => ['GrievanceAndDisciplinery.config.index', 'view'], // controller
@@ -1036,6 +1039,7 @@ return [
     'resort.shopkeeper.payments.export' => ['shopkeepers.create', 'view'], // controller
     'resort.shopkeeper.payments.list' => ['shopkeepers.create', 'view'], // controller
     'resort.support-email.reply' => ['support.index', 'edit'], // controller
+    'resort.supports.file' => ['support.index', 'view'], // controller
     'resort.supports.view' => ['support.index', 'view'], // controller
     'resort.ta.AddInterViewLink' => ['resort.ta.shortlistedapplicants', 'create'], // controller
     'resort.ta.ApplicantNote' => ['resort.ta.TalentPool', 'edit'], // controller

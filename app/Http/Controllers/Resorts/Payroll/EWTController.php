@@ -148,7 +148,7 @@ class EWTController extends Controller
     //                           + ($serviceCharge->service_charge_amount ?? 0);
 
     //                 $ewt = $deduction->ewt ?? 0;
-    //                 $totalMVR = $earnings * $conversionRate;
+    //                 $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
     //                 // Determine tax slab
     //                 $tax_rate = 0;
@@ -337,7 +337,7 @@ class EWTController extends Controller
                             + ($serviceCharge->service_charge_amount ?? 0);
 
                     $ewt = $deduction->ewt ?? 0;
-                    $totalMVR = $earnings * $conversionRate;
+                    $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
                     // Determine tax slab
                     $tax_rate = 0;
@@ -515,7 +515,7 @@ class EWTController extends Controller
                                 + ($serviceCharge->service_charge_amount ?? 0);
 
                         $ewt = $deduction->ewt ?? 0;
-                        $totalMVR = $earnings * $conversionRate;
+                        $totalMVR = $earnings * $payroll->mvrPerUnit((float) $conversionRate);
 
                         // Determine tax slab
                         $tax_rate = 0;

@@ -107,4 +107,26 @@ class SosAuditFixesTest extends TestCase
         $pending = $this->api('employee')->SOSSafeStatus(new Request(['sos_history_id' => $id, 'status' => 'Safe', 'address' => 'x', 'latitude' => 1, 'longitude' => 1]));
         $this->assertSame(404, $pending->status());                     // not live yet
     }
+
+    public function test_each_old_sos_address_is_logged_once_a_day_and_still_works(): void
+    {
+        $file = storage_path('logs/test-old-api-urls-' . uniqid() . '.log');
+        config(['logging.channels.old_api_urls.path' => $file]);
+        \Illuminate\Support\Facades\Log::forgetChannel('old_api_urls');
+        try {
+            $this->withoutMiddleware(\App\Http\Middleware\EnsureResortModuleEnabled::class);   // the demo organization has no SOS module
+            \Laravel\Passport\Passport::actingAs(ResortAdmin::find($this->emp('gm')->Admin_Parent_id), [], 'api');
+            $this->getJson('/api/sos/sos-history-listing')->assertOk();
+            $this->assertFileDoesNotExist($file);
+            $this->getJson('/api/sos/history-list')->assertOk();
+            $this->getJson('/api/sos/history-list')->assertOk();
+            $this->getJson('/api/sos/track/' . base64_encode('0'));
+            $lines = file($file, FILE_IGNORE_NEW_LINES);
+            $this->assertCount(2, $lines);
+            $this->assertStringContainsString('GET api/sos/history-list', $lines[0]);
+            $this->assertStringContainsString('GET api/sos/track/{sos_id}', $lines[1]);
+        } finally {
+            @unlink($file);
+        }
+    }
 }

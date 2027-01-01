@@ -13,7 +13,7 @@ use App\Models\SupportMessages;
 use App\Models\Resort;
 use App\Models\Settings;
 use App\Helpers\Common;
-use App\Helpers\StorageHelper;
+use App\Services\Support\TicketFiles;
 use Config;
 use Auth;
 use DB;
@@ -200,13 +200,9 @@ class SupportController extends Controller
                 'max:255',
                 'string',
             ],
-            'attachments.*' => [
-                'nullable',
-                'file',
-                'mimes:jpg,jpeg,png,gif,webp,heic,heif,pdf',
-                'max:51200', // 50MB max size
-            ],
-        ], [
+            'attachments' => 'nullable|array',
+            'attachments.*' => TicketFiles::rules('jpg,jpeg,png,gif,webp,heic,heif,pdf'),
+        ], TicketFiles::MESSAGES + [
             'category.required' => 'Please  Select Category.',
             'category.exists' => 'Please select a valid category.',
             'description.required' => 'Please enter a description.',
@@ -245,6 +241,7 @@ class SupportController extends Controller
 
         // M5: the ticket, its files and its first thread message are saved together — a file that fails
         // to store rolls the ticket back and is reported, instead of a silent "submitted".
+        $uploadedFiles = [];
         DB::beginTransaction();
         try {
             $ticket = Support::create([
@@ -260,15 +257,7 @@ class SupportController extends Controller
                 'status' => 'New',
             ]);
 
-            $uploadedFiles = [];
-            foreach ((array) $request->file('attachments', []) as $file) {
-                $status = Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, true);
-                if (empty($status['status']) || empty($status['Chil_file_id'])) {
-                    DB::rollBack();
-                    return response()->json(['success' => false, 'message' => 'The file "' . $file->getClientOriginalName() . '" could not be uploaded. Please try again.'], 422);
-                }
-                $uploadedFiles[] = ['Filename' => $file->getClientOriginalName(), 'Child_id' => $status['Chil_file_id']];
-            }
+            $uploadedFiles = TicketFiles::store($ticket, $request->file('attachments'));
             if (!empty($uploadedFiles)) {
                 $ticket->attachments = json_encode($uploadedFiles);
                 $ticket->save();
@@ -283,8 +272,12 @@ class SupportController extends Controller
                 'attachments' => count($uploadedFiles) > 0 ? json_encode($uploadedFiles) : null,
             ]);
             DB::commit();
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            DB::rollBack();
+            throw $e;
         } catch (\Throwable $e) {
             DB::rollBack();
+            TicketFiles::delete($uploadedFiles);
             \Log::error('Support ticket store failed: ' . $e->getMessage());
             return response()->json(['success' => false, 'message' => 'The ticket could not be submitted. Please try again.'], 500);
         }
@@ -324,7 +317,7 @@ class SupportController extends Controller
             'message' => $isWithinBusinessHours
                 ? 'Ticket submitted successfully!'
                 : 'Ticket submitted successfully! We will reply during business hours.',
-            'data' => $ticket,
+            'data' => $ticket->makeHidden('attachments'),
         ]);
     }
 
@@ -379,6 +372,12 @@ class SupportController extends Controller
         return view('resorts.support.email-ticket',compact('page_title','support','supportEmails','loggedInEmployee'));
     }
 
+    /** Support rule 8: one file of a ticket, for its owner and the organization's HR people (scopeVisibleTo). */
+    public function file($ticketId, $key)
+    {
+        return TicketFiles::download(Support::visibleTo($this->resort)->findOrFail($ticketId), $key);
+    }
+
     public function replyEMail($ticketId){
         $ticketId = base64_decode($ticketId);
         $resort = Resort::findOrFail($this->resort->resort_id);
@@ -406,29 +405,15 @@ class SupportController extends Controller
             'ticket_id'      => ['required', 'integer'],
             'subject'        => 'required|string|max:255',
             'message'        => 'required|string',
-            // Loosened from `mimes:pdf,xlsx|max:2048` — users routinely
-            // attach screenshots / docs / spreadsheets / videos when
-            // explaining a problem, so allow common file types up to 25 MB.
-            // Type-restricted (no .php/.html/.svg/etc) to close an upload ->
-            // web-root code-execution / stored-XSS path (S3-02).
-            'attachments.*'  => 'nullable|file|max:25600|mimes:jpg,jpeg,png,gif,webp,heic,heif,pdf,doc,docx,xls,xlsx,csv,txt,mp4,mov',
-        ]);
+            // Type-restricted (no .php/.html/.svg/etc): stored-XSS path (S3-02).
+            'attachments' => 'nullable|array',
+            'attachments.*'  => TicketFiles::rules('jpg,jpeg,png,gif,webp,heic,heif,pdf,doc,docx,xls,xlsx,csv,txt,mp4,mov'),
+        ], TicketFiles::MESSAGES);
 
         $ticket = Support::where('id', $request->ticket_id)->visibleTo($this->resort)->firstOrFail();
         $resort = Resort::findOrFail($ticket->resort_id);
 
-        $uploadedFiles = [];
-        if ($request->hasFile('attachments')) {
-            foreach ($request->file('attachments') as $file) {
-                // Random per-file path (not the guessable time()+original-name
-                // scheme) through StorageHelper, not a raw storeAs('public').
-                $basePath = 'support_attachments/' . $ticket->id . '/' . Str::uuid();
-                $result = StorageHelper::uploadFile($basePath, $file);
-                if ($result['status']) {
-                    $uploadedFiles[] = $result['path'];
-                }
-            }
-        }
+        $uploadedFiles = TicketFiles::store($ticket, $request->file('attachments'));
 
         // Guard the employee lookup — resort-admins without a linked Employee
         // would otherwise hit "property on null" on sender_id.

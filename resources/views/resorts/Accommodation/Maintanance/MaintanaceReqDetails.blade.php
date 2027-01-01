@@ -134,10 +134,10 @@
                             // its label unconditionally with no visual
                             // distinction beyond a dimmed opacity, so a
                             // not-yet-reached step read as already done.
-                            $sentToHrActive = in_array('Open', $displayedStatuses) || in_array('Assinged', $displayedStatuses) || $MaintanaceRequest->Status == 'Open';
-                            $reviewActive = in_array('Assinged', $displayedStatuses);
+                            $sentToHrActive = in_array('Open', $displayedStatuses) || in_array(\App\Support\MaintenanceStatus::STEP_ASSIGNED, $displayedStatuses) || $MaintanaceRequest->Status == 'Open';
+                            $reviewActive = in_array(\App\Support\MaintenanceStatus::STEP_ASSIGNED, $displayedStatuses);
                             $inProgressActive = in_array('In-Progress', $displayedStatuses) || in_array('Resolved', $displayedStatuses) || in_array('Confirmed', $displayedStatuses);
-                            $resolvedAwaitingActive = in_array('Resolvedawaiting', $displayedStatuses) || in_array('Closed', $displayedStatuses);
+                            $resolvedAwaitingActive = in_array(\App\Support\MaintenanceStatus::STEP_AWAITING, $displayedStatuses) || in_array('Closed', $displayedStatuses);
                             $confirmedActive = in_array('Closed', $displayedStatuses);
                         @endphp
                         <ul class="manning-timeline text-start">
@@ -169,8 +169,8 @@
                             {{-- 3. Engineering HOD/EXCOM Review & Assign --}}
                             <li class="{{ $reviewActive ? 'active' : '' }}">
                                 <span>Engineering Department Review</span>
-                                @if($reviewActive && isset($displayedStatusesDetails['Assinged']))
-                                    @foreach($displayedStatusesDetails['Assinged'] as $detail)
+                                @if($reviewActive && isset($displayedStatusesDetails[\App\Support\MaintenanceStatus::STEP_ASSIGNED]))
+                                    @foreach($displayedStatusesDetails[\App\Support\MaintenanceStatus::STEP_ASSIGNED] as $detail)
                                         <small class="d-block text-muted">Assigned to {{ $detail[2] ?? '' }} on {{ $detail[0] ?? '' }}</small>
                                     @endforeach
                                 @else
@@ -275,18 +275,18 @@
                                     </li>
 
                                     {{-- Assigned by HOD --}}
-                                    <li class="{{ in_array('Assinged', $displayedStatuses) ? 'active' : '' }}">
+                                    <li class="{{ in_array(\App\Support\MaintenanceStatus::STEP_ASSIGNED, $displayedStatuses) ? 'active' : '' }}">
                                         <p>
-                                            @if (array_key_exists('Assinged', $displayedStatusesDetails))
-                                                {{ $displayedStatusesDetails['Assinged'][0][0] }}
+                                            @if (array_key_exists(\App\Support\MaintenanceStatus::STEP_ASSIGNED, $displayedStatusesDetails))
+                                                {{ $displayedStatusesDetails[\App\Support\MaintenanceStatus::STEP_ASSIGNED][0][0] }}
 
                                                 <div class="tableUser-block">
                                                     <div class="img-circle"><img
-                                                            src="{{ $displayedStatusesDetails['Assinged'][0][1] }}"
+                                                            src="{{ $displayedStatusesDetails[\App\Support\MaintenanceStatus::STEP_ASSIGNED][0][1] }}"
                                                             alt="user">
                                                     </div>
                                                     <span class="userApplicants-btn"> HOD Assigned task to
-                                                        {{ $displayedStatusesDetails['Assinged'][0][2] }}</span>
+                                                        {{ $displayedStatusesDetails[\App\Support\MaintenanceStatus::STEP_ASSIGNED][0][2] }}</span>
                                                 </div>
                                             @endif
                                         </p>
@@ -299,7 +299,7 @@
                                     </li>
 
                                     {{-- Resolved awaiting confirmation --}}
-                                    <li class="{{ in_array('Resolvedawaiting', $displayedStatuses) ? 'active' : '' }}">
+                                    <li class="{{ in_array(\App\Support\MaintenanceStatus::STEP_AWAITING, $displayedStatuses) ? 'active' : '' }}">
                                         <span>Resolved awaiting confirmation</span>
                                     </li>
 

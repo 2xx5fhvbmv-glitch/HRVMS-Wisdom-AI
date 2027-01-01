@@ -106,7 +106,7 @@ class StaffAccommodationController extends Controller
                                                                     ->where('maintanace_requests.resort_id', $this->resort_id)
                                                                     ->where('maintanace_requests.Raised_By', $employee->id)
                                                                     ->orderBy('maintanace_requests.created_at', 'desc')
-                                                                    ->whereNotIn("maintanace_requests.Status", ['ResolvedAwaiting'])
+                                                                    ->whereNotIn("maintanace_requests.Status", [\App\Support\MaintenanceStatus::AWAITING])
                                                                     ->take(2)
                                                                     ->get(['maintanace_requests.*'])
                                                                     // Third duplicate path returning raw Image values
@@ -132,7 +132,7 @@ class StaffAccommodationController extends Controller
                                                                     ->join("child_approved_maintanace_requests as camr", function ($join)  {
                                                                         $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                             ->where("camr.rank", "=", 3)
-                                                                            ->where("camr.Status", "=", "Approved"); // Note: Check spelling "Assigned" vs "Assinged"
+                                                                            ->where("camr.Status", "=", "Approved");
                                                                     })
                                                                     ->where("maintanace_requests.resort_id", $this->resort_id)
                                                                     ->whereNotIn("maintanace_requests.Status", ['Closed'])
@@ -370,7 +370,7 @@ class StaffAccommodationController extends Controller
             $m_id                                       =   MaintanaceRequest::create($collection);
 
             if(isset($m_id->id)) {
-                $status                                 =   ['Open','Assinged','In-Progress','Resolvedawaiting','Closed'];
+                $status                                 =   ['Open',\App\Support\MaintenanceStatus::STEP_ASSIGNED,'In-Progress',\App\Support\MaintenanceStatus::STEP_AWAITING,'Closed'];
 
                     ChildMaintananceRequest::create([
                         'maintanance_request_id'        =>  $m_id->id,
@@ -620,7 +620,7 @@ class StaffAccommodationController extends Controller
             // This is the requester's own self-service confirm-complete, so it
             // must be scoped to the requester too (same gap as viewMaintenanceRequest/
             // editMaintenanceRequests above).
-            $maintanaceRequest = MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status','Resolvedawaiting')->first();
+            $maintanaceRequest = MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status',\App\Support\MaintenanceStatus::AWAITING)->first();
 
                 if (!$maintanaceRequest) {
                     return response()->json(['success' => false, 'message' => 'Already complete the task'], 200);
@@ -631,7 +631,7 @@ class StaffAccommodationController extends Controller
                 // with the update()'s int return value.
                 $assignedEngineerId                         =   $maintanaceRequest->Assigned_To;
 
-                $maintanaceRequest                          =   MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status','Resolvedawaiting')->update([
+                $maintanaceRequest                          =   MaintanaceRequest::where('id',$requestId)->where('resort_id', $this->resort_id)->where('Raised_By', $employee->id)->where('Status',\App\Support\MaintenanceStatus::AWAITING)->update([
                                                                     'Status'     => "Closed",
                                                                 ]);
                 ChildMaintananceRequest::create([

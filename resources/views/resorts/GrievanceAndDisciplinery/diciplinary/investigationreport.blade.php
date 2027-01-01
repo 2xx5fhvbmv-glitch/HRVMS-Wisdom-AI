@@ -65,6 +65,28 @@
                 : null;
         @endphp
 
+        {{-- ===== N4: HR confirms, the approver approves; until then the employee does not see this case ===== --}}
+        @if($approvalLabel)
+            <div class="dvi-card dvi-summary mb-3" id="caseApproval">
+                <div class="dvi-sec-h mb-2">{{ $approvalLabel }}</div>
+                <p class="mb-0">
+                    @if($Disciplinary_parent->approval_status === 'rejected')
+                        The action does not count and the employee was not told. Reason: {{ $Disciplinary_parent->approval_reason ?: '—' }}
+                    @else
+                        Order: the case is raised, HR confirms it, the approver approves or rejects it. The employee is told only after the approval.
+                    @endif
+                </p>
+                @if($approvalStep)
+                    <label for="approvalReason" class="form-label mt-3">Reason (needed to reject)</label>
+                    <textarea id="approvalReason" class="form-control" rows="2" maxlength="2000"></textarea>
+                    <div class="d-flex gap-2 mt-3">
+                        <button type="button" class="btn eb-btn-primary btn-sm case-decision" data-decision="{{ $approvalStep }}">{{ $approvalStep === 'confirm' ? 'Confirm case' : 'Approve action' }}</button>
+                        <button type="button" class="btn eb-btn-critical btn-sm case-decision" data-decision="reject">Reject</button>
+                    </div>
+                @endif
+            </div>
+        @endif
+
         {{-- ===== hero ===== --}}
         <div class="row g-3 g-xxl-4 dvi-hero">
             <div class="col-lg-8">
@@ -219,7 +241,7 @@
 
         {{-- ===== investigation form — two equal-height cards ===== --}}
         {{-- Audit 2026-12-23 H5/M10: a closed case opens read-only (rule 2: closed means locked). --}}
-        @if(!in_array($Disciplinary_parent->status, ['resolved', 'rejected'], true))
+        @if(!$approvalLabel && !in_array($Disciplinary_parent->status, ['resolved', 'rejected'], true))
         <form id="investigationReportSubmit" data-parsley-validate>
             @csrf
             <input type="hidden" name="Disciplinary_form_id" value="{{ $Disciplinary_parent->Disciplinary_id}}">
@@ -455,7 +477,28 @@ const dviHideGatherWitness = {{ ($Disciplinary_parent->Request_For_Statement == 
 
 $(document).ready(function() {
 
-    document.getElementById('uploadFile').addEventListener('change', function () {
+    $('.case-decision').on('click', function () {
+        const reason = $('#approvalReason').val().trim(), decision = $(this).data('decision'), at = { positionClass: 'toast-bottom-right' };
+        if (decision === 'reject' && !reason) {
+            toastr.error('Please give a reason for rejecting the case.', 'Error', at);
+            return;
+        }
+        $('.case-decision').prop('disabled', true);
+        $.post("{{ route('GrievanceAndDisciplinery.Disciplinary.Decision') }}", {
+            _token: "{{ csrf_token() }}", id: "{{ base64_encode($Disciplinary_parent->id) }}", decision: decision, reason: reason
+        }).done(function (r) {
+            toastr.success(r.message, 'Success', at);
+            if (r.warning) toastr.warning(r.warning, 'Email', at);
+            setTimeout(() => window.location.href = "{{ route('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex') }}", r.warning ? 4000 : 1200);
+        }).fail(function (xhr) {
+            const e = xhr.responseJSON || {};
+            toastr.error(e.errors ? Object.values(e.errors).flat().join(' ') : (e.message || 'The decision was not saved.'), 'Error', at);
+            $('.case-decision').prop('disabled', false);
+        });
+    });
+
+    // A waiting or closed case has no investigation form.
+    document.getElementById('uploadFile')?.addEventListener('change', function () {
     const fileList = this.files;
     const output = document.getElementById('selectedFileNames');
     output.innerHTML = ''; // Clear previous list

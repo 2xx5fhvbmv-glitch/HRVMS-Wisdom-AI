@@ -355,7 +355,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
-        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Category_id', $id)->count()
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Category_id', $id)->count()
             + OffensesModel::where('resort_id', $this->resort->resort_id)->where('disciplinary_cat_id', $id)->count(), 'category (cases or offences)')) return $used;
         DB::beginTransaction();
         try
@@ -530,7 +530,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
-        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Offence_id', $id)->count(), 'offence')) return $used;
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Offence_id', $id)->count(), 'offence')) return $used;
         DB::beginTransaction();
         try
         {
@@ -689,7 +689,7 @@ class ConfigurationController extends Controller
 
 
         $id = base64_decode($id);
-        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Action_id', $id)->count(), 'action')) return $used;
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Action_id', $id)->count(), 'action')) return $used;
 
 
         DB::beginTransaction();
@@ -843,7 +843,7 @@ class ConfigurationController extends Controller
         // row or any raised Disciplinary case — otherwise those rows would be
         // left with an orphan Severity_id (no FK constraint exists).
         $codeOfConductCount = CodeOfCounduct::where('Severity_id', $id)->count();
-        $disciplinaryCount  = disciplinarySubmit::where('Severity_id', $id)->count();
+        $disciplinaryCount  = disciplinarySubmit::withoutGlobalScopes()->where('Severity_id', $id)->count();
 
         if ($codeOfConductCount > 0 || $disciplinaryCount > 0) {
             $parts = [];
@@ -1152,6 +1152,10 @@ class ConfigurationController extends Controller
         DB::beginTransaction();
         try
         {
+            // N4: only the roles the approval step knows; anything else would silently mean the GM.
+            if (!array_key_exists((string) $request->Approval_role_id, config('settings.DisciplinaryApprovalRole'))) {
+                return response()->json(['success' => false, 'errors' => ['Approval_role_id' => ['Please select who approves disciplinary actions.']]], 422);
+            }
             DisciplinaryApprovalRoles::updateOrCreate(["resort_id"=>$this->resort->resort_id],['resort_id'=>$this->resort->resort_id,'Approval_role_id'=>$request->Approval_role_id]);
             DB::commit();
             return response()->json([
@@ -1602,7 +1606,7 @@ class ConfigurationController extends Controller
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
         $id = base64_decode($id);
-        if ($used = $this->refuseIfInUse(disciplinarySubmit::where('resort_id', $this->resort->resort_id)->where('Committee_id', $id)->count(), 'committee')) return $used;
+        if ($used = $this->refuseIfInUse(disciplinarySubmit::withoutGlobalScopes()->where('resort_id', $this->resort->resort_id)->where('Committee_id', $id)->count(), 'committee')) return $used;
         DB::beginTransaction();
         try
         {
@@ -1841,6 +1845,8 @@ class ConfigurationController extends Controller
     public function IndexDisciplinaryDelegationRule(Request $request)
     {
         if ($guard = $this->requireDisciplinaryHr()) return $guard;
+        // M8: hidden (owner 2027-01-01) — nothing reads these rules. The data stays.
+        if (!$request->ajax()) return redirect()->route('GrievanceAndDisciplinery.config.index');
 
         $page_title="Disciplinary Delegation Rule";
 
@@ -2509,7 +2515,7 @@ class ConfigurationController extends Controller
                         'Gri_Sub_cat_id'   => $request->Gri_Sub_cat_id[$ak],
                     ],
                     [
-                        'priority_level'   => $request->priority_level[$ak],
+                        'Priority_Level'   => $request->priority_level[$ak],   // was lower-case: not fillable, so every pair stayed Medium
                     ]
                 );
                 $row->wasRecentlyCreated ? $created++ : $updated++;
@@ -2625,7 +2631,7 @@ class ConfigurationController extends Controller
             if ($existing) {
                 // Merge into the existing pair: refresh its priority and
                 // delete the row the user was editing so no duplicate remains.
-                $existing->update(['priority_level' => $request->Priority_Level]);
+                $existing->update(['Priority_Level' => $request->Priority_Level]);
                 GrievanceCategoryAndSubcatModel::where('resort_id', $resort_id)
                     ->where('id', $editingId)
                     ->delete();
@@ -2766,6 +2772,8 @@ class ConfigurationController extends Controller
     }
     public function IndexGrievanceDelegationRule(Request $request)
     {
+        // M8: hidden (owner 2027-01-01) — nothing reads these rules. The data stays.
+        if (!$request->ajax()) return redirect()->route('GrievanceAndDisciplinery.config.index');
         $page_title="Grievance Delegation Rule";
         if($request->ajax())
         {

@@ -54,7 +54,15 @@ class GrivanceSubmissionModel extends Model
                 
         public static function boot(){
             parent::boot();
-    
+
+            // N3: the due date follows the priority Settings gives the category + subcategory; nothing ever stored it,
+            // so every case stayed on the column default (Medium).
+            self::creating(function ($model) {
+                $model->Priority ??= GrievanceCategoryAndSubcatModel::where('resort_id', $model->resort_id)
+                    ->where('Grievance_Cat_id', $model->Grivance_Cat_id)->where('Gri_Sub_cat_id', $model->Grivance_Sub_cat)
+                    ->value('Priority_Level') ?: 'Medium';
+            });
+
             self::saving(function ($model) {
                 
                 $user = Auth::guard('api')->user() ?? Auth::guard('resort-admin')->user();

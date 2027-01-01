@@ -782,9 +782,11 @@ return [
 
 	'DisciplinaryApprovalRole'
 	=> [
-		'1' => "Suspension",
-		'2' => "Dismissal",
-		'3' => "Appeals",
+		// N4: who approves every disciplinary action (App\Services\DisciplinaryApproval). 8 and 9 are employees.rank.
+		// The old values 1-3 (Suspension, Dismissal, Appeals) named no approver: a saved one falls back to the GM.
+		'8' => "General Manager (GM)",
+		'9' => "Managing Director (MD)",
+		'101' => "HR Head",
 	],
     'CleaningSchedule' => ['Daily', 'Weekly', 'By Weekly', 'Monthly'],
     'RoomStatus' => ['Available', 'Occupied', 'Under Maintenance', 'Maintenance Required', 'Under Maintenance', 'Not in Operation'],

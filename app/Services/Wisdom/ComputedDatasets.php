@@ -374,7 +374,7 @@ class ComputedDatasets
             ->whereIn('pc.Emp_main_id', $ids)->orderBy('pcy.Start_Date')->orderBy('pc.id')
             ->get(['pc.Emp_main_id', 'pc.self_review_status', 'pc.manager_review_status', 'pcy.End_Date'])->keyBy('Emp_main_id');
         $pip = DB::table('employee_pip_plans')->where('resort_id', $resortId)->whereIn('employee_id', $ids)->where('status', 'active')->pluck('employee_id')->flip();
-        $disc = DB::table('disciplinary_submits')->where('resort_id', $resortId)->whereIn('Employee_id', $ids)->where('created_at', '>=', $caseFrom)
+        $disc = DB::table('disciplinary_submits')->where('resort_id', $resortId)->where('approval_status', 'approved')->whereIn('Employee_id', $ids)->where('created_at', '>=', $caseFrom)
             ->where('status', '!=', 'rejected') // a dismissed case is not a warning sign
             ->groupBy('Employee_id')->selectRaw('Employee_id, COUNT(*) as n')->pluck('n', 'Employee_id');
         $griev = DB::table('grivance_submission_models')->where('resort_id', $resortId)->whereNull('deleted_at')->whereIn('Employee_id', $ids)

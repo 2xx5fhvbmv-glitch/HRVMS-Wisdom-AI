@@ -137,7 +137,8 @@ class DemoTimeSeeder
             $in = $start->copy()->addMinutes($this->chance(0.07) ? mt_rand(12, 45) : mt_rand(-12, 8));
             $ot = $otEntitled && $this->chance(0.1) ? mt_rand(2, 10) * 15 : 0;
             $out = $shiftEnd->copy()->addMinutes($ot ?: mt_rand(-3, 12));
-            $onShift = $out->gt($this->now);
+            // Just after midnight on the 1st, last month's night shift counts as finished: its month is the pending run.
+            $onShift = $out->gt($this->now) && $day->gte($this->today->copy()->startOfMonth());
             // Only this (still open) month: last month is the pending payroll run, which the wizard refuses
             // while a Present day lacks a check-out — early in a month "the last 10 days" reached into it.
             $forgotOut = !$onShift && $day->gte($this->today->copy()->subDays(10)->max($this->today->copy()->startOfMonth())) && $this->chance(0.015);

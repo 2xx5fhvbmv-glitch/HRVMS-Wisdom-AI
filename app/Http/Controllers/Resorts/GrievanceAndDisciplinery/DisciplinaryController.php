@@ -23,7 +23,8 @@ use App\Models\DisciplinaryWitness;
 use App\Events\ResortNotificationEvent;
 use App\Models\DisciplinaryInvestigationChild;
 use App\Models\DisciplinaryInvestigationParent;
-use App\Models\DisciplinaryEmailmodel;
+use App\Services\CaseDeadlines;
+use App\Services\DisciplinaryApproval;
 use Barryvdh\DomPDF\Facade\Pdf;
 
 class DisciplinaryController extends Controller
@@ -60,6 +61,10 @@ class DisciplinaryController extends Controller
         if ($case->created_by && (int) $case->created_by === (int) optional($this->resort)->id) {
             return true;
         }
+        // N4: until the case is approved the committee has nothing to do with it, only the people who act on it.
+        if ($case->approval_status !== DisciplinaryApproval::APPROVED) {
+            return DisciplinaryApproval::stepFor($case, $this->resort) !== null;
+        }
         if ($case->Committee_id && $employee) {
             return DisciplineryCommitteeMembers::where('Parent_committee_id', $case->Committee_id)
                 ->where('MemberId', $employee->id)
@@ -74,7 +79,8 @@ class DisciplinaryController extends Controller
         // Was checking the grievance route name — meant a user who was given
         // explicit permission for "Disciplinary Index" still got 403 because
         // the lookup was against the wrong route. Use the disciplinary route.
-        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex',config('settings.resort_permissions.view')) == false){
+        $waiting = DisciplinaryApproval::waitingFor($this->resort);   // N4: cases this person has to confirm or approve
+        if(Common::checkRouteWisePermission('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex',config('settings.resort_permissions.view')) == false && $waiting->isEmpty()){
             return abort(403, 'Unauthorized access');
         }
         $assinged_id = isset($this->resort->GetEmployee) ? $this->resort->GetEmployee->id:0;
@@ -102,7 +108,11 @@ class DisciplinaryController extends Controller
         $DisciplinarySubmissionModel = collect();
         $rankKey = $rankKey ?? null;
 
-        if($rankKey =="HOD" || $rankKey =="EXCOM")
+        if ($request->boolean('waiting'))
+        {
+            $DisciplinarySubmissionModel = $waiting->load(['category', 'offence', 'GetEmployee']);
+        }
+        elseif($rankKey =="HOD" || $rankKey =="EXCOM")
         {
             // Committee members see cases assigned to a committee they
             // belong to (status not resolved/rejected). They also see
@@ -123,7 +133,7 @@ class DisciplinaryController extends Controller
                 ->where('disciplinary_submits.Assigned', 'Yes')
                 ->pluck('disciplinary_submits.id');
 
-            $DisciplinarySubmissionModel = disciplinarySubmit::with(['category', 'offence', 'GetEmployee'])
+            $DisciplinarySubmissionModel = disciplinarySubmit::withoutGlobalScope('approved')->with(['category', 'offence', 'GetEmployee'])
                 ->where('disciplinary_submits.resort_id', $this->resort->resort_id)
                 ->tap(fn ($q) => $statusScope($q, 'disciplinary_submits.status'))
                 ->where(function ($q) use ($committeeCaseIds, $loginAdminId) {
@@ -138,7 +148,7 @@ class DisciplinaryController extends Controller
             // HR / GM see the resort-wide list (cases not yet resolved/rejected). Any other rank (W2-F round 4:
             // was every MGR/SUP/line worker with the page tick) sees only the cases canAccessCase() allows —
             // their committee's cases and the ones they created, the same rule as the case page.
-            $DisciplinarySubmissionModel= disciplinarySubmit::with(['category','offence','GetEmployee'])
+            $DisciplinarySubmissionModel= disciplinarySubmit::withoutGlobalScope('approved')->with(['category','offence','GetEmployee'])
             ->tap(fn ($q) => $statusScope($q))
             ->where('resort_id',$this->resort->resort_id)
             ->get()
@@ -161,8 +171,11 @@ class DisciplinaryController extends Controller
             // Audit 2026-12-23 L5: only the displayed fields reach the browser (was every column of every case);
             // H2: a case with a missing category/offence/employee shows "—" instead of failing the whole list;
             // L3: no delete button — a filed case is never deleted (rule 9) and it had no handler anyway.
-            $rows = $DisciplinarySubmissionModel->map(function ($row) use ($edit_class) {
+            $days = CaseDeadlines::days((int) $this->resort->resort_id);
+            $rows = $DisciplinarySubmissionModel->map(function ($row) use ($edit_class, $waiting, $days) {
                 $id = base64_encode($row->id);
+                $forMe = $waiting->contains('id', $row->id);
+                if ($forMe) $edit_class = '';   // the approver needs no edit tick to open the case
                 $admin = optional(optional($row->GetEmployee)->resortAdmin);
                 $validUntil = '—';
                 if (!empty($row->Expiry_date) && $row->Expiry_date !== '0000-00-00') {
@@ -174,7 +187,9 @@ class DisciplinaryController extends Controller
                     'Category_name'   => ucfirst((string) optional($row->category)->DisciplinaryCategoryName) ?: '—',
                     'Offence'         => ucfirst((string) optional($row->offence)->OffensesName) ?: '—',
                     'EmployeeName'    => trim(($admin->first_name ?? '') . ' ' . ($admin->last_name ?? '')) ?: '—',
-                    'Status'          => ucfirst(str_replace('_', ' ', (string) $row->status)),
+                    'Status'          => DisciplinaryApproval::LABELS[$row->approval_status] ?? ucfirst(str_replace('_', ' ', (string) $row->status)),
+                    'WaitingForMe'    => $forMe,
+                    'Overdue'         => $row->approval_status === DisciplinaryApproval::APPROVED && CaseDeadlines::isOverdue($row, $days),
                     'created_at'      => $row->getRawOriginal('created_at'),
                     'CreatedAt'       => $row->created_at ? $row->created_at->format('d M Y') : '—',
                     'Expiry_date'     => $row->Expiry_date,
@@ -188,7 +203,8 @@ class DisciplinaryController extends Controller
         }
         
         $page_title="Disciplinary";
-        return view('resorts.GrievanceAndDisciplinery.diciplinary.index',compact('page_title'));
+        $waitingCount = $waiting->count();
+        return view('resorts.GrievanceAndDisciplinery.diciplinary.index',compact('page_title', 'waitingCount'));
     }
     public function CreateDisciplinary()
     {
@@ -404,25 +420,12 @@ class DisciplinaryController extends Controller
         $upload_signed_document  = $request->upload_signed_document;
         $witnessisapplicable = !empty($request->select_witness) && count((array) $request->select_witness) > 0 ? "Yes" : "No";
         $new_upload_signed_document ='';
-        $emp = Employee::join("resort_admins as t1","t1.id","=","employees.Admin_Parent_id")
-                        ->join("resort_departments as t2","t2.id","=","employees.Dept_id")
-                        ->join("resort_positions as t3","t3.id","=","employees.Position_id")
-                        ->where('employees.resort_id',$this->resort->resort_id)
-                        ->where("employees.id",$Employee_id)
-                        ->first(['t1.email','t1.first_name','t1.last_name','t2.name as DepartmentName','t3.position_title as PositionName']);
-      
-        // Email template lookup is best-effort — the disciplinary record
-        // should save even when no template has been configured for this
-        // action yet. We just skip the notification and surface a warning
-        // in the success response so the user knows.
-        $disciplinary_email = DisciplinaryEmailmodel::where('resort_id', $this->resort->resort_id)
-            ->where('Action_id', $Action_id)
-            ->first();
-        
-        $currentOffence = OffensesModel::where('resort_id',$this->resort->resort_id)->where("id",$Offence_id)->first('OffensesName');
-        $Category = DisciplinaryCategoriesModel::where('resort_id',$this->resort->resort_id)->where("id",$Category_id)->first('DisciplinaryCategoryName');
         // M4 / C2: the case, its files and witnesses are one write (was separate writes, so a failure part-way
         // left a half-saved case); the case number is taken under a lock inside it.
+        // N4 (rule 7): the case starts hidden and waits for HR, then the approver. HR raising it is HR's confirmation.
+        $raisedByHr = Common::isDisciplinaryHR($caller);
+        $approval = ['approval_status' => DisciplinaryApproval::firstStatus((int) $this->resort->resort_id, (int) $accused->id, $raisedByHr)]
+            + ($raisedByHr ? ['hr_confirmed_by' => $this->resort->id, 'hr_confirmed_at' => now()] : []);
         DB::beginTransaction();
         try {
              $disciplinarySubmit = disciplinarySubmit::create([
@@ -441,7 +444,7 @@ class DisciplinaryController extends Controller
                                                             'status'=>'In_Review',
                                                             'Priority'=> $priority_level,
                                                             'Assigned'=>'Yes',
-                                                        ]);
+                                                        ] + $approval);
 
 
           $path = config('settings.DisciplinaryAttachments');
@@ -462,7 +465,7 @@ class DisciplinaryController extends Controller
                 $collection[] = $filename;
             }
 
-            disciplinarySubmit::where('Disciplinary_id', $disciplinarySubmit->Disciplinary_id)
+            disciplinarySubmit::withoutGlobalScopes()->where('id', $disciplinarySubmit->id)
                 ->update(['Attachements' => implode(",", $collection)]);
         }
 
@@ -472,25 +475,11 @@ class DisciplinaryController extends Controller
 
             \App\Helpers\StorageHelper::put($Path . '/' . $filename, file_get_contents($upload_signed_document->getRealPath()));
 
-            disciplinarySubmit::where('Disciplinary_id', $disciplinarySubmit->Disciplinary_id)
+            disciplinarySubmit::withoutGlobalScopes()->where('id', $disciplinarySubmit->id)
                 ->update(['upload_signed_document' => $filename]);
         }
 
         
-        $members_ids  = DisciplineryCommitteeMembers::where("Parent_committee_id",$committiee_id)->get();
-
-        // Notify each committee member assigned to this DISCIPLINARY case.
-        // Was using grievance copy ("a grievance case to your committee")
-        // which confused users on the receiving end.
-        $caseId = $disciplinarySubmit->Disciplinary_id ?? '';
-        $msg = 'HR has assigned a disciplinary case' . ($caseId ? ' (' . $caseId . ')' : '') . ' to your committee.';
-        $title = 'Disciplinary Case';
-        $ModuleName = 'Disciplinary';
-        foreach ($members_ids as $g) {
-            event(new ResortNotificationEvent(Common::nofitication(
-                $this->resort->resort_id, 10, $title, $msg, 0, $g->MemberId, $ModuleName
-            )));
-        }
         if($witnessisapplicable =="Yes")
         {
             foreach($witnessIds as $witnessId)
@@ -510,88 +499,31 @@ class DisciplinaryController extends Controller
             return response()->json(['success' => false, 'error' => 'Failed to save the disciplinary case.'], 500);
         }
 
-        // Audit 2026-12-23 H7 (rule 4): the employee always gets an app alert — the email below needs a template
-        // and an address, and was the only notice. (HR confirmation / approver steps: N2/N4, not built yet.)
-        try {
-            Common::notifyEmployees(
-                $this->resort->resort_id,
-                [$accused->id],
-                'Disciplinary Case',
-                'A disciplinary case (' . $disciplinarySubmit->Disciplinary_id . ') has been raised about you. You can view it and respond in the app.',
-                'Disciplinary',
-                $disciplinarySubmit->id
-            );
-        } catch (\Exception $e) {
-            \Log::warning('Disciplinary case employee notification failed: ' . $e->getMessage());
-        }
-
-
-        
-        $emp = $emp ?? new Employee();   // accused with no department/position row: the email still names the case
-        $dynamic_data = [
-            "Case_ID"=> $disciplinarySubmit->Disciplinary_id,
-            'candidate_name' => $emp->first_name . ' ' . $emp->last_name,
-            'position_title' => $emp->PositionName,
-            'resort_name' => $this->resort->resort->resort_name,
-            'Department_title' =>  $emp->DepartmentName,
-            'Category_name' =>   $Category->DisciplinaryCategoryName,
-            'Offense' => $currentOffence->OffensesName,
-            'Priority_Level'=> $priority_level,
-            'Date_Submitted' => date('d M Y'),
-            'Case_Description' => $Incident_description,
-        ];
-
-        // Send email only when a template is configured for this action AND
-        // the employee actually has an email on record. Capture the result
-        // (the helper returns true on success, an error string on failure)
-        // so we can surface the reason to the user instead of silently
-        // dropping the mail.
-        $emailWarning = null;
-        if (!$disciplinary_email) {
-            $emailWarning = 'Saved, but no email template is configured for this action. The employee was not notified by email.';
-            \Log::warning('Disciplinary saved without email notification', [
-                'resort_id' => $this->resort->resort_id,
-                'action_id' => $Action_id,
-                'case_id'   => $disciplinarySubmit->Disciplinary_id ?? null,
-            ]);
-        } elseif (empty($emp->email)) {
-            $emailWarning = 'Saved, but the employee has no email on record. The notification was not sent.';
-            \Log::warning('Disciplinary saved without recipient email', [
-                'resort_id' => $this->resort->resort_id,
-                'employee_id' => $Employee_id,
-                'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-            ]);
-        } else {
-            try {
-                $sendResult = Common::sendTemplateEmail('Disciplinary', $disciplinary_email->id, $emp->email, $dynamic_data);
-                // sendTemplateEmail returns true on success, a string on failure.
-                if ($sendResult !== true) {
-                    $emailWarning = 'Saved, but email delivery failed: ' . (is_string($sendResult) ? $sendResult : 'unknown error');
-                    \Log::warning('Disciplinary email helper returned non-true', [
-                        'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                        'result'  => $sendResult,
-                    ]);
-                } else {
-                    \Log::info('Disciplinary email dispatched', [
-                        'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                        'to'      => $emp->email,
-                    ]);
-                }
-            } catch (\Throwable $mailEx) {
-                $emailWarning = 'Saved, but email delivery threw: ' . $mailEx->getMessage();
-                \Log::error('Disciplinary email threw exception', [
-                    'case_id' => $disciplinarySubmit->Disciplinary_id ?? null,
-                    'error'   => $mailEx->getMessage(),
-                ]);
-            }
-        }
+        // The employee, the committee and the email all wait for the approval (DisciplinaryApproval::decide).
+        DisciplinaryApproval::notifyNext($disciplinarySubmit);
 
         return response()->json([
             'success' => true,
-            'message' => 'Disciplinary Created Successfully',
-            'warning' => $emailWarning,
+            'message' => 'Case saved. ' . ($disciplinarySubmit->approval_status === DisciplinaryApproval::AWAITING_HR
+                ? 'HR confirms it first, then it goes for approval.' : 'It now waits for approval.') . ' The employee is told only after that.',
         ], 200);
 
+    }
+
+    /** N4: confirm (HR), approve or reject (the approver; HR may also reject instead of confirming). */
+    public function Decision(Request $request)
+    {
+        $validator = \Illuminate\Support\Facades\Validator::make($request->all(), [
+            'id'       => 'required|string',
+            'decision' => 'required|in:confirm,approve,reject',
+            'reason'   => 'required_if:decision,reject|nullable|string|max:2000',
+        ], ['reason.required_if' => 'Please give a reason for rejecting the case.']);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'errors' => $validator->errors()], 422);
+        }
+        // Who may do what is decided inside, on the locked row.
+        [$ok, $message, $warning] = DisciplinaryApproval::decide((int) base64_decode($request->id), $this->resort, $request->decision, $request->reason);
+        return response()->json(['success' => $ok, 'message' => $message, 'warning' => $warning], $ok ? 200 : 403);
     }
 
 
@@ -653,7 +585,7 @@ class DisciplinaryController extends Controller
     {
         $id = base64_decode($id);
 
-        $Disciplinary_parent= disciplinarySubmit::leftjoin('action_stores as t8', 't8.id', '=', 'disciplinary_submits.Action_id')
+        $Disciplinary_parent= disciplinarySubmit::withoutGlobalScope('approved')->leftjoin('action_stores as t8', 't8.id', '=', 'disciplinary_submits.Action_id')
                                                     ->join('employees as t1',"t1.id","=","disciplinary_submits.Employee_id")
                                                     ->join('resort_admins as t2',"t2.id","=","t1.Admin_Parent_id")
                                                     ->join('resort_departments as t3',"t3.id","=","t1.Dept_id")
@@ -681,7 +613,7 @@ class DisciplinaryController extends Controller
         $page_title ="Disciplinary Investigation";
         $path = config('settings.DisciplinaryAttachments');
         $Path = $path."/".$this->resort->resort->resort_id."/".$Disciplinary_parent->Disciplinary_id;
-        $committee_member_id =  Auth::guard('resort-admin')->user()->GetEmployee->id;
+        $committee_member_id = optional($this->resort->GetEmployee)->id;   // the master admin has no employee record
         $Rank = config('settings.Position_Rank');
         $parent = DisciplinaryInvestigationParent::join("employees as t1","t1.id","=","disciplinary_investigation_parents.Committee_member_id")
                                                     ->join("resort_admins as t2","t2.id","=","t1.Admin_Parent_id")
@@ -704,7 +636,9 @@ class DisciplinaryController extends Controller
             ->orderBy('name')
             ->get();
 
-        return view('resorts.GrievanceAndDisciplinery.diciplinary.investigationreport',compact('parent','child','page_title','Disciplinary_parent','Path','committee_member_id','FollowUpActions'));
+        $approvalStep = DisciplinaryApproval::stepFor($Disciplinary_parent, $this->resort);
+        $approvalLabel = DisciplinaryApproval::LABELS[$Disciplinary_parent->approval_status] ?? null;
+        return view('resorts.GrievanceAndDisciplinery.diciplinary.investigationreport',compact('approvalStep','approvalLabel','parent','child','page_title','Disciplinary_parent','Path','committee_member_id','FollowUpActions'));
     }
     public function RequestForStatement(Request $request)
     {

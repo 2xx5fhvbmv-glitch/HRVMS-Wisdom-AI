@@ -761,7 +761,7 @@ class OnBoardingController extends Controller
         if (is_array($file) && !empty($file['Child_id'])) {
             return (string) (Common::GetAWSFile($file['Child_id'], $this->resort_id)['NewURLshow'] ?? '');
         }
-        return \App\Helpers\StorageHelper::exists((string) $stored) ? (string) \App\Helpers\StorageHelper::url((string) $stored) : '';
+        return \App\Helpers\StorageHelper::exists((string) $stored) ? (string) \App\Helpers\StorageHelper::temporaryUrl((string) $stored) : '';
     }
 
     public function sendSelfiImage(Request $request)

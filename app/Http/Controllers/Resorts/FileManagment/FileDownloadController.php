@@ -43,4 +43,24 @@ class FileDownloadController extends Controller
         $name = basename(str_replace("\\", "/", (string) $file->File_Name)) ?: str_replace('.enc', '', basename($file->File_Path));
         return response()->streamDownload(fn () => print($data), $name, ['Content-Type' => 'application/octet-stream']);
     }
+
+    /** An encrypted photo for a portal list; the link is built by Common::GetApplicantAWSFile and lasts 30 minutes. */
+    public function photo(Request $request)
+    {
+        try {
+            [$path, $until] = json_decode(\Illuminate\Support\Facades\Crypt::decryptString((string) $request->query('t')), true);
+        } catch (\Throwable $e) {
+            abort(404);
+        }
+        $folder = Auth::guard('resort-admin')->user()->resort->resort_id ?? null;
+        abort_unless($folder && str_starts_with($path, $folder . '/') && $until >= now()->timestamp, 404);
+        $bytes = \App\Helpers\StorageHelper::bytes($path);
+        abort_if($bytes === null, 404);
+
+        return response($bytes, 200, [
+            'Content-Type' => \App\Helpers\Common::mimeForPath($path),
+            'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, max-age=1200',
+        ]);
+    }
 }

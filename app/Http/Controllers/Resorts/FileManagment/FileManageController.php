@@ -482,30 +482,32 @@ class FileManageController extends Controller
                             'ContentDisposition' => 'attachment; filename="' . str_replace(['"', "\r", "\n", '\\'], '', $originalName) . '"' // FM L3
                         ]);
         
-                        $existingFile = ChildFileManagement::where('resort_id', $this->resort->resort_id)
-                            ->where('Parent_File_ID', $File_structure->id)
-                            ->where(function ($query) use ($originalName) {
-                                $query->where('File_Name', $originalName)
-                                    ->orWhere('NewFileName', $originalName);
-                            })
-                            ->orderBy('id', 'desc')
-                            ->first();
-        
-                        $fileRecord = ChildFileManagement::create([
-                            'resort_id' => $this->resort->resort_id,
-                            'unique_id' => $uniqueString,
-                            'Parent_File_ID' => $File_structure->id,
-                            'Folder_id' => $FolderName,
-                            'File_Name' => $originalName,
+                        // FM H6 (rule 7): the same name in an admin folder is a new version of that file, so its shares,
+                        // permissions and links stay; the older content goes to the version history.
+                        $existingFile = $File_structure->Folder_Type === 'uncategorized'
+                            ? ChildFileManagement::where('resort_id', $this->resort->resort_id)->where('Parent_File_ID', $File_structure->id)
+                                ->where('File_Name', $originalName)->orderByDesc('id')->first()
+                            : null;
+                        $attributes = [
                             'File_Type' => $extension,
                             'File_Size' => $fileSizeMB,
                             'File_Path' => $path,
                             'File_Extension' => $extension,
                             'is_secure' => 1,
-                        ]);
-        
-                        if ($existingFile && $File_structure->Folder_Type == "uncategorized") {
-                            $fileVersion = $this->CreateFileVersion($existingFile->id, $fileRecord->id);
+                        ];
+                        if ($existingFile) {
+                            $this->replaceFileContent($existingFile, $attributes);
+                            $fileRecord = $existingFile;
+                        } else {
+                            $fileRecord = ChildFileManagement::create($attributes + [
+                                'resort_id' => $this->resort->resort_id,
+                                'unique_id' => $uniqueString,
+                                'Parent_File_ID' => $File_structure->id,
+                                'File_Name' => $originalName,
+                            ]);
+                        }
+
+                        if ($existingFile) {
                             $sharedWith = $this->sharedEmployeeIdsFor('file', $existingFile->id);
                             if (!empty($sharedWith)) {
                                 try {
@@ -824,6 +826,7 @@ class FileManageController extends Controller
                                                     'ModifiedDate' => $file->ModifiedDate,
                                                     'Permission' => $emp,
                                                     'File_img' => $file->File_img,
+                                            'Badge' => $this->policyBadge($file),
                                                     'Type' => 'file', // To distinguish folders from files
                                                     'NewURL' => $file->NewURL// File URL if available
                                                 ]);
@@ -841,7 +844,7 @@ class FileManageController extends Controller
                                             <div class="form-check no-label">
                                                 <input class="form-check-input internacheck checkCheck d-none" type="checkbox" name="FilesName[]" data-id="'.$f['Parent_File_ID'].'" value="'.$f['unique_id'].'" >
                                             </div>
-                                    <td> <a href="javascript:void(0)" class="OpenFileorFolder" data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a></td>
+                                    <td> <a href="javascript:void(0)" class="OpenFileorFolder" data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a>' . ($f['Badge'] ?? '') . '</td>
                                     <td>' . $f['File_Size'] . ' </td>
                                     <td>' . $f['ModifiedDate'] . '</td>
                                     <td>'.$f['Permission'].'</td>
@@ -1023,8 +1026,11 @@ class FileManageController extends Controller
                 $sharedWith = $this->sharedEmployeeIdsFor('file', $File->id);
                 $fileName = $File->File_Name;
 
-                if ($File->File_Path && StorageHelper::disk()->exists($File->File_Path)) {
-                    StorageHelper::disk()->delete($File->File_Path);
+                // The file with its whole version history (the version rows go with the file).
+                foreach (FileVersion::where('file_id', $File->id)->pluck('file_path')->push($File->File_Path)->filter()->unique() as $storedPath) {
+                    if (StorageHelper::exists($storedPath)) {
+                        StorageHelper::delete($storedPath);
+                    }
                 }
                 AuditLogs::create([
                     'resort_id'    => $this->resort->resort_id,
@@ -1508,6 +1514,7 @@ class FileManageController extends Controller
                                             'ModifiedDate' => $file->ModifiedDate,
                                             'Permission' => $emp,
                                             'File_img' => $file->File_img,
+                                            'Badge' => $this->policyBadge($file),
                                             'Type' => 'file', // To distinguish folders from files
                                             'NewURL' => $file->NewURL// File URL if available
                                         ]);
@@ -1525,7 +1532,7 @@ class FileManageController extends Controller
                                                     <div class="form-check no-label">
                                                         <input class="form-check-input internacheck checkCheck d-none" type="checkbox" name="FilesName[]" value="'.$f['unique_id'].'" >
                                                     </div>
-                                            <td> <a href="javascript:void(0)" class="OpenFileorFolder" data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a></td>
+                                            <td> <a href="javascript:void(0)" class="OpenFileorFolder" data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a>' . ($f['Badge'] ?? '') . '</td>
                                             <td>' . $f['File_Size'] . ' </td>
                                             <td>' . $f['ModifiedDate'] . '</td>
                                             <td>' . $f['Permission']. '</td>
@@ -2248,6 +2255,8 @@ class FileManageController extends Controller
                         "Parent_File_ID" => $parent->id,
                         "File_Path" => $newFilePath
                     ]);
+                    // A restored version and the current file can be the same stored object.
+                    FileVersion::where('file_id', $child->id)->where('file_path', $oldFilePath)->update(['file_path' => $newFilePath]);
                     DB::commit();
                 } catch (\Exception $e) {
                     DB::rollBack();
@@ -2479,6 +2488,7 @@ class FileManageController extends Controller
                                     'ModifiedDate' => $file->ModifiedDate,
                                     'Permission' => $emp,
                                     'File_img' => $file->File_img,
+                                            'Badge' => $this->policyBadge($file),
                                     'Type' => 'file', // To distinguish folders from files
                                     'NewURL' => $file->NewURL// File URL if available
                                 ]);
@@ -2500,7 +2510,7 @@ class FileManageController extends Controller
                                             <div class="form-check no-label">
                                                 <input class="form-check-input internacheck checkCheck d-none" type="checkbox" name="FilesName[]" data-id="'.$f['Parent_File_ID'].'" value="'.$f['unique_id'].'" >
                                             </div>
-                                    <td> <a href="javascript:void(0)" class="OpenFileorFolder " data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a></td>
+                                    <td> <a href="javascript:void(0)" class="OpenFileorFolder " data-unique_id = "'. $f['unique_id'].'" data-url = "'. $f['NewURL'].'"> <img src="' . $f['File_img'] . '" alt="images"> ' . $f['File_Name'] . '</a>' . ($f['Badge'] ?? '') . '</td>
                                     <td>' . $f['File_Size'] . ' </td>
                                     <td>' . $f['ModifiedDate'] . '</td>
                                     <td>'.$f['Permission'].'</td>
@@ -2587,6 +2597,7 @@ class FileManageController extends Controller
             $existingVersion = FileVersion::join('child_file_management as t1', 't1.id', '=', 'file_versions.file_id')
                                             ->join('resort_admins as t2', 't2.id', '=', 'file_versions.created_by')
                                             ->where('file_versions.resort_id', $this->resort->resort_id)
+                                            ->when($request->file, fn ($q, $uid) => $q->where('t1.unique_id', $uid))
                                             // FM M2: was today only; the DataTable pages the full history.
                                             ->orderByDesc('file_versions.id')
                                             ->get(['t2.first_name','t2.last_name',
@@ -2604,8 +2615,8 @@ class FileManageController extends Controller
                                                 $i->FileName =  !empty($i->NewFileName) ?  $i->NewFileName : $i->FileName;
                                                 $i->ModifiedBy = $i->first_name.' '.$i->last_name; 
                                                 $i->Time = $i->created_at->format('H:i:s');
-                                                $i->Timestamp = $i->created_at->format('d M Y H:i A');
-                                                $i->Size = $i->File_Size .' KB';
+                                                $i->Timestamp = $i->created_at->format('d M Y h:i A');
+                                                $i->Size = ($i->file_size ?? $i->File_Size) .' KB';
 
 
                                                 $imgExtensions = ['jpg', 'jpeg', 'png', 'gif', 'bmp', 'svg', 'webp'];
@@ -2661,46 +2672,85 @@ class FileManageController extends Controller
                                             ->editColumn('Size', function ($row) {
                                                 return $row->Size;
                                             })
-                                            ->rawColumns(['FileName', 'ModifiedBy', 'Timestamp', 'Size'])
+                                            ->addColumn('Action', fn ($row) => '<a class="btn btn-sm eb-btn-neutral" href="' . route('FileManage.FileVersionOpen', $row->id) . '">Open</a> '
+                                                . '<button type="button" class="btn btn-sm eb-btn-primary RestoreVersion" data-url="' . route('FileManage.FileVersionRestore', $row->id) . '" data-name="' . e('version ' . $row->version_number . ' of ' . $row->FileName) . '">Restore</button>')
+                                            ->rawColumns(['FileName', 'ModifiedBy', 'Timestamp', 'Size', 'Action'])
                                             ->make(true);
                                     }
                                     $page_title = "File Version History";
             return view('resorts.FileManagment.Version.FileVersionHistory',compact('page_title'));
         }
         
-        public function CreateFileVersion($OldFile_id,$NewFile_id)
+        /** FM N3: the file's current content becomes a version (who uploaded it, its size), then the row takes the new content. */
+        private function replaceFileContent(ChildFileManagement $file, array $attributes): void
         {
-            $child = ChildFileManagement::where("resort_id", $this->resort->resort_id)
-                                        ->where('id', $OldFile_id)
-                                        ->first();
-
-
-            $existingVersion = FileVersion::where('resort_id', $this->resort->resort_id)
-                                          ->where('file_id', $OldFile_id)
-                                          ->orderBy('version_number', 'desc')
-                                          ->first();
-            $version_number = isset($existingVersion->version_number) ? $existingVersion->version_number + 1 : 1;
-      
-
-                $id = FileVersion::create([
-                                        'version_number' => $version_number,
-                                        'resort_id'      => $this->resort->resort_id,
-                                        'file_id'        => $NewFile_id,
-                                        'file_path'     =>  $child->File_Path,
-                                    ]);
-                // Update filename with version suffix
-                $fileExt = pathinfo($child->File_Name, PATHINFO_EXTENSION);
-                $fileBase = pathinfo($child->File_Name, PATHINFO_FILENAME);
-
-                $newFileName = $fileBase . '_v' . $version_number . '.' . $child->File_Extension;
-               
-                $data = ChildFileManagement::where("resort_id", $this->resort->resort_id)
-                                    ->where('id', $NewFile_id)
-                                    ->update(['NewFileName'=>$newFileName]);
-                return true;
-          
-            // else: no existing version, so you can skip creating a new one
+            DB::transaction(function () use ($file, $attributes) {
+                ChildFileManagement::whereKey($file->id)->lockForUpdate()->first();
+                FileVersion::create([
+                    'resort_id'      => $file->resort_id,
+                    'file_id'        => $file->id,
+                    'version_number' => 1 + (int) FileVersion::where('file_id', $file->id)->max('version_number'),
+                    'file_path'      => $file->File_Path,
+                    'file_size'      => $file->File_Size,
+                    'uploaded_by'    => (string) $file->File_Upload_By,
+                ]);
+                $file->fill($attributes + ['NewFileName' => null, 'File_Upload_By' => $this->resort->id])->save();
+            });
         }
 
-}
+        /** An older version, for the HR head only. */
+        private function versionOrFail($id): array
+        {
+            abort_unless(Common::isFileManagementPrivileged(), 403);
+            $version = FileVersion::where('resort_id', $this->resort->resort_id)->findOrFail($id);
+            return [$version, ChildFileManagement::where('resort_id', $this->resort->resort_id)->findOrFail($version->file_id)];
+        }
 
+        public function OpenFileVersion($id)
+        {
+            [$version, $file] = $this->versionOrFail($id);
+            $bytes = StorageHelper::bytes($version->file_path);
+            abort_if($bytes === null, 404, 'This version is no longer available in storage.');
+            AuditLogs::create(['resort_id' => $file->resort_id, 'file_id' => $file->id, 'TypeofAction' => 'Download', 'file_path' => $version->file_path]);
+            $name = pathinfo($file->File_Name, PATHINFO_FILENAME) . ' (version ' . $version->version_number . ').' . $file->File_Extension;
+            return response()->streamDownload(fn () => print($bytes), str_replace(['/', '\\'], '-', $name), ['Content-Type' => 'application/octet-stream']);
+        }
+
+        /** Restore: the older content becomes the newest version; nothing in the history is lost. */
+        public function RestoreFileVersion($id)
+        {
+            [$version, $file] = $this->versionOrFail($id);
+            if ($deny = $this->policyFolderGuard([$file->Parent_File_ID])) {
+                return $deny;
+            }
+            if (!StorageHelper::exists($version->file_path)) {
+                return response()->json(['success' => false, 'message' => 'This version is no longer available in storage.'], 404);
+            }
+            $this->replaceFileContent($file, [
+                'File_Path' => $version->file_path,
+                'File_Size' => $version->file_size ?? $file->File_Size,
+                'is_secure' => str_ends_with($version->file_path, '.enc') ? 1 : 0,
+            ]);
+            AuditLogs::create(['resort_id' => $file->resort_id, 'file_id' => $file->id, 'TypeofAction' => 'Restore Version', 'file_path' => $version->file_path]);
+            return response()->json(['success' => true, 'message' => 'Version ' . $version->version_number . ' of "' . $file->File_Name . '" is now the current file.']);
+        }
+
+        /** WAI M6: under a policy file's name, whether Wisdom AI can use it (HR head only). */
+        private function policyBadge($file): string
+        {
+            if (!Common::isFileManagementPrivileged() || !in_array((int) $file->Parent_File_ID, $this->policyFolderIds ??= array_map('intval', PolicyLibrary::folderIds((int) $file->resort_id)), true)) {
+                return '';
+            }
+            [$class, $text] = match ($file->policy_status) {
+                'indexed'  => ['text-success', 'Wisdom AI can answer from this file'],
+                'no_text'  => ['text-danger', 'Wisdom AI cannot read this file: it has no text (a scan). Upload a text version.'],
+                'not_hr'   => ['text-danger', 'Not used by Wisdom AI: uploaded by someone who is not HR. Upload it again as HR.'],
+                'replaced' => ['text-muted', 'Not used by Wisdom AI: a newer file with this name replaced it.'],
+                'failed'   => ['text-danger', 'Wisdom AI could not load this file. It tries again every hour.'],
+                default    => ['text-muted', 'Waiting for Wisdom AI to read this file'],
+            };
+            return '<small class="d-block ' . $class . '">' . $text . '</small>';
+        }
+
+        private ?array $policyFolderIds = null;
+}

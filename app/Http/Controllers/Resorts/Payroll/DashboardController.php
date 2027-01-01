@@ -1384,11 +1384,11 @@ class DashboardController extends Controller
             ->where('p.payroll_category', 'Permanent')
             ->where('p.status', 'locked')
             ->whereYear('p.start_date', $year)
-            ->select('pd.ewt', DB::raw('(pr.total_earnings - pd.pension) as taxable_income'))
+            ->select('pd.ewt', 'p.fx_rate', 'p.fx_currency', DB::raw('(pr.total_earnings - pd.pension) as taxable_income'))
             ->get();
 
         foreach ($records as $rec) {
-            $taxableMvr = floatval($rec->taxable_income) * $usdToMvr; // ✅ convert to MVR
+            $taxableMvr = floatval($rec->taxable_income) * ($rec->fx_currency === 'MVR' ? 1 : ($rec->fx_rate ?: $usdToMvr)); // at the run's own rate
 
             foreach ($brackets as $bracket) {
                 $min = $bracket->min_salary;

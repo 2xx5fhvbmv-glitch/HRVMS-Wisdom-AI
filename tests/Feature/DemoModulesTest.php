@@ -25,6 +25,10 @@ class DemoModulesTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // The sample data follows the calendar: early in a month (or year) there are no old open days or this-year fees yet.
+        if (now()->day < 25) {
+            $this->travelTo(now()->subMonthNoOverflow()->setDay(28)->setTime(10, 0));
+        }
         config(['cache.default' => 'array', 'demo.enabled' => true, 'demo.password' => 'Demo#Pass2026', 'demo.resort_code' => 'DEMOTEST99',
             'demo.resort_email' => 'resort@demo.thewisdom.ai', 'demo.prefix' => 'DMT']);
         Demo::refresh();

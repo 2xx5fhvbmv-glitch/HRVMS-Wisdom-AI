@@ -401,6 +401,10 @@ class ReportController extends Controller
             return ['columns' => $labels, 'rows' => []];
         }
 
+        foreach ($def['where'] ?? [] as $col => $value) {
+            $query->where("$table.$col", $value);   // fixed condition of the source, e.g. approved disciplinary cases only
+        }
+
         if (is_array($scope)) {
             // R-01 item 4 / QA M1: by the source's own department column, else through the row's employee;
             // a source with neither returns nothing (and is not offered to this viewer, canAccessEntity()).

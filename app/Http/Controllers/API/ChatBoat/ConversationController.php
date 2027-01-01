@@ -301,7 +301,7 @@ class ConversationController extends Controller
             $file = $request->file('attachment');
 
             $SubFolder="EmployeesChatAttachments";
-            $status =   Common::AWSEmployeeFileUpload($resort->resort_id,$file, $resort->GetEmployee->Emp_id,$SubFolder,false);
+            $status =   Common::AWSEmployeeFileUpload($resort->resort_id,$file, $resort->GetEmployee->Emp_id,$SubFolder);
 
             if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id']))
             {

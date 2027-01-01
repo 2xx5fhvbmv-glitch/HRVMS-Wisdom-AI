@@ -680,8 +680,8 @@ use Illuminate\Support\Facades\Route;
 			Route::post('sos/send-chat-message', [App\Http\Controllers\API\SOSController::class, 'sosSendChatMessage']);
 			Route::get('sos/mass-instructions/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'sosMassInstructions']);
 
-			// SOS — Security Manager only (approve/reject/dispatch/complete an
-			// incident). Previously reachable by any authenticated employee.
+			// SOS approvers only (approve/reject/dispatch/complete an incident): the named approvers, the HR head
+			// and the master admin, see Common::isSosApprover().
 			Route::middleware(['sos.manager'])->group(function () {
 				Route::post('sos/handle-sos-action-with-team', [App\Http\Controllers\API\SOSController::class, 'handleSOSActionWithTeam']);
 				Route::post('sos/drill-real-sos', [App\Http\Controllers\API\SOSController::class, 'drillRealSOS']);
@@ -694,15 +694,17 @@ use Illuminate\Support\Facades\Route;
 				Route::get('sos/security-staff-dashboard', [App\Http\Controllers\API\SOSController::class, 'securityStaffDashboard']);
 			});
 
-			// Mobile-audit P1: aliases for already-implemented methods, under the
-			// route names the mobile team's audit doc expects — avoids duplicating
-			// logic that already exists under a different route name.
-			Route::post('sos/mark-safe', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
-			Route::get('sos/details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
-			Route::get('sos/history-list', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
-			Route::get('sos/history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
-			Route::get('sos/employee-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
-			Route::get('sos/track/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
+			// Old second addresses of six calls above (SOS audit L2). The app should use the sos/sos-* and
+			// sos/employee-team-location addresses. Each use is written once a day to storage/logs/old-api-urls.log;
+			// delete these routes once that file stays quiet.
+			Route::middleware('log.old.url')->group(function () {
+				Route::post('sos/mark-safe', [App\Http\Controllers\API\SOSController::class, 'SOSSafeStatus']);
+				Route::get('sos/details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
+				Route::get('sos/history-list', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryListing']);
+				Route::get('sos/history-details/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'SOSHistoryDetails']);
+				Route::get('sos/employee-location/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
+				Route::get('sos/track/{sos_id}', [App\Http\Controllers\API\SOSController::class, 'employeeAndTeamLocation']);
+			});
 		});
 
 		//Resignation

@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use App\Models\TemporaryClinicDoctor;
 use App\Helpers\Common;
 use Carbon\Carbon;
@@ -53,7 +54,8 @@ class TemporaryDoctorController extends Controller
 
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255',
-            'email' => 'required|email|max:255|unique:temporary_clinic_doctors,email',
+            // Clinic L3: unique in this organization only; the same doctor may work for several.
+            'email' => ['required', 'email', 'max:191', Rule::unique('temporary_clinic_doctors', 'email')->where('resort_id', $this->resort->resort_id)],
             'contact_no' => 'nullable|string|max:20',
             'agency_name' => 'nullable|string|max:255',
             'expires_at' => 'nullable|date|after:today',

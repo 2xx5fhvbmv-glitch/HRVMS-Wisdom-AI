@@ -48,7 +48,7 @@
                             <input type="file" id="uploadFile" name="attachments[]" multiple style="display:none;">
                             <span id="uploadFile-list" class="ms-2 small text-muted"></span>
                         </div>
-                        <div class="uploadFile-text">PDF or Excel</div>
+                        <div class="uploadFile-text">Images, PDF, Word, Excel, text or video, up to 20 MB each</div>
                     </div>
 
                     <div class="card-footer">

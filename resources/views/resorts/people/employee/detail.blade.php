@@ -1880,7 +1880,7 @@ if (!function_exists('safeParseDate')) {
                                                                             <th>Document Upload / Certificate Attachment</th>
                                                                             <td>
                                                                                 @if($education->certification)
-                                                                                    <a href="{{ URL::asset($education->certification) }}" target="_blank"><i class="fa fa-file"></i></a>
+                                                                                    <a href="{{ Common::GetApplicantAWSFile($education->certification)['NewURLshow'] ?? '#' }}" target="_blank"><i class="fa fa-file"></i></a>
                                                                                 @else
                                                                                     <input type="file" name="certification" class="form-control edit-mode d-none">
                                                                                 @endif

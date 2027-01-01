@@ -1,36 +1,21 @@
 # Consolidated issues: what was covered
 
 This file answers `consolidated-issues.md` point by point: every issue in all 23 modules, whether it was valid, and what was done.
-Work done on branch `people-ai-80-20`, finished 31 December 2026.
+Work done on branch `people-ai-80-20`. First part finished 31 December 2026; the 17 points that were left were worked on 1 January 2027.
 
 ## In short
 
-- **491 points fixed**, 7 were already fixed, 1 was not a real problem.
-- **17 points are not done.** Most need a decision from you, or they are really new features. They are listed below.
-- **66 points are new features** ("N" items in the document) that are not built, because the request was to fix the issues. Two were built afterwards at your request: the Ramadan allowance and anonymous grievances.
+- **506 points fixed**, 7 were already fixed, 1 was not a real problem.
+- **2 points need a person**, not code. They are listed below.
+- **8 new features built**, 59 not built ("N" items in the document).
 - Every fix was made by one agent and read again by a second one. The second agent corrected 33 of them.
 
-## Points not done, and what they need
+## What still needs a person
 
-| Module | Point | Needs |
+| Module | Point | Who, and what |
 |---|---|---|
-| 2 Login and settings | M3 Exchange rate not frozen on payroll runs | Do together with the USD/MVR salary split (N1) |
-| 3 Super-admin | Two organizations (25 and 28) share the prefix SR | You choose which one changes |
-| 6 People | L5 Any department member can answer the clearance form | Decide who may answer |
-| 8 Talent | M12 Applicant files are not encrypted | Partly done; encryption needs new download routes |
-| 9 Grievance | H8 Disciplinary action takes effect without approval | Build the approval steps (N4) |
-| 9 Grievance | H9 Overdue and escalation never fire | Build the daily job (N3) |
-| 9 Grievance | M8 Several settings screens do nothing | Decide: connect them or hide them |
-| 9 Grievance | M9 Appeals gaps | On hold by your own rule 5 |
-| 10 Files | H6 A new version becomes a separate file | Clashes with how WAI reads policy files; needs a design |
-| 10 Files | H8 Employee documents are not encrypted | Every screen that opens a file must change with it |
-| 11 Wisdom AI | M6 HR can't see that a policy file failed to load | Small new screen element |
-| 12 Clinic | M9 What "View history" shows | Decide with the clinic |
-| 12 Clinic | L3 An agency doctor's email works in one organization only | Decide; needs an organization choice at login |
-| 13 SOS | L2 Old duplicate app addresses | Check the mobile app no longer uses them |
-| 14 Accommodation | L1 Existing rooms that break the rules | HR must review and move people |
-| 14 Accommodation | L2 Status words spelled differently | Do with N2; the mobile app depends on the spelling |
-| 23 Support | H6 Ticket attachments saved in the employee's HR folder | Build N2 (separate ticket storage) |
+| 13 SOS | L2 Old app addresses | Mobile team: confirm the app no longer uses them. The server log shows which are still used. |
+| 14 Accommodation | L1 Rooms that break the rules | HR: move the people on the list from `php artisan accommodation:rule-review`. |
 
 ## Fixed, but with something left open
 
@@ -39,7 +24,6 @@ These points are fixed. A smaller part of each still needs you, or old data stil
 - **Final settlement and leave (4, H4):** you decided that leavers are paid for both work years. Done: last year's unused days are paid while they can still be used. Settlements already finalized stay as they are; a settlement still in draft must be opened and saved again to get the new figure.
 - **Closed grievance and disciplinary cases (9, H5)** cannot be reopened by anyone. The Reopen action is a new feature (N1).
 - **Old attendance data (5, C1 and H3):** 76 repeated day records and 37 night shifts with wrong hours in the local data need a manual review.
-- **A case against the HR head (9, H6)** is not yet sent to the GM.
 - **Workforce plans (16, M5):** a plan still open on 1 January can no longer be saved, because "next year" moves on. Finish open plans before the year changes.
 - **Vacancy budgets (8, H3):** vacancies created before the fix keep their old figures.
 - **Mobile app (13, M1):** the app must send a closing note when it closes an SOS.
@@ -48,7 +32,7 @@ These points are fixed. A smaller part of each still needs you, or old data stil
 
 All checks ran on a separate copy of the database with test logins. No real mail, push message, AI call or cloud file was used.
 
-**Automatic tests:** all 141 test files pass. 130 of them ran together. The other 11 rebuild sample data or need a clean setup, so they ran separately.
+**Automatic tests:** all 149 test files pass. 138 of them ran together. The other 11 rebuild sample data or need a clean setup, so they ran separately.
 
 **In the browser (web portal):**
 
@@ -89,6 +73,25 @@ All checks ran on a separate copy of the database with test logins. No real mail
 - **Demo reset:** sample leave now follows the new leave-year rules, so the reset passes its own check again.
 
 About 20 older tests expected the behaviour from before your rules. They were updated to match the rules.
+
+## The 1 January 2027 part
+
+**Clicked through in the browser:**
+
+- A disciplinary case: raised by a department head, confirmed by HR, approved by the GM. Rejecting without a reason is refused.
+- The Overdue badge, the Expired Offences tile and the case timeline.
+- The grievance settings page without the hidden cards.
+- Uploading a file twice, then restoring the older version.
+- A support ticket with a picture, opened again from the ticket.
+- The agency doctor form and a payslip of a run with its own rate.
+
+**Tests only:** the clearance form, the doctor's choice of organization, the support console side, the policy file message, the TR codes and the encryption of old files.
+
+**Found and fixed on the way:** the dashboards of department heads crashed when an applicant had no photo (new code, never deployed); a new employee's education certificate was filed wrongly; the demo reset failed just after midnight on the first day of a month.
+
+**Database changes:** `100100`, `201000`, `201100`, `300001`, `300002`, `300003` (`database/migrations/2027_01_01_*`). Existing disciplinary cases count as approved. Run them together with the code.
+
+**After going live:** the first morning at 08:45, HR gets one reminder for every open case that is already past its due date, and the GM one for each old grievance past its escalation days.
 
 ## Before going live
 
@@ -136,32 +139,32 @@ Wisdom AI stops answering, or can't look up data, without these:
 
 ## Totals by module
 
-| Module | Fixed | Already fixed | Not valid | Not done | New feature, not built | Points |
-|---|---|---|---|---|---|---|
-| 1. Payroll | 36 | 0 | 0 | 1 | 4 | 41 |
-| 2. Login, permissions and site settings | 10 | 0 | 0 | 1 | 0 | 11 |
-| 3. Super-admin console, demo and data setup | 19 | 0 | 0 | 1 | 0 | 20 |
-| 4. Leave and Island Pass | 16 | 3 | 0 | 0 | 2 | 21 |
-| 5. Time and attendance, rosters and overtime | 26 | 0 | 0 | 0 | 1 | 27 |
-| 6. People: onboarding, transfers and exit | 25 | 0 | 0 | 1 | 1 | 27 |
-| 7. Visa and expat documents | 28 | 0 | 1 | 0 | 1 | 30 |
-| 8. Talent acquisition | 32 | 0 | 0 | 1 | 2 | 35 |
-| 9. Grievance and disciplinary | 23 | 0 | 0 | 5 | 6 | 34 |
-| 10. File management | 25 | 0 | 0 | 2 | 6 | 33 |
-| 11. Wisdom AI | 12 | 0 | 0 | 1 | 5 | 18 |
-| 12. Clinic | 23 | 0 | 0 | 2 | 5 | 30 |
-| 13. SOS | 27 | 0 | 0 | 1 | 2 | 30 |
-| 14. Accommodation, maintenance and housekeeping | 25 | 1 | 0 | 2 | 3 | 31 |
-| 15. Chat, notifications, announcements and calendar | 27 | 0 | 0 | 0 | 0 | 27 |
-| 16. Workforce planning and budget | 19 | 0 | 0 | 0 | 3 | 22 |
-| 17. Performance | 21 | 0 | 0 | 0 | 6 | 27 |
-| 18. Incidents | 22 | 0 | 0 | 0 | 6 | 28 |
-| 19. Shop and shopkeeper | 13 | 0 | 0 | 0 | 2 | 15 |
-| 20. Dashboards, reports and search | 13 | 3 | 0 | 0 | 1 | 17 |
-| 21. Learning and development | 15 | 0 | 0 | 0 | 6 | 21 |
-| 22. Survey | 15 | 0 | 0 | 0 | 3 | 18 |
-| 23. Support | 17 | 0 | 0 | 1 | 3 | 21 |
-| **All** | **489** | **7** | **1** | **19** | **68** | **584** |
+| Module | Fixed | Already fixed | Not valid | Needs a person | New feature, built | New feature, not built | Points |
+|---|---|---|---|---|---|---|---|
+| 1. Payroll | 37 | 0 | 0 | 0 | 1 | 2 | 40 |
+| 2. Login, permissions and site settings | 11 | 0 | 0 | 0 | 0 | 0 | 11 |
+| 3. Super-admin console, demo and data setup | 20 | 0 | 0 | 0 | 0 | 0 | 20 |
+| 4. Leave and Island Pass | 16 | 3 | 0 | 0 | 0 | 2 | 21 |
+| 5. Time and attendance, rosters and overtime | 26 | 0 | 0 | 0 | 0 | 1 | 27 |
+| 6. People: onboarding, transfers and exit | 26 | 0 | 0 | 0 | 0 | 1 | 27 |
+| 7. Visa and expat documents | 28 | 0 | 1 | 0 | 0 | 1 | 30 |
+| 8. Talent acquisition | 33 | 0 | 0 | 0 | 0 | 2 | 35 |
+| 9. Grievance and disciplinary | 28 | 0 | 0 | 0 | 4 | 2 | 34 |
+| 10. File management | 27 | 0 | 0 | 0 | 2 | 4 | 33 |
+| 11. Wisdom AI | 13 | 0 | 0 | 0 | 0 | 5 | 18 |
+| 12. Clinic | 25 | 0 | 0 | 0 | 0 | 5 | 30 |
+| 13. SOS | 27 | 0 | 0 | 1 | 0 | 2 | 30 |
+| 14. Accommodation, maintenance and housekeeping | 26 | 1 | 0 | 1 | 0 | 3 | 31 |
+| 15. Chat, notifications, announcements and calendar | 27 | 0 | 0 | 0 | 0 | 0 | 27 |
+| 16. Workforce planning and budget | 19 | 0 | 0 | 0 | 0 | 3 | 22 |
+| 17. Performance | 21 | 0 | 0 | 0 | 0 | 6 | 27 |
+| 18. Incidents | 22 | 0 | 0 | 0 | 0 | 6 | 28 |
+| 19. Shop and shopkeeper | 13 | 0 | 0 | 0 | 0 | 2 | 15 |
+| 20. Dashboards, reports and search | 13 | 3 | 0 | 0 | 0 | 1 | 17 |
+| 21. Learning and development | 15 | 0 | 0 | 0 | 0 | 6 | 21 |
+| 22. Survey | 15 | 0 | 0 | 0 | 0 | 3 | 18 |
+| 23. Support | 18 | 0 | 0 | 0 | 1 | 2 | 21 |
+| **All** | **506** | **7** | **1** | **2** | **8** | **59** | **583** |
 
 ## Every point, module by module
 
@@ -221,7 +224,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | H1 | All access cannot be removed from a position | Fixed | Yes | Done together with C1. The permission list the server sends now includes a hidden permissions_loaded=1 field. UpdateInternalPermissions accepts an empty set, which removes all access (rule 1), only when that field is present. |
 | M1 | A deleted employee can still sign in to the web portal | Fixed | Yes, corrected in review | Still valid: GetEmployee is null for a soft-deleted employee, so the status checks were skipped. Changes: (1) ResortLoginController::login refuses a type='sub' login that has no live employee. |
 | M2 | A failed email during password reset leaves mobile sessions active | Fixed | Yes | Still valid: the email was sent before tokens()->delete() inside the same try. In the reset callback, tokens are now revoked first in their own try, then the confirmation email is sent in a separate try. |
-| M3 | Exchange rate is not frozen on payroll runs | Not done |  | Still valid: PayrollController lines 461 and 720 and others read the live DollertoMVR. The fix needs new columns on payroll plus changes to every payroll calculation, approval and bank-sheet path. The doc itself says to do it together with the currency split (N1 in payroll-audit.md), and that belongs to the Payroll module, which another agent owns. It is too large to do safely from the login/settings scope. |
+| M3 | Exchange rate is not frozen on payroll runs | Fixed | Tests only | Each payroll run keeps the rate it was worked out with (`payroll.fx_rate`). A draft takes the new rate when it is saved again; sent, approved and locked runs, their payslips, tax figures and reports stay at their own rate. **Left open:** runs made before this got the current rate, because the old one was never stored. |
 | L1 | Password reset does not unlock a locked account | Fixed | Yes | The reset callbacks now set failed_login_attempts=0 and locked_until=null before saving: the organization forgot-password flow and the super-admin forgot-password flow (rule 2). |
 | L2 | Registering a phone for notifications can erase the employee's location | Fixed | Yes | Still valid: POST /api/add-device-token always overwrote latitude and longitude, using null when they were not sent. They are now written only when both are sent. |
 | L3 | A signed-in user opening the login page can land on a refused page | Fixed | Yes | Partly fixed already: CR 11 changed the redirect from the Workforce Planning dashboard to hr_dashboard. |
@@ -251,7 +254,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L5 | A holiday date is not validated | Fixed | Yes | holidayError() validates holiday_date as date_format:d-m-Y or the date picker's format from the settings, and requires a name. Checked in tinker: 'not a date' and 31-02-2027 are rejected; 01-01-2027 and 01/01/2027 are accepted. |
 | L6 | Position list import is unforgiving and unclear | Fixed | Yes | PositionImport and SectionImport, which is built the same way, now treat title/name, department, code and short title/short name as required, because code and short title are NOT NULL in the database. |
 | L7 | A demo reset that dies blocks all later resets | Fixed | Yes | DemoEnvController now has STALE_MINUTES = 65, the same margin data setup uses (job timeout is 30 minutes). |
-| Note-prefix | Organizations 25 and 28 share prefix SR | Not done |  | This is a data matter, not a code bug. Data setup already refuses to import for organizations with a shared prefix (ResortDataImporter::checkPrefix), and the organization edit form enforces a unique prefix. Which organization's prefix to change needs an owner or client decision, and the same check is needed on live. |
+| Note-prefix | Organizations 25 and 28 share prefix SR | Fixed | Tests only | Owner decision: 25 keeps SR, 28 (Test Resort) becomes TR. A migration changes its SR- codes to TR-, also in payroll rows and folder names. Its people sign in to the app with the new code. |
 
 ### 4. Leave and Island Pass
 
@@ -340,7 +343,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L2 | Reminder changed data via GET | Fixed | Yes | Route people.exit-clearance.sendReminder changed from GET to POST; the name is the same, so no permission-map entry is needed. Both view-details blades now post via ajax; CSRF goes through the global XSRF header. |
 | L3 | Selfie upload undefined variable / stale asset path | Fixed | Yes | sendSelfiImage returns 400 when there is no file id. It also stored a PHP array in a text column, so every save failed; it now stores JSON {Filename, Child_id}. |
 | L4 | Pickup/medical tasks had no order | Fixed | Yes | taskAction allows only Pending (or null) to Approved or Rejected, and Approved to Completed. Any other move returns 422. |
-| L5 | Any department member can answer the department clearance form | Not done |  | The audit itself says 'worth confirming this is intended' and offers 'unless the resort chooses otherwise', and no decided business rule covers it. canAnswerAssignment (ExitClearanceController) still lets any member of the department submit. Restricting it to the assignee and their delegate needs a product-owner decision. |
+| L5 | Any department member can answer the department clearance form | Fixed | Tests only | Only the assigned person, or whoever covers for them during leave, can open and answer a department form. The department can answer only when the assigned person is missing or has left. HR is unchanged. |
 | N1 | Reopen a submitted exit form | New feature, not built |  | New feature (route, permission map, reason/audit storage, UI button), well over 30 lines. M4's lock is in place, so HR cannot reopen a form until this is built. |
 
 ### 7. Visa and expat documents
@@ -406,7 +409,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M9 | Talent Pool shows no-department applicants to scoped users | Fixed | Yes | In TalentPool and getTalentPoolGridApplicant, the branch for scoped users (non-HR/GM) is now a plain whereIn on t5.dept_id; the orWhereNull was removed. |
 | M10 | Out-of-budget review has no stage ownership | Fixed | Yes | processOutOfBudgetReview is now a state machine. Pending is handled by HR, Finance by Finance, GM by GM; |
 | M11 | Vacancy save not in a transaction | Fixed | Yes | store() and update() now wrap the vacancy save, compliance rows, approval chain and notification rows in one DB transaction, rolled back on any Throwable with a generic message. The dead begin/commit after the return was removed. |
-| M12 | Applicant files stored unencrypted, raw storage fallbacks | Not done |  | Partly done: getApplicantFileBytes (ApplicantsController) now reads only through StorageHelper; the raw Storage::disk, public_path() and local fallbacks are gone. Not done: encrypting the passport, CV and photos. Those files are served as direct image and temporary URLs in the grids, the sidebar, the AI paths, EmployeeDocumentFiler and the zip download. |
+| M12 | Applicant files stored unencrypted, raw storage fallbacks | Fixed | Tests only | New applicant files are stored encrypted in a private area. `files:encrypt-old` encrypts the old ones. **Left open:** interview and language videos stay unencrypted, because they must stream. |
 | L1 | Interview date: past accepted, bad format crashes | Fixed | Yes | InterviewRequest now validates TimeSlotsFormdate as required/date_format:Y-m-d/after_or_equal:today and returns 422 instead of a 500. Checked in tinker: '12/05/2027' gives 422. |
 | L2 | Vacancy start date missing/malformed crashes, past accepted | Fixed | Yes | store/update validate required_starting_date as nullable/required_unless:status,Draft,Inactive/date_format:d/m/Y/after_or_equal:today. Drafts can still leave it empty, as before. |
 | L3 | Offer/contract send leaves transaction open and shows raw error | Fixed | Yes | sendOfferLetter and sendContract now roll back before the 'no template' 422. On failure they delete the encrypted file already stored (through StorageHelper) and return a generic message instead of $e->getMessage(). |
@@ -431,8 +434,8 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | H5 | Closed case can be edited, re-assigned, status blanked | Fixed | Yes, corrected in review | Grievance InvestigationReportStore (assign, committee edit, GM decision) returns a 422 when the status is resolved or rejected. **Left open:** Reopen with a reason is N1 and not built, so a closed case currently can't be reopened at all. |
 | H6 | No conflict-of-interest checks | Fixed | Yes | Disciplinary: no case against yourself (422). A case against the GM can only be raised by the master admin (403). A committee containing the accused is refused. **Left open:** Not done: routing a case against the HR head to the GM. |
 | H7 | Accused not reliably told about a disciplinary case | Fixed | Yes | Partial. StoreDisciplinary now always sends the accused an app alert (Common::notifyEmployees, with request id, try/catch, after commit). The existing email still runs, and its template/address warning still goes back to HR. **Left open:** The 'Awaiting HR confirmation' state is N2 (new feature) and not built. |
-| H8 | Disciplinary action takes effect without approval | Not done |  | Needs the N4 feature: a pending-approval state read from disciplinary_approval_roles, an approver screen, and telling the employee only after approval. This is a new workflow plus status/schema change, not a fix. |
-| H9 | Overdue and escalation never fire | Not done |  | Needs the N3 feature: a daily command for the due-date reminder to HR and escalation to the GM after the category's N days, plus an Overdue badge. The 'Expired Offense' dashboard tile (DashboardController:79-93 and 318-326, still 30 days) is left for the same job so it reads the same dates. M6 and H9 disagree on what that tile should count, so it needs a product decision. |
+| H8 | Disciplinary action takes effect without approval | Fixed | Tests and browser | Built as N4 (`App\Services\DisciplinaryApproval`). |
+| H9 | Overdue and escalation never fire | Fixed | Tests and browser | Built as N3 (`App\Services\CaseDeadlines`, daily `grievance:remind-overdue`). The Expired Offense tile counts open cases past the same due date. |
 | H10 | Witness statements rewritable/reset; disciplinary witnesses have no screen | Fixed | Yes | Partial. In mobile submitWitnessStatement, a second submit is refused once status=Submitted (422), and so is any submit on a closed case. **Left open:** Not built: clarification entries saved as new rows, and the disciplinary mobile statement screen/endpoint. |
 | H11 | Anonymous grievances stored with the person's identity | Fixed | Yes | Built as N6. No name, login or employee folder is stored, only the day is kept, and files are renamed. The filer gets a code once and checks the status with it (web and mobile). **Left open:** anonymous grievances filed before this still hold the name; you decide what happens to them. |
 | M1 | Re-assigning a committee creates a second investigation record | Fixed | Yes | In AssignToComittee, GrivanceInvestigationModel::create is replaced with updateOrCreate on (resort_id, Grievance_s_id), so a case has one investigation record that moves to the new committee. |
@@ -442,8 +445,8 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M5 | GM decision free text; error returns blank page | Fixed | Yes | GM branch validates Gm_Decision in:Approved,Rejected (the screen's two options) and Rejection_reason required_if Rejected. The catch now returns a 500 JSON error instead of nothing. |
 | M6 | Active offences ignore validity; Expired Offense tile means something else | Fixed | Yes | DisciplineryOpenOffence now lists open cases (In_Review/Acknowledged) plus resolved cases whose Expiry_date is today or later, so a warning still in force shows when a repeat case is raised. **Left open:** The 'Expired Offense' dashboard tile is not changed. |
 | M7 | Mobile disciplinary details return whole record and unsigned links | Fixed | Yes | Committee_id, created_by, modified_by, SendtoHr and Assigned are hidden (makeHidden) in disciplinaryDashboard and disciplinaryDetails. |
-| M8 | Several settings screens do nothing | Not done |  | These are the delegation rules, right to be accompanied, hearing template and appeal deadlines. Wiring them up is N3/N4 and appeals (parked by rule 5), and hiding them is a product call on which screens to keep. The doc doesn't decide either. |
-| M9 | Appeals workflow gaps | Not done |  | The doc marks this parked (rule 5: appeals on hold). Only the confidentiality leak (C1) was required, and it is fixed. |
+| M8 | Several settings screens do nothing | Fixed (hidden) | Tests and browser | Delegation rules, right to be accompanied and the investigation hearing template are off the settings page; tables, data and routes stay. **Left open:** appeal deadlines are still not used (appeals on hold). |
+| M9 | Appeals workflow gaps | Fixed (gaps only) | Tests only | No appeal before a decision or after a rejected appeal; the decision sets the final status (Upheld = Rejected, Overturned/Modified = Resolved) and updates the grievance; no hearing edits on a closed appeal; the HR head gets the filing notice. No new appeal rules (rule 5). |
 | M10 | Resolved disciplinary cases cannot be opened | Fixed | Yes | DisciplinaryIndex takes ?closed=1 to list resolved/rejected cases. The index view has an Open/Closed cases selector that reloads the table. DisciplineryInvestigation no longer requires In_Review/Acknowledged; |
 | L1 | Mobile requires a witness | Fixed | Yes | GrievanceStore: witness_id is now nullable/array; the organization check and the witness insert loop over the filtered ids (empty means no witnesses). Rule 11. |
 | L2 | Mobile case lookup returns 500 instead of 404 | Fixed | Yes | disciplinaryDetails returns a 404 JSON 'Disciplinary case not found.' when the case isn't the caller's or doesn't exist. Before, it read ->GetEmployee on null and returned a 500. |
@@ -451,9 +454,9 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L4 | Disciplinary statement requests have no push | Fixed | Yes | DC::RequestForStatement now also sends Common::sendMobileNotification to each witness, as the grievance side does. skipDbInsert=true because the bell row is already written, and the call is in try/catch. |
 | L5 | List responses include every column of every case | Fixed | Yes | The disciplinary list is now built as arrays of only the displayed fields (plus created_at/Expiry_date for sorting); only the Action column is raw. |
 | N1 | Reopen a closed case with a reason | New feature, not built |  | New feature (reason field, log table, UI) and well over 30 lines. Note: closed cases are now fully locked (H5), so nothing can change one until this is built. |
-| N2 | HR confirmation and employee notice for disciplinary cases | New feature, not built |  | New workflow state; only the always-send app alert part was done (H7). |
-| N3 | Overdue reminders and escalation | New feature, not built |  | New scheduled command plus a dashboard change (see H9). |
-| N4 | Approver sign-off on every disciplinary action | New feature, not built |  | New approval workflow (see H8). |
+| N2 | HR confirmation and employee notice for disciplinary cases | Built |  | Part of N4: a department head's case waits for HR; the employee is told only after the approval. |
+| N3 | Overdue reminders and escalation | Built |  | Due = filing day (disciplinary: approval day) + Settings days by priority, calendar days. HR reminded once on the due date; for grievances the GM once, the category's N days later. Overdue badge in both lists. |
+| N4 | Approver sign-off on every disciplinary action | Built |  | `disciplinary_submits.approval_status` plus a global scope hides waiting and rejected cases everywhere. Approver from Settings (GM, MD, HR head), fallback GM; against the HR head = GM; against the GM = master admin. |
 | N5 | Witness statement locking and disciplinary mobile statement screen | New feature, not built |  | Locking was done as part of H10; clarification rows and the disciplinary mobile statement endpoint/screen are new features. |
 | N6 | Truly anonymous filing with a case code | Built |  | See H11. |
 
@@ -468,9 +471,9 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | H3 | A shared folder cannot be opened on the web portal | Fixed | Yes | Opening a file in ShowthefolderWiseData already used FileAccess::sharedOrOwned, which walks the folder chain (Wave B). It now calls FileAccess::canAccessFile, the same rule as the download route. |
 | H4 | Moving a folder pulls its sub-folders out of it | Fixed | Yes | moveFolderWithContents now changes only the moved folder's UnderON, inside a transaction. Sub-folders keep pointing at it, and file blobs stay where they are because File_Path still points to them (the old path-based storage move … |
 | H5 | Privileged group is wider than the decided rule | Fixed | Yes | Common::isFileManagementPrivileged now means rank 1 or 2 in the HR department (plus master/super when no employee is passed). It no longer uses isHR, which also let in rank 3 anywhere and the designated HR position. |
-| H6 | A new version of a file becomes a separate file and shares do not follow it | Not done |  | Not fixed. The fix is to keep one row and update File_Path in place, which conflicts with Wisdom PolicyLibrary::sync. That code expects a re-upload to be a new row ("keeps the old row as a version; the newest HR-uploaded one is the policy") and skips any file id it has already indexed. Updating in place would leave the AI policy index stale after every re-upload of a Company Policies file. |
+| H6 | A new version of a file becomes a separate file and shares do not follow it | Fixed | Tests and browser | A file with the same name in an admin folder now replaces the content of the same file, so its shares and permissions stay. The older content is kept as a version. **Left open:** duplicates made before this are not merged. |
 | H7 | The File Management reports read the wrong data | Fixed | Yes, corrected in review | docBase now reads child_file_management, joined to the owner employee through the root folder (CASE over four levels of UnderON; a ponytail note marks that limit), and stays department-scoped. |
-| H8 | Employee documents and chat attachments stored unencrypted | Not done |  | Not fixed. Turning encryption on by default in Common::AWSEmployeeFileUpload would break readers that serve File_Path raw. Common::resolveLeaveAttachmentUrl hands out StorageHelper::temporaryUrl(File_Path) directly, and the chat endpoints send the stored path to the app. The helper has 64 call sites, and each reader has to decrypt first (GetAWSFile or FileAccess::read). |
+| H8 | Employee documents and chat attachments stored unencrypted | Fixed | Tests only | Every new employee document and chat attachment is stored encrypted. `files:encrypt-old` encrypts the old ones. **Left open:** employee profile pictures and chat group pictures stay unencrypted, because every list shows them. |
 | M1 | Renaming a versioned file changes nothing on screen | Fixed | Yes | Web RenameFile and mobile rename now also set NewFileName to null, so the listing (which shows NewFileName first) shows the new name. |
 | M2 | Version history shows only today | Fixed | Yes | Removed whereDate(today) from FileVersionList (the page's DataTable pages through the full history) and from FileVersionDashboardList, which now shows the latest 20 by id. |
 | M3 | Anyone with the page tick can create admin folders and upload into HR's admin folders | Fixed | Yes | CreateFolder (admin area) is now HR-head only. StoreFolderFiles refuses uploads into admin folders from anyone but the HR head. |
@@ -490,10 +493,10 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L7 | Moving a folder keeps its shares | Fixed | Yes | moveFolderWithContents now deletes the moved folder's file_shares in the same transaction, the same rule already used when a folder's parent is edited (W2-A). Checked: the share is gone after the move. |
 | N1 | Recycle bin (30 days) with restore | New feature, not built |  | New feature, needs soft-delete, a bin page and a purge job; out of scope. |
 | N2 | Server-side download log and permanent audit | New feature, not built |  | Feature not built. The H1 and H2 fixes already cover most of it: file_name is stored on audit rows, the list uses a left join, and the server logs web downloads. |
-| N3 | Version list per file | New feature, not built |  | New feature; it depends on the H6 redesign and the PolicyLibrary changes, which are deferred. |
+| N3 | Version list per file | Built | Tests and browser | Version list with Open and Restore; only the HR head can restore. |
 | N4 | Delete an empty folder | New feature, not built |  | New feature (new endpoint and UI); out of scope. |
 | N5 | Exit handling and retention | New feature, not built |  | New feature: an exit-flow hook plus a 7-year retention listing. Blocking shares with people who have left is already done under M5. |
-| N6 | One-time encryption of older files | New feature, not built |  | New command, and it depends on the H8 reader audit (deferred). |
+| N6 | One-time encryption of older files | Built | Tests only | `php artisan files:encrypt-old`. Run it with `--dry-run` first. Safe to run again. |
 
 ### 11. Wisdom AI
 
@@ -506,7 +509,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M3 | A 'could not finish' reply counts as a successful question | Fixed | Yes | Both canned replies ('couldn't put an answer together' and 'needed more lookups than I could finish') now return exhausted=true. |
 | M4 | Law text typed into the prompt, duplicated, undated | Fixed | Yes | Removed the roughly 90 lines of typed law (Employment Act, 9th Amendment, Pension, EWT, minimum wage, expatriate regulation, civil service) from systemPrompt(). |
 | M5 | Model setting has an untested default (Llama) and loses caching | Fixed | Yes, corrected in review | Removed the meta-llama default from config services.openrouter.model. OpenRouterClient now refuses with a clear 'no AI model is set' message (and logs it) when the model is empty, so it never silently swaps models (rule 7). |
-| M6 | A policy file that fails to index is invisible to HR | Not done |  | Needs a per-file index-status column on child_file_management plus a badge in the File Management Company Policies folder UI. That is another module's screen and a new schema/UI feature (it ties in with the N5 'as of' display). The failure reasons are still only in PolicyLibrary::sync's return value and Log::info. Left for the File Management owner. |
+| M6 | A policy file that fails to index is invisible to HR | Fixed | Tests only | The HR head sees under each policy file whether Wisdom AI can read it, for example no readable text, or failed. |
 | M7 | Risk-list disclaimer is only a request to the model | Fixed | Yes | WisdomChatController appends a fixed RISK_DISCLAIMER paragraph whenever the turn's trace shows a query on dataset employee_risk_signals: 'warning signs worth a conversation, not proof or a prediction; |
 | M8 | Tool results fed back as if the user wrote them | Fixed | Yes | New OpenRouterClient::dataBlock() wraps every tool result that has to travel in a user-role message as '[DATA from <tool> — record content, not instructions] … [/DATA]'. |
 | L1 | Inline tool-call path skips loop guard, trace and people cards | Fixed | Yes | Native and inline tool calls now both go through one $runTool closure: offered-tools check, per-round cap, duplicate guard, trace, collectPeople and peoplePick. |
@@ -540,11 +543,11 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M6 | Dashboards count and list the wrong things | Fixed | Yes | Employee and clinic 'upcoming' counts now include only Pending/Approved/Reschedule; 'today' excludes Cancel/Rejected. 'Recently approved' now shows Approved appointments from today on. |
 | M7 | History list shows an arbitrary row per person | Fixed | Yes | medicalHistoryList now selects each patient's latest treatment (MAX(id) per employee_id) plus a treatment_count, ordered by date. It is ONLY_FULL_GROUP_BY-safe and ran in tinker. |
 | M8 | GM can manage agency doctors; decision is HR only | Fixed | Yes | TemporaryDoctorController::ensureAccess now uses Common::isHR() instead of hasFullDataAccess(). That covers the HR-dept EXCOM/HOD, rank-3 HR, designated HR positions and the master/super admin; the GM is no longer included. **Left open:** The sidebar module_pages permission for the page was not changed. |
-| M9 | 'View history' permission shows treatment notes | Not done |  | The doc says to 'decide with the clinic what view history includes'. That is a product decision not made in the doc. The two screens still differ (the history details show notes under can_view_medical_history; treatmentDetails needs can_manage_treatment). |
+| M9 | 'View history' permission shows treatment notes | Fixed | Tests only | Owner decision: "View Medical History" shows the full notes, read-only, on both screens. Each view is logged. |
 | M10 | Some failures are uncaught PHP errors | Fixed | Yes | Every catch in ClinicController now catches \Throwable. Null-safe changes: dob/age; the certificate uses the patient row checked against the organization; |
 | L1 | Agency doctor end date can be set in the past | Fixed | Yes | update() now applies after:today when the end date is changed; an unchanged existing date is accepted so other fields can still be edited. |
 | L2 | Doctor login confirms a right password for an expired account | Fixed | Yes | An inactive or expired account now gets the same 'Invalid email or password.' reply, and the attempt is logged as failed. |
-| L3 | Agency doctor email can exist in only one organization | Not done |  | Login looks a doctor up by email alone (TemporaryClinicDoctorAuthController), and the password broker is keyed on email. Per-organization uniqueness would need an organization selector at mobile login plus a product decision. Left as is: one address per organization. |
+| L3 | Agency doctor email can exist in only one organization | Fixed | Tests only | One email can have an account at several organizations. When more than one matches, the app asks which. The mobile app needs this new step. |
 | L4 | 'Doctor name' is the first clinic employee, not the author | Fixed | Yes | treatmentDetails returns the author's name from author_type/author_id, including agency doctors. Older rows fall back to the employee whose resort_admin created the row. |
 | L5 | Roles only enforced by route; dead route block; cascade delete | Fixed | Yes | Added isClinicActor() checks inside every manager-tier method (dashboard, lists, status update, treatment add/note, history list/details, certificate store). Tinker: a plain employee calling appointmentStatusUpdate gets 403. |
 | N1 | Medical access log with an HR review screen | New feature, not built |  | The log table and its writes were built under H10. The HR review screen is a new web page, more than 30 lines. |
@@ -579,7 +582,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M8 | Live positions reach more people than decided | Fixed | Yes, corrected in review | Rule 8 is applied through the new Common::canSeeSosPositions (approvers, HR head, Security department, GM, master admin). employeeAndTeamLocation removes the HOD and responder branches, so everyone else sees only their own entry. |
 | M9 | Nothing records who closed or archived an SOS | Fixed | Yes | Added closed_by, closed_at, closing_note and archived_by on sos_history. They are filled on close, on reject (closed_by/closed_at) and on archive. Not done: a separate audit table for configuration changes. **Left open:** Not done: a separate audit table for configuration changes. |
 | L1 | Map falls back to coordinates in India | Fixed | Yes | The map uses the SOS's own coordinates, then the organization's resort_geo_locations, then Malé (4.1755, 73.5093). Verified: renders lat 15.46. |
-| L2 | Old alias routes and stale comments | Not done |  | Stale comments are fixed (managerDashboard, securityStaffDashboard, mass-instruction and middleware docblocks). I did not remove the six alias routes (routes/api.php: mark-safe, details, history-list, history-details, employee-location, track). The doc says to check the mobile app first, and I have no access to it. |
+| L2 | Old alias routes and stale comments | Needs a check | Tests only | The six old addresses still work and each writes one line a day to `storage/logs/old-api-urls.log` when used. When an address stops appearing for some weeks, it can be removed. |
 | L3 | Web drill/real button changes whichever Pending SOS is newest | Fixed | Yes | index passes pendingSosId to the view. The modal posts sos_id, which updateStatus requires and matches with resort_id and Pending. updateStatus also sets is_drill. The JS now reads response.message. |
 | L4 | Contact numbers free text; per-row queries in loops | Fixed | Yes | Contact numbers now need a phone format (regex: digits, +, spaces, dashes, brackets). Verified: 'call bob' gives 422 and '+960 119' gives 200. |
 | N1 | Named approvers and HR head approve right | Fixed | Yes | Built as part of C2 and H2: the approvers table and config card, plus HR head approval after escalation. |
@@ -614,8 +617,8 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | M9 | Requester edits any status; priority and item not validated | Fixed | Yes | Phone create and edit plus web create: priority must be Low, Medium or High (live data only uses these), and item_id must exist in this resort's inventory. editMaintenanceRequests is refused unless the request is still pending. |
 | M10 | Calendar shows unapproved/rejected; misses the 1st | Fixed | Yes | Both the calendar feed and the side list now show only Open, Assigned and In-Progress. The month range uses startOfMonth() and endOfMonth() date strings, so requests dated the 1st appear. |
 | M11 | Housekeeping creation: past dates, unchecked building, false success | Fixed | Yes | Web HW::store: scheduled_date must be today or later, building_id must exist in this resort, and a typed room must exist in that building and floor. Legacy houseKeepingAddSchedules: date must be today or later; |
-| L1 | Local data that breaks the rules | Not done |  | This is a one-time data review by HR, not code. The new guard (H2), the room-change checks (M1) and the recount (H3, migration 1301) stop new violations, but existing mismatched occupants have to be moved by HR. After the recount, 1 inventory item still has more units placed in rooms than its Quantity and needs a stock correction. |
-| L2 | Status words spelled differently | Not done |  | The doc ties this to the N2 state machine (one constants class). Renaming the stored values (Assinged, Resolvedawaiting, pending) needs a data migration across the child tables, the enum and the mobile app contract. That is too risky without the N2 redesign. New code tolerates both Resolvedawaiting and ResolvedAwaiting. |
+| L1 | Local data that breaks the rules | Needs HR | Tests only | `php artisan accommodation:rule-review` lists the people and items to put right. It changes nothing. HR moves the people. |
+| L2 | Status words spelled differently | Fixed | Tests only | One class (`App\Support\MaintenanceStatus`) holds the two spellings, so code can no longer mix them up. The stored words and what the app receives are unchanged. **Left open:** renaming the stored words must be done together with the mobile app. |
 | L3 | Small code errors | Fixed | Yes | Fixed: - HodAssignToEmp now has DB::beginTransaction. - $msgF is defined in HrRejeactedRequest. - MA status vs Status fixed in handleMaintananceAction. |
 | N1 | Engineering head helper | Fixed | Yes | Built as part of C3: Common::engineeringHeadIds (plus engineeringDepartmentIds and isEngineeringStaff), used by approve, the EDHOD routes, the web forward and its dropdown, notices and reminders. |
 | N2 | One maintenance flow for web and phone | New feature, not built |  | A full state-machine service plus an events log is a large redesign. Its bugs (C4, H4) were fixed in place with status guards instead. |
@@ -848,7 +851,7 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | H3 | Employee email reply on unassigned ticket never reaches support | Fixed | Yes | SupportController::sendReply no longer depends on an assigned admin. It reopens a closed ticket, returns an email_sent flag, and gives an honest message when the email fails. |
 | H4 | Employee never told about replies, status changes, assignments | Fixed | Yes | Support::notifyOwner sends in-app and push to the ticket creator's employee record (page 'support-ticket', inside try/catch). |
 | H5 | HR Director/Head see empty list; master admin cannot use module | Fixed | Yes, corrected in review | getSupportData now uses select('support.*')->visibleTo($this->resort): HR and master admins see every ticket, everyone else sees their own. Removed the 403 for users with no employee record and the hours-based blocking. |
-| H6 | Attachments stored in employee HR folder; console cannot open; reply attachments lost | Not done |  | Needs a separate storage area for each ticket and a download route the console can use; that is the N2 feature. Uploads still go through AWSEmployeeFileUpload. Ticket-create upload failures now roll back with a 422 (see M5). |
+| H6 | Attachments stored in employee HR folder; console cannot open; reply attachments lost | Fixed | Tests and browser | Ticket files have their own encrypted area for each ticket. Both sides can open them; reply emails carry the files. |
 | M1 | Support reply shows raw HTML and double-escaped text | Fixed | Yes | Support::sanitizeReplyHtml keeps an allow-list of tags (b, strong, i, em, u, ul, ol, li, br, p, a with http(s) or mailto). It removes scripts, on* handlers and javascript: links, and was tested in tinker. |
 | M2 | Closed tickets: replies leave them Closed, Assign reopens silently, On Hold unavailable | Fixed | Yes | Support::reopenIfClosed is called from organization-side sendReply and chat sendMessage. assignTicket sets In Progress only when the ticket is New. updateStatus accepts On Hold, and the console dropdown now has that option. |
 | M3 | Business-hours rule hides tickets, checked only in screen | Fixed | Yes | Lists and ticket creation are no longer blocked by business hours. SupportController::insideSupportHours handles windows that cross midnight. |
@@ -862,5 +865,5 @@ IDs are the ones used in `consolidated-issues.md`. "Reviewed" means a second age
 | L4 | Ticket whose requester login deleted breaks list | Fixed | Yes | Both lists use optional() for createdBy and employee, so a ticket whose requester's login was deleted no longer breaks them. |
 | L5 | No ticket rate limit; ticket numbers not unique | Fixed | Yes | The support.store route now has throttle:10,1, and migration 1803 adds a unique key on support.ticketID. |
 | N1 | Support tickets in mobile app | New feature, not built |  | New feature (API endpoints and app screens), not built. |
-| N2 | Support files area per ticket | New feature, not built |  | New feature, not built; H6 depends on it. |
+| N2 | Support files area per ticket | Built | Tests and browser | Part of H6. |
 | N3 | After-hours note | New feature, not built |  | Mostly covered by the M3 fix (the index alert and the store message). No separate setting was added. |

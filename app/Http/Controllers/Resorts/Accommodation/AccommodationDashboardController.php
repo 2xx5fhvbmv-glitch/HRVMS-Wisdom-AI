@@ -1077,9 +1077,9 @@ class AccommodationDashboardController extends Controller
                                                         {
                                                             $join->on("camr.maintanance_request_id", "=", "maintanace_requests.id")
                                                                 ->where("camr.ApprovedBy", "=", $employee_id)
-                                                                ->where("camr.Status", "=", "Assinged"); 
+                                                                ->where("camr.Status", "=", \App\Support\MaintenanceStatus::STEP_ASSIGNED); 
                                                         })
-                                                        ->whereIn("maintanace_requests.Status",['ResolvedAwaiting'])
+                                                        ->whereIn("maintanace_requests.Status",[\App\Support\MaintenanceStatus::AWAITING])
                                                         ->where("maintanace_requests.resort_id", $this->globalUser->resort_id)
                                                         ->get([
                                                             'maintanace_requests.*',
@@ -1432,7 +1432,7 @@ class AccommodationDashboardController extends Controller
 
                 $existingChildApprRequest                           =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                             ->where('maintanance_request_id', $requestId)
-                                                                            ->where('Status', 'Assinged')
+                                                                            ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                             ->where('resort_id', $this->globalUser->resort_id)
                                                                             ->first();
                 if (!$existingChildApprRequest) {
@@ -1442,7 +1442,7 @@ class AccommodationDashboardController extends Controller
 
                 $updatedRows                                    =   ChildApprovedMaintanaceRequests::where('id', $childApprMaintReqId)
                                                                         ->where('maintanance_request_id', $maintanance->id)
-                                                                        ->where('Status', 'Assinged')
+                                                                        ->where('Status', \App\Support\MaintenanceStatus::STEP_ASSIGNED)
                                                                         ->update([
                                                                             'Status'     => "Approved",
                                                                         ]);
@@ -1454,7 +1454,7 @@ class AccommodationDashboardController extends Controller
             
             // C4: the repair is done; it waits for the requester, who is told to confirm it (it used to send nothing).
             if (!in_array($maintanance->Status, ['Closed', 'Rejected'], true)) {
-                $maintanance->update(['Status' => 'Resolvedawaiting']);
+                $maintanance->update(['Status' => \App\Support\MaintenanceStatus::AWAITING]);
             }
             DB::commit(); 
 

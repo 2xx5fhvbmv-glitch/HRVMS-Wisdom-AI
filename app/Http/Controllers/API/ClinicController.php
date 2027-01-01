@@ -71,6 +71,13 @@ class ClinicController extends Controller
         return (int) ($this->user->GetEmployee->rank ?? 0) === 12;
     }
 
+    // Clinic M9 (owner decision 2027-01-01): "View Medical History" = the full treatment notes, read-only. Editing
+    // stays behind can_manage_treatment.
+    private function canReadTreatments(): bool
+    {
+        return $this->isClinicActor('can_manage_treatment') || $this->isClinicActor('can_view_medical_history');
+    }
+
     private function forbidden()
     {
         return response()->json(['success' => false, 'message' => 'You are not allowed to do this.'], 403);
@@ -99,20 +106,33 @@ class ClinicController extends Controller
         return null;
     }
 
+    // Audit L4 / H9: the doctor is the record's author (an agency doctor too), not the first clinic employee.
+    // Rows written before the author was stored fall back to their creator's employee row.
+    private function treatmentDoctorName($treatment): ?string
+    {
+        return $treatment->author_type
+            ? $this->authorName($treatment->author_type, $treatment->author_id)
+            : $this->authorName('employee', Employee::where('resort_id', $this->resort_id)->where('Admin_Parent_id', $treatment->created_by)->value('id'));
+    }
+
     // Audit H10 / rule 8: who opened whose medical record, and when — never the medical content.
-    private function logAccess($patientEmployeeId, string $recordType, $recordId = null): void
+    // $patient: an employee id, or [employee id => record id] when one screen shows several patients.
+    private function logAccess($patient, string $recordType, $recordId = null): void
     {
         // The patient reading their own record is not a clinic access.
-        if ((int) $patientEmployeeId === (int) $this->actorEmployeeId() && !$this->isClinicActor()) {
+        if (!is_array($patient) && (int) $patient === (int) $this->actorEmployeeId() && !$this->isClinicActor()) {
             return;
         }
         try {
             [$type, $id] = $this->author();
-            DB::table('clinic_record_access_logs')->insert([
+            $rows = collect(is_array($patient) ? $patient : [$patient => $recordId])->map(fn ($record, $employeeId) => [
                 'resort_id' => $this->resort_id, 'viewer_type' => $type, 'viewer_id' => $id,
-                'patient_employee_id' => (int) $patientEmployeeId, 'record_type' => $recordType, 'record_id' => $recordId,
+                'patient_employee_id' => (int) $employeeId, 'record_type' => $recordType, 'record_id' => $record,
                 'ip' => request()->ip(), 'created_at' => now(),
-            ]);
+            ])->values();
+            foreach ($rows->chunk(500) as $chunk) {
+                DB::table('clinic_record_access_logs')->insert($chunk->all());
+            }
         } catch (\Throwable $e) {
             \Log::warning('Clinic access log failed: ' . $e->getMessage());
         }
@@ -570,16 +590,16 @@ class ClinicController extends Controller
             // and both the appointment's own and the treatment's attachments
             // — this used to be a stub that only returned the bare
             // appointment + patient info.
-            // run-5 W18: treatment records/attachments only for the patient, rank-12 clinic staff, or a
-            // temporary doctor allowed to manage treatment (same rule as treatmentDetails()) — not a view-only doctor.
+            // run-5 W18: treatment records/attachments only for the patient or whoever may read treatments
+            // (same rule as treatmentDetails()) — not a doctor who may only view appointments.
             $maySeeTreatment                        =   (int) $appointment->employee_id === (int) $this->actorEmployeeId()
-                                                            || (int) ($this->user->GetEmployee->rank ?? 0) === 12
-                                                            || ($this->user instanceof \App\Models\TemporaryClinicDoctor && $this->user->can_manage_treatment);
+                                                            || $this->canReadTreatments();
             $treatment                              =   $maySeeTreatment ? ClinicTreatment::where('resort_id', $this->resort_id)
                                                             ->where('appointment_id', $appointment->id)
                                                             ->first() : null;
 
             if ($treatment) {
+                $this->logAccess($appointment->employee_id, 'treatment', $treatment->id);
                 $treatment->attachments             =   $this->resolveClinicAttachments(
                                                             ClinicTreatmentAttachments::where('clinic_treatment_id', $treatment->id)->pluck('attachment')
                                                         );
@@ -1100,6 +1120,8 @@ class ClinicController extends Controller
                                                                 ->orderByDesc('clinic_treatment.date')
                                                                 ->get(['clinic_treatment.*', 'ra.first_name', 'ra.last_name',
                                                                     DB::raw('(SELECT COUNT(*) FROM clinic_treatment ct WHERE ct.employee_id = clinic_treatment.employee_id AND ct.resort_id = clinic_treatment.resort_id) as treatment_count')]);
+            // The list carries each patient's latest notes, so it is a view of each of those records.
+            $this->logAccess($treatmentData->pluck('id', 'employee_id')->all(), 'treatment');
 
             return response()->json([
                 'success'                               =>  true,
@@ -1188,6 +1210,7 @@ class ClinicController extends Controller
                                                                             'time'                      =>  $item->time,
                                                                             'treatment_provided'        =>  $item->treatment_provided,
                                                                             'additional_notes'          =>  $item->additional_notes,
+                                                                            'doctor_name'               =>  $this->treatmentDoctorName($item),
                                                                             'type'                      =>  'appointment'
                                                                         ];
                                                                 });
@@ -1267,8 +1290,7 @@ class ClinicController extends Controller
             // own treatment) as well as clinic staff/doctor (to view any
             // patient's) — was scoped only by resort_id, so any employee
             // could view any other employee's treatment by guessing the id.
-            $isClinicStaff = ($this->user instanceof \App\Models\TemporaryClinicDoctor && $this->user->can_manage_treatment) || (int) ($this->user->GetEmployee->rank ?? 0) === 12;
-            if (!$isClinicStaff && (int) $treatmentData->employee_id !== (int) $this->actorEmployeeId()) {
+            if (!$this->canReadTreatments() && (int) $treatmentData->employee_id !== (int) $this->actorEmployeeId()) {
                 return response()->json(['success' => false, 'message' => 'Treatment not found'], 200);
             }
 
@@ -1289,11 +1311,7 @@ class ClinicController extends Controller
                 $treatmentData->medical_certificate_issue   =   'No';
             }
 
-            // Audit L4 / H9: the doctor is the record's author (an agency doctor too), not the first clinic employee.
-            // Rows written before the author was stored fall back to their creator's employee row.
-            $treatmentData->doctor_name                 =   $treatmentData->author_type
-                                                                ? $this->authorName($treatmentData->author_type, $treatmentData->author_id)
-                                                                : $this->authorName('employee', Employee::where('resort_id', $this->resort_id)->where('Admin_Parent_id', $treatmentData->created_by)->value('id'));
+            $treatmentData->doctor_name                 =   $this->treatmentDoctorName($treatmentData);
             $treatmentData->note_versions               =   DB::table('clinic_treatment_versions')->where('resort_id', $this->resort_id)
                                                                 ->where('clinic_treatment_id', $treatmentData->id)->orderBy('id')
                                                                 ->get(['additional_notes', 'author_type', 'author_id', 'created_at'])

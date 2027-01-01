@@ -10326,7 +10326,7 @@ class Common
 
     public static function getDisciplinaryID()
     {
-        $last = (int) disciplinarySubmit::lockForUpdate()
+        $last = (int) disciplinarySubmit::withoutGlobalScopes()->lockForUpdate()   // cases still waiting for approval count too
             ->max(DB::raw("CAST(SUBSTRING_INDEX(Disciplinary_id, '-', -1) AS UNSIGNED)"));
         return "Disciplinary-" . str_pad($last + 1, 4, "0", STR_PAD_LEFT);
     }
@@ -10621,6 +10621,13 @@ class Common
 
             case 'survey':
                 return url('resort/survey/list');
+
+            case 'disciplinary':
+                // N4: a case to confirm/approve, or a decision on one — open the case itself.
+                if (($notification->page_id ?? null) === 'disciplinary-approval' && $requestId) {
+                    return route('GrievanceAndDisciplinery.Disciplinary.Investigation', base64_encode($requestId));
+                }
+                return route('GrievanceAndDisciplinery.Disciplinary.DisciplinaryIndex');
 
             default:
                 return url('resort/mark/notification-list');
@@ -11669,10 +11676,11 @@ class Common
     //     }
     // }
 
-    // New code with secure logic
-    public static function AWSEmployeeFileUpload($resort_id, $FolderFiles, $FolderName, $SubFolder=null, $is_secure = null)
+    // Every upload is encrypted (File management rule 9). Only profile and chat-group pictures pass false: they show
+    // on every list, in the portal and the app, and are not documents.
+    public static function AWSEmployeeFileUpload($resort_id, $FolderFiles, $FolderName, $SubFolder=null, $is_secure = true)
     {
-        $is_secure = $is_secure ? 1 : 0;
+        $is_secure = $is_secure === false ? 0 : 1;
 
         $Resort = Resort::where("id", $resort_id)->first();
         if (!$Resort) return ['status' => false, 'msg' => 'Organization not found'];
@@ -11723,6 +11731,13 @@ class Common
                 if (!in_array($extension, self::UPLOAD_EXTENSIONS, true)) {
                     return ['status' => false, 'msg' => 'This file type is not allowed.'];
                 }
+            }
+            // Rule 9: 20 MB at most, no empty files, from every screen.
+            if ($file->getSize() <= 0) {
+                return ['status' => false, 'msg' => 'This file is empty.'];
+            }
+            if ($file->getSize() > self::UPLOAD_MAX_KB * 1024) {
+                return ['status' => false, 'msg' => 'Files may be at most ' . (self::UPLOAD_MAX_KB / 1024) . ' MB.'];
             }
             $fileSizeMB = round($file->getSize() / 1024, 2);
 
@@ -12109,7 +12124,19 @@ class Common
      */
     public static function GetApplicantAWSFile($path)
     {
-        if (config('settings.storage_driver') === 'local' || empty($path)) {
+        if (empty($path)) {   // applicant without a photo
+            return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
+        }
+        // Encrypted photos on portal pages (applicant lists): the browser loads each through files.photo, so a list
+        // does not wait for every photo to be fetched and decrypted.
+        if (str_ends_with($path, '.enc') && Auth::guard('resort-admin')->check()
+            && str_starts_with($mime = self::mimeForPath($path), 'image/')) {
+            return StorageHelper::existsCached($path)
+                ? ['success' => true, 'mimeType' => $mime, 'NewURLshow' => route('files.photo', [
+                    't' => \Illuminate\Support\Facades\Crypt::encryptString(json_encode([$path, now()->addMinutes(30)->timestamp]))])]
+                : ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
+        }
+        if (config('settings.storage_driver') === 'local') {
             return self::resolveApplicantAWSFile($path);
         }
         $key = 'storage_url:' . md5($path);   // StorageHelper forgets it when the file is written, moved or deleted
@@ -12121,6 +12148,12 @@ class Common
         // it for every missing avatar every 2 minutes. Safe because StorageHelper::put/move/delete forget the key.
         \Illuminate\Support\Facades\Cache::put($key, $result, $result['success'] ? now()->addMinutes(20) : now()->addDay());
         return $result;
+    }
+
+    /** Mime type of a stored path, ignoring the .enc suffix. */
+    public static function mimeForPath(string $path): string
+    {
+        return self::guessMimeType(strtolower(pathinfo(preg_replace('/\.enc$/', '', $path), PATHINFO_EXTENSION)));
     }
 
     private static function resolveApplicantAWSFile($path)
@@ -12152,85 +12185,51 @@ class Common
             return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
         }
 
+        if (str_ends_with($path, '.enc')) {
+            return ['success' => true, 'NewURLshow' => StorageHelper::temporaryUrl($path), 'mimeType' => self::mimeForPath($path)];
+        }
+
         $filePath = $path;
         $fileName = basename($filePath);
         $extension = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
 
-        // Check if file is encrypted (you might need to adjust this logic)
-        $isEncrypted = false; // Default to non-encrypted
+        // Handle non-encrypted file
+        $mimeType = self::guessMimeType($extension);
 
-        if ($isEncrypted) {
-            // Handle encrypted file
-            try {
-                $fileContent = $disk->get($filePath);
-                $mimeType = self::guessMimeType($extension, $fileContent);
-
-                // Create a temporary file with decrypted content
-                $tempFilePath = "temp/decrypted_" . time() . "_{$fileName}";
-
-                $disk->put($tempFilePath, $fileContent, [
-                    'ContentType' => $mimeType
-                ]);
-
-                // For local storage, return direct URL; for S3/Wasabi, use temporary URL
-                if ($storageDriver === 'local') {
-                    $newUrl = url('storage/' . $tempFilePath);
-                } else {
-                    $newUrl = $disk->temporaryUrl($tempFilePath, now()->addMinutes(30));
-                }
-
-                if (empty($newUrl)) {
-                    return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
-                }
-
-                return [
-                    'success' => true,
-                    'NewURLshow' => $newUrl,
-                    'mimeType' => $mimeType
-                ];
-            } catch (\Exception $e) {
-                \Log::error('Error processing encrypted file: ' . $e->getMessage());
-                return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
-            }
-        } else {
-            // Handle non-encrypted file
-            $mimeType = self::guessMimeType($extension);
-
-            try {
-                // For local storage, return direct URL; for S3/Wasabi, use temporary URL
-                if ($storageDriver === 'local') {
-                    // For local storage, create a public symlink if needed and return URL
-                    $publicPath = 'public/' . $filePath;
-                    if (!$disk->exists($publicPath)) {
-                        // Try to copy to public storage for local access
-                        $publicDisk = Storage::disk('public');
-                        $directory = dirname($publicPath);
-                        if (!$publicDisk->exists($directory)) {
-                            $publicDisk->makeDirectory($directory);
-                        }
-                        $publicDisk->put($publicPath, $disk->get($filePath));
+        try {
+            // For local storage, return direct URL; for S3/Wasabi, use temporary URL
+            if ($storageDriver === 'local') {
+                // For local storage, create a public symlink if needed and return URL
+                $publicPath = 'public/' . $filePath;
+                if (!$disk->exists($publicPath)) {
+                    // Try to copy to public storage for local access
+                    $publicDisk = Storage::disk('public');
+                    $directory = dirname($publicPath);
+                    if (!$publicDisk->exists($directory)) {
+                        $publicDisk->makeDirectory($directory);
                     }
-                    $temporaryUrl = url('storage/' . $filePath);
-                } else {
-                    $temporaryUrl = $disk->temporaryUrl(
-                        $filePath,
-                        now()->addMinutes(30),
-                        [
-                            'ResponseContentDisposition' => 'inline',
-                            'ResponseContentType' => $mimeType,
-                        ]
-                    );
+                    $publicDisk->put($publicPath, $disk->get($filePath));
                 }
-
-                return [
-                    'success' => true,
-                    'NewURLshow' => $temporaryUrl,
-                    'mimeType' => $mimeType,
-                ];
-            } catch (\Exception $e) {
-                \Log::error('Error generating temporary URL: ' . $e->getMessage());
-                return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
+                $temporaryUrl = url('storage/' . $filePath);
+            } else {
+                $temporaryUrl = $disk->temporaryUrl(
+                    $filePath,
+                    now()->addMinutes(30),
+                    [
+                        'ResponseContentDisposition' => 'inline',
+                        'ResponseContentType' => $mimeType,
+                    ]
+                );
             }
+
+            return [
+                'success' => true,
+                'NewURLshow' => $temporaryUrl,
+                'mimeType' => $mimeType,
+            ];
+        } catch (\Exception $e) {
+            \Log::error('Error generating temporary URL: ' . $e->getMessage());
+            return ['success' => false, 'NewURLshow' => null, 'mimeType' => null];
         }
     }
     private static function guessMimeType(string $extension, string $fileContent = null): string
@@ -13765,9 +13764,10 @@ class Common
             $prefix = 'applicant_';
             $randomPart = Str::random(8);
             $timestamp = time();
-            $newFileName = $prefix . $timestamp . '_' . $randomPart . '.' . ($uploadedFile->extension() ?: 'bin');
+            $newFileName = $prefix . $timestamp . '_' . $randomPart . '.' . ($uploadedFile->extension() ?: 'bin') . '.enc';
 
-            $basePath = $main_folder . '/public/talent_acquisition/' . base64_encode($vacancy_id);
+            // TA audit M12: private and encrypted; open only through StorageHelper / GetApplicantAWSFile().
+            $basePath = $main_folder . '/private/talent_acquisition/' . base64_encode($vacancy_id);
 
             // Was: picked the disk off config('filesystems.default')
             // (FILESYSTEM_DRIVER) with a raw public_path()/move() local
@@ -13783,7 +13783,7 @@ class Common
             // config as the download side, so upload and download always
             // agree on where the file actually lives.
             $filePath = $basePath . '/' . $newFileName;
-            StorageHelper::disk()->put($filePath, file_get_contents($uploadedFile->getRealPath()));
+            \App\Models\ApplicantOfferContract::putPrivate($filePath, file_get_contents($uploadedFile->getRealPath()));
 
             $data['status'] = true;
             $data['path'] = $filePath;

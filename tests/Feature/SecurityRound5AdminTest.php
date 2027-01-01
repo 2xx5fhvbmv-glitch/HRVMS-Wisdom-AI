@@ -232,11 +232,12 @@ class SecurityRound5AdminTest extends TestCase
     public function test_shared_emp_id_wrong_password_locks_no_account()
     {
         $this->withoutMiddleware(ThrottleRequests::class);
-        $empId = DB::table('employees')->select('Emp_id')->whereNotNull('Emp_id')->where('Emp_id', '!=', '')->groupBy('Emp_id')->havingRaw('COUNT(*) > 1')->value('Emp_id');
-        if (!$empId) {
-            $this->markTestSkipped('no shared Emp_id');
-        }
-        $adminIds = DB::table('employees')->where('Emp_id', $empId)->pluck('Admin_Parent_id');
+        // Two live people in different organizations get the same code (their own prefixes no longer clash).
+        $people = DB::table('employees')->where('status', 'Active')->whereNull('deleted_at')->whereNotNull('Admin_Parent_id')->orderBy('id')->get(['id', 'resort_id', 'Admin_Parent_id'])->unique('resort_id')->take(2);
+        $this->assertCount(2, $people);
+        $empId = 'SHARED-1';
+        DB::table('employees')->whereIn('id', $people->pluck('id'))->update(['Emp_id' => $empId]);
+        $adminIds = $people->pluck('Admin_Parent_id');
         $before = DB::table('resort_admins')->whereIn('id', $adminIds)->pluck('failed_login_attempts', 'id');
         $this->postJson(route('api.resort.login'), ['emp_id' => $empId, 'password' => 'definitely-wrong'])->assertJson(['success' => false]);
         $this->assertEquals($before, DB::table('resort_admins')->whereIn('id', $adminIds)->pluck('failed_login_attempts', 'id'));

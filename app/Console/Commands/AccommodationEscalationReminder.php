@@ -103,7 +103,7 @@ class AccommodationEscalationReminder extends Command
      */
     private function autoCloseUnconfirmedRepairs()
     {
-        MaintanaceRequest::where('Status', 'Resolvedawaiting')->where('updated_at', '<=', now()->subDays(3))
+        MaintanaceRequest::where('Status', \App\Support\MaintenanceStatus::AWAITING)->where('updated_at', '<=', now()->subDays(3))
             ->chunkById(100, function ($requests) {
                 foreach ($requests as $request) {
                     try {

@@ -292,15 +292,8 @@ class ExitClearanceController extends Controller
     public function viewDetails($id)
     {
         if(Common::checkRouteWisePermission('people.exit-clearance',config('settings.resort_permissions.view')) == false){
-            // Graceful path for users without `view` permission on
-            // the module: if a department clearance form for THIS
-            // resignation is assigned to ANY employee in the same
-            // department as the current user, send them to the form-
-            // fill page instead of 403. The form is conceptually
-            // for the whole department to fill, not just the
-            // HOD record stored in assigned_to_id — line workers
-            // (e.g. an Accounts assistant chasing receivables on
-            // behalf of the HOD) need access too.
+            // No `view` permission on the module, but a department form for this resignation is theirs to answer:
+            // open the form instead of a 403.
             $resort_id = $this->resort->resort_id;
             $decodedId = base64_decode($id);
             $user      = $this->resort->GetEmployee;
@@ -308,12 +301,7 @@ class ExitClearanceController extends Controller
                 $matches = ExitClearanceFormAssignment::where('emp_resignation_id', $decodedId)
                     ->where('resort_id', $resort_id)
                     ->where('assigned_to_type', 'department')
-                    ->where(function ($q) use ($user) {
-                        $q->where('assigned_to_id', $user->id);
-                        if (!empty($user->Dept_id)) {
-                            $q->orWhere('department_id', $user->Dept_id);
-                        }
-                    })
+                    ->where($this->answerableBy($user))
                     ->exists();
                 if ($matches) {
                     return redirect()->route(
@@ -836,13 +824,8 @@ class ExitClearanceController extends Controller
         // is bounced with "you are not assigned to this form":
         //   1. The assignee (assigned_to_id = $user->id) — the HOD
         //      HR picked when assigning. Always allowed.
-        //   2. Anyone in the SAME department as the assignment
-        //      (department_id = $user->Dept_id). The form is for the
-        //      whole department to complete, not strictly the HOD —
-        //      line workers / managers chasing on the HOD's behalf
-        //      need access too. (Was the user's complaint: an
-        //      Accounting line worker got 403 even though Accounting
-        //      had been assigned the form.)
+        //   2. Whoever covers for the assignee during leave, or the
+        //      department itself when the assignee has left (answerableBy).
         //   3. Anyone with EDIT permission on people.exit-clearance —
         //      XCOM / GM / HR oversight, step-in when a dept is
         //      unreachable.
@@ -856,12 +839,7 @@ class ExitClearanceController extends Controller
             ->where('assigned_to_type', 'department');
 
         if (!$hasEditPermission && $user) {
-            $query->where(function ($q) use ($user) {
-                $q->where('assigned_to_id', $user->id);
-                if (!empty($user->Dept_id)) {
-                    $q->orWhere('department_id', $user->Dept_id);
-                }
-            });
+            $query->where($this->answerableBy($user));
         }
 
         $exitClearanceFormAssignment = $query->first();
@@ -907,8 +885,7 @@ class ExitClearanceController extends Controller
 
     /**
      * Who may submit answers for a clearance assignment — the same rule departmentForm() uses to open it: EDIT permission
-     * on people.exit-clearance or HR, otherwise the person it's assigned to (or, for a department form, anyone in that
-     * department). The store endpoints used to accept any assignment id from any portal user, so a sign-off could be forged.
+     * on people.exit-clearance or HR, otherwise answerableBy(). The store endpoints used to accept any assignment id from any portal user, so a sign-off could be forged.
      */
     private function canAnswerAssignment(ExitClearanceFormAssignment $a): bool
     {
@@ -917,8 +894,25 @@ class ExitClearanceController extends Controller
         }
         $user = $this->resort->GetEmployee;
         if (!$user) return false;
-        if ((int) $a->assigned_to_id === (int) $user->id) return true;
-        return $a->assigned_to_type === 'department' && !empty($user->Dept_id) && (int) $a->department_id === (int) $user->Dept_id;
+        return ExitClearanceFormAssignment::whereKey($a->id)->where($this->answerableBy($user))->exists();
+    }
+
+    /**
+     * Audit M6 L5: the person the form is assigned to, or whoever covers for them during leave. A department form whose
+     * person is missing or has left can be answered by anyone in that department, so it never gets stuck.
+     */
+    private function answerableBy($user): \Closure
+    {
+        $ids = Common::actingEmployees($user, $this->resort->resort_id)->pluck('id')->all();
+
+        return function ($q) use ($user, $ids) {
+            $q->whereIn('assigned_to_id', $ids);
+            if (!empty($user->Dept_id)) {
+                $q->orWhere(fn ($d) => $d->where('assigned_to_type', 'department')->where('department_id', $user->Dept_id)
+                    ->where(fn ($w) => $w->whereNull('assigned_to_id')->orWhereNotIn('assigned_to_id',
+                        Employee::where('resort_id', $this->resort->resort_id)->whereIn('status', Employee::LOGIN_ALLOWED_STATUSES)->select('id'))));
+            }
+        };
     }
 
     public function departmentFormResponseStore(Request $request)

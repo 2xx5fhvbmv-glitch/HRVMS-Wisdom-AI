@@ -62,8 +62,7 @@ class SupportEmail extends Mailable
                     ->view($emailPage)
                     ->with($data);
 
-        // Attachments are not mailed: ticket files live in the requester's document folder (stored as
-        // {Filename, Child_id}), which public_path() could never read; the console opens them from the ticket.
+        // Attachments are not mailed; the support team opens them from the ticket.
 
         return $mail;
     }

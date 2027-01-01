@@ -200,6 +200,9 @@ class MobileQaFixesTest extends TestCase
 
     public function test_8_upcoming_leave_never_lists_leave_that_has_ended()
     {
+        if (now()->dayOfYear === 1) {
+            $this->travelTo(now()->addDay());   // on 1 January the leave below has not ended yet
+        }
         $emp = $this->emp('employee');
         $cat = DB::table('leave_categories')->where('resort_id', $this->resortId)->value('id');
         $mk = fn ($from, $to) => DB::table('employees_leaves')->insertGetId(['resort_id' => $this->resortId, 'emp_id' => $emp->id, 'leave_category_id' => $cat,

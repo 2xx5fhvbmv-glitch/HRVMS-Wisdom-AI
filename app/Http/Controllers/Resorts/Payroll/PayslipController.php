@@ -61,6 +61,7 @@ class PayslipController extends Controller
         // for settlements that were sent for approval only.
         $this->middleware('payroll.access')->except(['approveFinalSettlement', 'getFinalSettlementApprovalStatus',
             'settlementList', 'getSettlements', 'review']);
+        $this->middleware(fn ($request, $next) => \App\Models\ResortSiteSettings::withRun(null, fn () => $next($request)));
 
         $this->resort = Auth::guard('resort-admin')->user();
         if(!$this->resort) return;
@@ -295,6 +296,7 @@ class PayslipController extends Controller
         if (!$payroll) {
             return redirect()->back()->with('error', 'Payslip not found for the selected month and year.');
         }
+        \App\Models\ResortSiteSettings::useRun($payroll);   // shown at the run's own rate; reset by the constructor's middleware
 
         // Generate the payslip view URL dynamically
         return view('resorts.payroll.payslip.payslip', compact('payroll','page_title'));
@@ -370,6 +372,7 @@ class PayslipController extends Controller
         if (!$payroll) {
             return response()->json(['success' => false, 'message' => 'Payroll record not found.']);
         }
+        \App\Models\ResortSiteSettings::useRun($payroll);
 
         try {
             $review = $payroll->reviews->first();

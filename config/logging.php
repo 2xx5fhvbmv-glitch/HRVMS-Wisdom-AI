@@ -77,6 +77,13 @@ return [
             'days' => 14,
         ],
 
+        // Which old API addresses the mobile app still calls, once a day per address (App\Http\Middleware\LogOldApiUrl).
+        'old_api_urls' => [
+            'driver' => 'single',
+            'path' => storage_path('logs/old-api-urls.log'),
+            'level' => 'info',
+        ],
+
         'slack' => [
             'driver' => 'slack',
             'url' => env('LOG_SLACK_WEBHOOK_URL'),

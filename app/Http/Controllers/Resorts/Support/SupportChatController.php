@@ -14,6 +14,7 @@ use App\Models\Admin;
 use App\Models\Support;
 use App\Models\SupportChatMessage;
 use App\Helpers\Common;
+use App\Services\Support\TicketFiles;
 use File;
 use DB;
 
@@ -57,7 +58,7 @@ class SupportChatController extends Controller
             ->where('is_read', 0)->update(['is_read' => 1]);
         $messages = SupportChatMessage::where('support_id', $supportId)->orderBy('created_at', 'asc')->get();
 
-        return response()->json($messages);
+        return response()->json($messages->map(fn ($m) => ['attachment' => TicketFiles::forView($m->attachment)] + $m->toArray()));
     }
 
     public function sendMessage(Request $request)
@@ -80,8 +81,9 @@ class SupportChatController extends Controller
             // Receiver fields are worked out below from the ticket; anything
             // the form posts for them is ignored (M6).
             'message'        => 'nullable|required_without:attachments|string',
-            'attachments.*'  => 'nullable|file|max:51200|mimes:jpg,jpeg,png,gif,webp,heic,heif,pdf,doc,docx,xls,xlsx,csv,txt,mp4,mov' // 50MB max size
-        ]);
+            'attachments' => 'nullable|array',
+            'attachments.*'  => TicketFiles::rules('jpg,jpeg,png,gif,webp,heic,heif,pdf,doc,docx,xls,xlsx,csv,txt,mp4,mov'),
+        ], TicketFiles::MESSAGES);
 
         // Sender identity is set from the authenticated session, never trusted
         // from the form — otherwise any employee could post as "Support Team"
@@ -119,30 +121,10 @@ class SupportChatController extends Controller
         $validatedData['receiver_image'] = '';
         $validatedData['message']        = $validatedData['message'] ?? ''; // column is NOT NULL
 
+        $uploadedFiles = TicketFiles::store($support, $request->file('attachments'));
+
         // A new message on a closed ticket opens it again (M2).
         $support->reopenIfClosed();
-
-        $uploadedFiles = []; 
-
-        if ($request->hasFile('attachments')) {
-            foreach ($request->file('attachments') as $file) {
-                $status =   Common::AWSEmployeeFileUpload($this->resort->resort_id, $file, $employee->Emp_id, null, true);
-
-                if ($status['status'] == false) 
-                {
-                    break;
-                }
-                else
-                {
-                    if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id']))
-                    {
-
-                        $filename = $file->getClientOriginalName();
-                        $uploadedFiles[] = ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                    }
-                }
-            }
-        }
 
         $message = SupportChatMessage::create([
             'support_id' => $validatedData['support_id'],
@@ -172,7 +154,7 @@ class SupportChatController extends Controller
             $validatedData['senderImage'],
             $validatedData['receiver_name'],
             $validatedData['receiver_image'],
-            $uploadedFiles,
+            TicketFiles::forView($message->attachment),
             $validatedData['support_id']
         ))->toOthers();
 
@@ -184,7 +166,7 @@ class SupportChatController extends Controller
                 'receiver_id' => $message->receiver_id,
                 'sender_type' => $message->sender_type,
                 'receiver_type' => $message->receiver_type,
-                'attachments' => $message->attachment ? json_decode($message->attachment, true) : [] // Ensure it's an array
+                'attachments' => TicketFiles::forView($message->attachment)
             ]
         ]);
     }

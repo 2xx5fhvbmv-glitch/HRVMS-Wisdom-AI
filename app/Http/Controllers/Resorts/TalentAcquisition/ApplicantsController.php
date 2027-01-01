@@ -231,7 +231,7 @@ class ApplicantsController extends Controller
     {
         // TA audit M12: through StorageHelper only (was raw Storage::disk / public_path() fallbacks).
         try {
-            return $path && \App\Helpers\StorageHelper::exists($path) ? \App\Helpers\StorageHelper::get($path) : null;
+            return \App\Helpers\StorageHelper::bytes($path);
         } catch (\Throwable $e) {
             \Log::warning('Applicant file read failed: ' . $e->getMessage());
             return null;
@@ -3163,10 +3163,6 @@ class ApplicantsController extends Controller
             abort(404, 'No files found!');
         }
 
-        $storageDriver = config('settings.storage_driver');
-        $diskName = $storageDriver === 'local' ? 'local' : ($storageDriver === 'wasabi' ? 'wasabi' : 's3');
-        $disk = \Illuminate\Support\Facades\Storage::disk($diskName);
-
         $candidateName = trim($applicant->first_name . ' ' . $applicant->last_name) ?: 'Candidate';
         $position = $applicant->position_title ?: 'Application';
         $zipName = Str::slug($candidateName . ' ' . $position) . '.zip';
@@ -3184,10 +3180,11 @@ class ApplicantsController extends Controller
         $usedNames = [];
         $addedCount = 0;
         foreach ($entries as $entry) {
-            if (!$disk->exists($entry['path'])) {
+            $bytes = \App\Helpers\StorageHelper::bytes($entry['path']);
+            if ($bytes === null) {
                 continue;
             }
-            $extension = pathinfo($entry['path'], PATHINFO_EXTENSION) ?: 'pdf';
+            $extension = pathinfo(preg_replace('/\.enc$/', '', $entry['path']), PATHINFO_EXTENSION) ?: 'pdf';
             $name = $entry['label'] . '.' . $extension;
             // Avoid collisions (e.g. two "Other Document" entries sharing a
             // label after slugging isn't an issue here since labels are
@@ -3198,7 +3195,7 @@ class ApplicantsController extends Controller
             } else {
                 $usedNames[$name] = 1;
             }
-            $zip->addFromString($name, $disk->get($entry['path']));
+            $zip->addFromString($name, $bytes);
             $addedCount++;
         }
         $zip->close();

@@ -100,6 +100,7 @@ class StorageHelper
     {
         \Illuminate\Support\Facades\Cache::forget('storage_url:' . md5($path));
         \Illuminate\Support\Facades\Cache::forget('storage_exists:' . md5($path));
+        \Illuminate\Support\Facades\Cache::forget('storage_view:' . md5($path));
         \Illuminate\Support\Facades\Cache::forget('storage_file:' . md5($path) . ':0');
         \Illuminate\Support\Facades\Cache::forget('storage_file:' . md5($path) . ':1');
     }
@@ -130,10 +131,48 @@ class StorageHelper
      */
     public static function temporaryUrl(string $path, int $minutes = 30)
     {
+        if (str_ends_with($path, '.enc')) {
+            $path = self::viewCopy($path);
+        }
         if (self::isCloud()) {
             return self::disk()->temporaryUrl($path, now()->addMinutes($minutes));
         }
         return self::disk()->url($path);
+    }
+
+    /** A stored file's real bytes (decrypted when its name ends in .enc); null when missing or unreadable. */
+    public static function bytes(?string $path): ?string
+    {
+        try {
+            if (!$path || !self::exists($path)) {
+                return null;
+            }
+            $data = (string) self::get($path);
+            return str_ends_with($path, '.enc') ? Common::decryptFileBytes($data) : $data;
+        } catch (\Throwable $e) {
+            \Log::warning('Stored file unreadable', ['path' => $path, 'error' => $e->getMessage()]);
+            return null;
+        }
+    }
+
+    /**
+     * Encrypted files cannot be opened from their own link: write a readable copy under temp/ (removed by the hourly
+     * filemanagement:cleanup-temp-files) and return its path. Remembered 20 min, so a list or chat does this once.
+     */
+    private static function viewCopy(string $path): string
+    {
+        $key = 'storage_view:' . md5($path);
+        if ($copy = \Illuminate\Support\Facades\Cache::get($key)) {
+            return $copy;
+        }
+        $bytes = self::bytes($path);
+        if ($bytes === null) {
+            return $path;
+        }
+        $copy = 'temp/decrypted_' . \Illuminate\Support\Str::random(20) . '_' . basename($path, '.enc');
+        self::disk()->put($copy, $bytes, ['ContentType' => Common::mimeForPath($path)]);
+        \Illuminate\Support\Facades\Cache::put($key, $copy, now()->addMinutes(20));
+        return $copy;
     }
 
     public static function url(string $path)

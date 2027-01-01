@@ -137,7 +137,7 @@
                         </div>
                         <a href="{{ $disciplinaryListUrl }}" class="dbg-kpi-go" aria-label="View disciplinary cases"><img src="{{ $arrowIcon }}" alt="" class="img-fluid"></a>
                     </div>
-                    <div class="dbg-kpi-split"><span class="dbg-muted">Disciplinary offences</span></div>
+                    <div class="dbg-kpi-split"><span class="dbg-muted">Open cases past their due date</span></div>
                 </div>
             </div>
         </div>

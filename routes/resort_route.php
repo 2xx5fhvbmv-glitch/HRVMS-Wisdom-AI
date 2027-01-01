@@ -81,6 +81,8 @@ Route::prefix('resort')->middleware(['auth:resort-admin','account.active','force
         Route::post('/wisdom-ai/chat', [\App\Http\Controllers\Resorts\WisdomChatController::class, 'chat'])->middleware('throttle:wisdom-chat')->name('resort.wisdom.chat');
         Route::get('/wisdom-ai/history', [\App\Http\Controllers\Resorts\WisdomChatController::class, 'history'])->name('resort.wisdom.history');
         Route::post('/wisdom-ai/clear', [\App\Http\Controllers\Resorts\WisdomChatController::class, 'clear'])->name('resort.wisdom.clear');
+        // Encrypted applicant photos on lists (Common::GetApplicantAWSFile builds the link; no menu page of its own).
+        Route::get('/file-photo', [\App\Http\Controllers\Resorts\FileManagment\FileDownloadController::class, 'photo'])->name('files.photo');
     });
 
     /*** Notifications ***/
@@ -1344,6 +1346,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
     // Disciplinary Module start
 
       Route::post('grievance-and-disciplinary/disciplinary/store', 'GrievanceAndDisciplinery\DisciplinaryController@StoreDisciplinary')->name('GrievanceAndDisciplinery.Disciplinary.StoreDisciplinary');
+      Route::post('grievance-and-disciplinary/disciplinary/decision', 'GrievanceAndDisciplinery\DisciplinaryController@Decision')->name('GrievanceAndDisciplinery.Disciplinary.Decision'); // N4: confirm / approve / reject
       Route::get('grievance-and-disciplinary/disciplinery/investigation/{id}', 'GrievanceAndDisciplinery\DisciplinaryController@DisciplineryInvestigation')->name('GrievanceAndDisciplinery.Disciplinary.Investigation');
       Route::get('grievance-and-disciplinary/disciplinery/open-offence', 'GrievanceAndDisciplinery\DisciplinaryController@DisciplineryOpenOffence')->name('GrievanceAndDisciplinery.DisciplineryOpenOffence');
       Route::post('grievance-and-disciplinary/disciplinery/investigation-report/store', 'GrievanceAndDisciplinery\DisciplinaryController@InvestigationReportStore')->name('GrievanceAndDisciplinery.Disciplinary.InvestigationReportStore');
@@ -1485,6 +1488,7 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
       Route::get('support/chat/messages/{support_id}', 'Support\SupportChatController@fetchMessages')->name('support.chat.fetchMessage');
 
       Route::get('/support/view/{support_id}', 'Support\SupportController@view')->name('resort.supports.view');
+      Route::get('support/{ticket}/file/{key}', 'Support\SupportController@file')->whereNumber('ticket')->name('resort.supports.file');
       Route::get('support/support-email-replyPage/{support_id}', 'Support\SupportController@replyEMail')->name('resort.email.replypage');
 
       Route::post('support/support-email-reply', 'Support\SupportController@sendReply')->name('resort.support-email.reply');
@@ -1536,6 +1540,8 @@ Route::post('grievance-and-disciplinary/grievance-committee-store', 'GrievanceAn
 
       Route::get('file-manage/file-version-dashboard-list', 'FileManagment\DashboardController@FileVersionDashboardList')->name('FileManage.FileVersionDashboardList');
       Route::get('file-manage/file-version-list', 'FileManagment\FileManageController@FileVersionList')->name('FileManage.FileVersionList');
+      Route::get('file-manage/file-version/{id}/open', 'FileManagment\FileManageController@OpenFileVersion')->name('FileManage.FileVersionOpen');
+      Route::post('file-manage/file-version/{id}/restore', 'FileManagment\FileManageController@RestoreFileVersion')->name('FileManage.FileVersionRestore');
 
 
 

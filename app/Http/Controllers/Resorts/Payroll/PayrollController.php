@@ -68,6 +68,7 @@ class PayrollController extends Controller
         // fetchTotalPayrollAmount lets the GM read the totals of a run sent
         // for approval — none of those can be gated by the blanket HR/Finance rule.
         $this->middleware('payroll.access')->except(['index', 'approvePayroll', 'getApprovalStatus', 'fetchTotalPayrollAmount', 'ramadanSummary']);
+        $this->middleware(\App\Http\Middleware\PayrollRunRate::class);
 
         $this->resort = Auth::guard('resort-admin')->user();
         if(!$this->resort) return;
@@ -456,6 +457,11 @@ class PayrollController extends Controller
      * @return array{ok: bool, message?: string, rows?: array<int, array>}
      */
     private function computePayroll(Payroll $payroll): array
+    {
+        return ResortSiteSettings::withRun($payroll, fn () => $this->computeAtRunRate($payroll));
+    }
+
+    private function computeAtRunRate(Payroll $payroll): array
     {
         $settings = ResortSiteSettings::where('resort_id', $payroll->resort_id)->first();
         $currency = ($settings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'Dollar';
@@ -1015,6 +1021,8 @@ class PayrollController extends Controller
                     return 'This payroll is locked/awaiting approval/approved and can no longer be changed.';
                 }
 
+                // The run keeps the rate and currency of the day its draft was (last) started.
+                $settings = ResortSiteSettings::where('resort_id', $resortId)->first();
                 // ✅ Proceed to save or update draft
                 return Payroll::updateOrCreate(
                     [
@@ -1024,7 +1032,9 @@ class PayrollController extends Controller
                         'end_date' => $request->end_date
                     ],
                     [
-                        'status' => 'draft'
+                        'status' => 'draft',
+                        'fx_rate' => (float) ($settings->DollertoMVR ?? 0) ?: 15.42,
+                        'fx_currency' => ($settings->currency ?? 'Dollar') === 'MVR' ? 'MVR' : 'Dollar',
                     ]
                 );
             });
@@ -1600,6 +1610,11 @@ class PayrollController extends Controller
      * so the two can't drift.
      */
     private function finalizeAndLockPayroll(Payroll $payroll, string $draftDate): void
+    {
+        ResortSiteSettings::withRun($payroll, fn () => $this->lockAtRunRate($payroll, $draftDate));
+    }
+
+    private function lockAtRunRate(Payroll $payroll, string $draftDate): void
     {
         $payrollId = $payroll->id;
 

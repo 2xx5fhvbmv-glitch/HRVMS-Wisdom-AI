@@ -156,6 +156,7 @@
                                         <img src="{{ URL::asset('resorts_assets/images/upload.svg')}}" alt="icon">
                                         <h5>Upload Scanned Documents</h5>
                                         <p>Browse or Drag the file here</p>
+                                        <p>Images or PDF, up to 20 MB each</p>
                                         <input type="file" name="attachments[]" id="attachments" multiple hidden>
                                     </div>
                                     <div class="file-list mt-2 ps-3" id="fileList"></div>

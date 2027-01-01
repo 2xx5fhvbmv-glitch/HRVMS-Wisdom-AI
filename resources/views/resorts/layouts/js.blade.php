@@ -477,29 +477,15 @@
             : `<div class="profile-initials direct-chat-img">${senderInitials}</div>`;
 
         // **Attachments HTML**
-        // Server returns each attachment as { Filename, Child_id }. Render them
-        // as `.download-link` elements so the existing click handler in
-        // chat.blade.php (which fetches a presigned URL by Child_id) picks them up.
+        // Support chat: the server returns { name, key }; the page sets window.supportFileUrl.
         let attachmentsHtml = "";
         if (data.attachments && data.attachments.length > 0) {
             attachmentsHtml = `<div class="attachments">`;
             data.attachments.forEach(file => {
-                if (!file) return;
-                if (typeof file === "string") {
-                    if (!/^https:\/\//i.test(file)) return;
-                    attachmentsHtml += `
-                        <a href="${escHtml(file)}" target="_blank" class="attachment-link">
-                            <i class="fa fa-file"></i> ${escHtml(file.split('/').pop())}
-                        </a>`;
-                    return;
-                }
-                const filename = file.Filename || file.filename || 'file';
-                const childId = file.Child_id || file.child_id;
-                if (!childId) return;
-                const encodedId = btoa(String(childId));
+                if (!file || !file.key || !window.supportFileUrl) return;
                 attachmentsHtml += `
-                    <a href="javascript:void(0)" class="download-link" data-id="${escHtml(encodedId)}">
-                        <i class="fa fa-file"></i> ${escHtml(filename)}
+                    <a href="${escHtml(window.supportFileUrl.replace('__key__', file.key))}" target="_blank" rel="noopener" class="attachment-link">
+                        <i class="fa fa-file"></i> ${escHtml(file.name)}
                     </a>`;
             });
             attachmentsHtml += `</div>`;

@@ -15,6 +15,7 @@ use App\Models\SupportChatMessage;
 use App\Models\SupportMessages;
 use App\Models\Resort;
 use App\Helpers\Common;
+use App\Services\Support\TicketFiles;
 use File;
 use DB;
 
@@ -302,7 +303,7 @@ class SupportController extends Controller
                 'id'           => $r->id,
                 'sender'       => $r->sender,
                 'message'      => $r->message,
-                'attachments'  => $r->attachments ? json_decode($r->attachments, true) : [],
+                'attachments'  => TicketFiles::forView($r->attachments),
                 'created_at'   => $when ? $when->toIso8601String() : null,
                 'time_label'   => $when ? ($when->isToday() ? $when->format('h:i A') : $when->format('d M Y, h:i A')) : '',
             ];
@@ -385,14 +386,21 @@ class SupportController extends Controller
         return view('admin.support.view', compact('support','supportEmails'));
     }
 
+    /** Support rule 8: one file of a ticket, for a super admin or the assigned support person (scopeVisibleToAdmin). */
+    public function file($ticketId, $key)
+    {
+        return TicketFiles::download(Support::visibleToAdmin(Auth::guard('admin')->user())->findOrFail($ticketId), $key);
+    }
+
     public function replyStore(Request $request)
     {
         $request->validate([
             'ticket_id' => 'required|exists:support,id',
             'body' => 'required|string',
             'subject' => 'nullable|string|max:255',
-            'attachment.*' => 'nullable|file|mimes:jpg,jpeg,png,heic,heif,pdf,doc,docx|max:32768', // Allow multiple files
-        ]);
+            'attachment' => 'nullable|array',
+            'attachment.*' => TicketFiles::rules('jpg,jpeg,png,heic,heif,pdf,doc,docx'),
+        ], TicketFiles::MESSAGES);
 
         $ticket = Support::with(['createdBy.GetEmployee','assignedAdmin','support_category'])->visibleToAdmin(Auth::guard('admin')->user())->findOrFail($request->ticket_id);
         // dd($ticket);
@@ -406,34 +414,13 @@ class SupportController extends Controller
         {
             return response()->json(['success' => false, 'message' => 'Employee not found.'], 404);
         }
-        $uploadedFiles = [];
-
-        if ($request->hasFile('attachment')) {
-            foreach ($request->file('attachment') as $file) {
-                $status =   Common::AWSEmployeeFileUpload($ticket->resort_id, $file, $employee->Emp_id, null, true);
-
-                if ($status['status'] == false) 
-                {
-                    break;
-                }
-                else
-                {
-                    if($status['status'] == true && isset($status['Chil_file_id']) && !empty($status['Chil_file_id']))
-                    {
-
-                        $filename = $file->getClientOriginalName();
-                        $uploadedFiles[] = ['Filename' => $filename, 'Child_id' => $status['Chil_file_id']];
-                    }
-                }
-            }
-        }
-        
         // M1 / rule 7: keep safe formatting (bold, lists, line breaks, links), strip the rest — stored once,
         // shown formatted in the ticket and the email (no second escape).
         $body = Support::sanitizeReplyHtml($request->body);
         if (trim(strip_tags($body)) === '') {
             return response()->json(['success' => false, 'message' => 'Please write a reply.'], 422);
         }
+        $uploadedFiles = TicketFiles::store($ticket, $request->file('attachment'), 'attachment');
         $message = SupportMessages::create([
             'ticket_id' => $ticket->id,
             'message' => $body,
@@ -465,7 +452,7 @@ class SupportController extends Controller
             'success' => true,
             'email_sent' => $emailSent,
             'message' => $emailSent ? 'Reply sent successfully!' : 'Reply saved, but the email could not be sent. The employee will still see it in the ticket.',
-            'data' => $message
+            'data' => $message->makeHidden('attachments')
         ]);
     }
 }

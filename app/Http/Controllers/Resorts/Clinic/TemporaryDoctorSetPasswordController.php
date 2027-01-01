@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Resorts\Clinic;
 
 use App\Http\Controllers\Controller;
 use App\Models\Settings;
+use App\Models\TemporaryClinicDoctor;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
@@ -22,11 +23,15 @@ class TemporaryDoctorSetPasswordController extends Controller
         return Password::broker('temp-clinic-doctor');
     }
 
-    // Only an Active, unexpired doctor holding a live token may use the link.
+    // Only an Active, unexpired doctor holding a live token may use the link. The email may belong to accounts at
+    // several organizations (Clinic L3): the token says which account.
     private function validDoctor(?string $email, ?string $token)
     {
-        $doctor = $email ? $this->broker()->getUser(['email' => $email]) : null;
-        return $doctor && $token && $doctor->isActive() && $this->broker()->tokenExists($doctor, $token) ? $doctor : null;
+        if (!$email || !$token) {
+            return null;
+        }
+        return TemporaryClinicDoctor::where('email', $email)->get()
+            ->first(fn ($doctor) => $doctor->isActive() && $this->broker()->tokenExists($doctor, $token));
     }
 
     public function show($token, Request $request)
@@ -50,14 +55,15 @@ class TemporaryDoctorSetPasswordController extends Controller
         ]);
 
         $invalid = response()->json(['success' => false, 'msg' => 'This link is invalid or has expired. Please ask HR to send a new one.']);
-        if (!$this->validDoctor($request->email, $request->token)) {
+        $doctor = $this->validDoctor($request->email, $request->token);
+        if (!$doctor) {
             return $invalid;
         }
 
         // reset() re-checks the token and deletes it on success, so the link
         // can't be used twice.
         $status = $this->broker()->reset(
-            $request->only('email', 'password', 'password_confirmation', 'token'),
+            ['id' => $doctor->id] + $request->only('email', 'password', 'password_confirmation', 'token'),
             function ($doctor, $password) {
                 $doctor->password = Hash::make($password);
                 // A fresh password clears any login lockout from earlier wrong guesses.

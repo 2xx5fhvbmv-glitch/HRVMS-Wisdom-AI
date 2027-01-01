@@ -1,11 +1,11 @@
 <?php
 namespace App\Mail;
 
-use App\Helpers\StorageHelper;
+use App\Helpers\Common;
+use App\Services\Support\TicketFiles;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Storage;
 
 use App\Models\Support;
 use App\Models\SupportMessages;
@@ -96,27 +96,21 @@ class SupportReplyEmail extends Mailable
                     ->view($emailPage)
                     ->with($data);
 
-        // 🔹 Attach files if available
-        if(!empty($this->ticket->attachments)){
-            foreach(json_decode($this->ticket->attachments, true) as $attachment){
-                if(isset($attachment['Filename']) && isset($attachment['Child_id'])){
-                   // Assuming 'Filename' contains the S3 key
-                    $s3Key = $attachment['Filename'];
-
-                    // Get file content from configured cloud disk
-                    if (StorageHelper::exists($s3Key)) {
-                        $tempFile = tempnam(sys_get_temp_dir(), 'mail_attachment_');
-                        file_put_contents($tempFile, StorageHelper::get($s3Key));
-
-                        $mail->attach($tempFile, [
-                            'as' => basename($s3Key),
-                            'mime' => StorageHelper::mimeType($s3Key),
-                        ]);
-                    } else {
-                        \Log::warning("Attachment not found in storage: $s3Key");
-                    }
-                }
+        // H6: the files of the message being sent. Mail servers refuse large mails, so past 20 MB in all the rest stay on the ticket.
+        $total = 0;
+        $leftOut = false;
+        foreach (TicketFiles::entries(optional($support_message)->attachments) as $file) {
+            $bytes = TicketFiles::read($file, (int) $this->ticket->resort_id);
+            if ($bytes === null || $total + strlen($bytes) > Common::UPLOAD_MAX_KB * 1024) {
+                $leftOut = true;
+                continue;
             }
+            $total += strlen($bytes);
+            $mail->attachData($bytes, $file['name']);
+        }
+        if ($leftOut) {
+            $data['mainbody'] .= '<p>Some files are not attached to this email. Please open the ticket to see them.</p>';
+            $mail->with($data);
         }
 
         return $mail;

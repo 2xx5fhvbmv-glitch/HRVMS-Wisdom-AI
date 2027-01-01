@@ -237,6 +237,7 @@
                         <div class="card-title">
                             <h3>Resolution Timelines</h3>
                         </div>
+                        <p class="text-muted small">Used for grievances and disciplinary cases. On the due date HR gets one reminder. Not set: High 7, Medium 14, Low 28 days.</p>
                         <form id="ResolutionTimelinesForm" data-parsley-validate>
                             @csrf
                              <div class="row align-items-end gx-md-4 g-3 mb-md-4 mb-3">
@@ -249,19 +250,19 @@
                                     data-parsley-error-message="Please select a grievance category"
                                      name ="Grivance_high_priority"    aria-label="High priority resolution time">
                                         <option ></option>
-                                        @for($i=1; $i< 11 ; $i++)
-                                            <option value="{{ $i }}" {{$highPriorityVal == $i ? 'selected':''}}> {{ $i }} business days</option>
+                                        @for($i=1; $i< 31 ; $i++)
+                                            <option value="{{ $i }}" {{$highPriorityVal == $i ? 'selected':''}}> {{ $i }} days</option>
                                         @endfor
                                     </select>
                                     <div class="dd" data-target="#high_priority">
                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="dd-lbl">{{ $highPriorityVal ? $highPriorityVal.' business days' : 'Select duration' }}</span>
+                                            <span class="dd-lbl">{{ $highPriorityVal ? $highPriorityVal.' days' : 'Select duration' }}</span>
                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                         </button>
                                         <div class="dd-panel" role="listbox" aria-label="High priority resolution time">
                                             <div class="dd-scroll">
-                                                @for($i=1; $i< 11 ; $i++)
-                                                    <div class="dd-item{{ $highPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} business days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                @for($i=1; $i< 31 ; $i++)
+                                                    <div class="dd-item{{ $highPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @endfor
                                             </div>
                                         </div>
@@ -276,19 +277,19 @@
                                     data-parsley-error-message="Please select a grievance category"
                                     class="form-select dd-native-select" id="medium_priority"    name ="Grivance_medium_priority" aria-label="Medium priority resolution time">
                                         <option ></option>
-                                        @for($i=1; $i< 11 ; $i++)
-                                            <option value="{{ $i }}" {{$mediumPriorityVal == $i ? 'selected':''}}>{{ $i }} business days</option>
+                                        @for($i=1; $i< 31 ; $i++)
+                                            <option value="{{ $i }}" {{$mediumPriorityVal == $i ? 'selected':''}}>{{ $i }} days</option>
                                         @endfor
                                     </select>
                                     <div class="dd" data-target="#medium_priority">
                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="dd-lbl">{{ $mediumPriorityVal ? $mediumPriorityVal.' business days' : 'Select duration' }}</span>
+                                            <span class="dd-lbl">{{ $mediumPriorityVal ? $mediumPriorityVal.' days' : 'Select duration' }}</span>
                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                         </button>
                                         <div class="dd-panel" role="listbox" aria-label="Medium priority resolution time">
                                             <div class="dd-scroll">
-                                                @for($i=1; $i< 11 ; $i++)
-                                                    <div class="dd-item{{ $mediumPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} business days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                @for($i=1; $i< 31 ; $i++)
+                                                    <div class="dd-item{{ $mediumPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @endfor
                                             </div>
                                         </div>
@@ -303,19 +304,19 @@
                                     data-parsley-error-message="Please select a grievance category"
                                     class="form-select dd-native-select" id="low_priority"  name ="Grivance_low_priority"  aria-label="Low priority resolution time">
                                         <option ></option>
-                                        @for($i=1; $i< 11 ; $i++)
-                                            <option value="{{ $i }}" {{ $lowPriorityVal == $i ? 'selected':''}}>{{ $i }} business days</option>
+                                        @for($i=1; $i< 31 ; $i++)
+                                            <option value="{{ $i }}" {{ $lowPriorityVal == $i ? 'selected':''}}>{{ $i }} days</option>
                                         @endfor
                                     </select>
                                     <div class="dd" data-target="#low_priority">
                                         <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                            <span class="dd-lbl">{{ $lowPriorityVal ? $lowPriorityVal.' business days' : 'Select duration' }}</span>
+                                            <span class="dd-lbl">{{ $lowPriorityVal ? $lowPriorityVal.' days' : 'Select duration' }}</span>
                                             <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                         </button>
                                         <div class="dd-panel" role="listbox" aria-label="Low priority resolution time">
                                             <div class="dd-scroll">
-                                                @for($i=1; $i< 11 ; $i++)
-                                                    <div class="dd-item{{ $lowPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} business days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                @for($i=1; $i< 31 ; $i++)
+                                                    <div class="dd-item{{ $lowPriorityVal == $i ? ' active' : '' }}" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                 @endfor
                                             </div>
                                         </div>
@@ -377,27 +378,27 @@
 
                                         </div>
                                         <div class="col-sm-6">
-                                            <label for="resolved_duration" class="form-label">RESOLVED DURATION <span class="red-mark">*</span></label>
+                                            <label for="resolved_duration" class="form-label">TELL THE GM AFTER (DAYS PAST THE DUE DATE) <span class="red-mark">*</span></label>
                                             <select class="form-select dd-native-select" id="resolved_duration"
                                                 name="resolved_duration[]"
                                                 aria-label="Resolved duration"
                                                 required data-parsley-errors-container="#resolved_duration_error_1"
                                                 data-parsley-error-message="Please select a resolved duration">
-                                                <option selected disabled>2 Business days</option>
+                                                <option selected disabled>2 days</option>
                                                 @for($i=1; $i< 11 ; $i++)
-                                                    <option value="{{ $i }}" >{{ $i }} business days</option>
+                                                    <option value="{{ $i }}" >{{ $i }} days</option>
                                                 @endfor
 
                                             </select>
                                             <div class="dd" data-target="#resolved_duration">
                                                 <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                    <span class="dd-lbl">2 Business days</span>
+                                                    <span class="dd-lbl">2 days</span>
                                                     <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                 </button>
                                                 <div class="dd-panel" role="listbox" aria-label="Resolved duration">
                                                     <div class="dd-scroll">
                                                         @for($i=1; $i< 11 ; $i++)
-                                                            <div class="dd-item" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} business days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
+                                                            <div class="dd-item" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} days</span><svg class="dd-tick" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg></div>
                                                         @endfor
                                                     </div>
                                                 </div>
@@ -968,6 +969,25 @@
 
                     <div class="body">
                         <div class="card-title">
+                            <h3>Approval Role</h3>
+                        </div>
+                        <form id="ApprovalRole">
+                            @csrf
+                            <div class="mb-md-4 mb-3">
+                                @php $approver = $ApprovalRoles->Approval_role_id ?? null; $approverRoles = config('settings.DisciplinaryApprovalRole'); @endphp
+                                <label for="Approval_role_id" class="form-label">WHO APPROVES DISCIPLINARY ACTIONS <span class="red-mark">*</span></label>
+                                <select class="form-select select2t-none" id="Approval_role_id" name="Approval_role_id">
+                                    @foreach($approverRoles as $k => $r)
+                                        <option value="{{ $k }}" @selected((isset($approverRoles[$approver]) ? $approver : 8) == $k)>{{ $r }}</option>
+                                    @endforeach
+                                </select>
+                                <p class="text-muted small mt-2 mb-0">Every disciplinary action, even a verbal warning, waits for this person after HR confirms it. The employee is told only after the approval. A case against the HR head always goes to the GM, and one against the GM to the master admin.</p>
+                            </div>
+                            <div class="card-footer text-end"><button type="submit" class="btn eb-btn-primary btn-sm">Submit</button></div>
+                        </form>
+                    </div>
+                    <div class="body">
+                        <div class="card-title">
                             <div class="row align-items-center">
                                 <div class="col-auto">
                                     <h3>Disciplinary Committees and Assigned Members</h3>
@@ -1062,38 +1082,6 @@
                 <div class="modal-footer">
                     <button type="button" class="btn eb-btn-neutral" data-bs-dismiss="modal">Close</button>
                     <a href="#" class="btn eb-btn-primary save-Template LatterTempleteSave">Save changes</a>
-                </div>
-            </form>
-        </div>
-    </div>
-</div>
-<div class="modal fade" id="InvestingHearing-modal" tabindex="-1" aria-labelledby="exampleModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-xl">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="staticBackdropLabel">Hearing and Investigation Template</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <form id="HearingTempleteSaveForm">
-                <div class="modal-body">
-                    <div class="row mt-2">
-                        <div class="col-12">
-                            <div class="col-sm-6">
-                                <label for="set_rule" class="form-label"> Template Name <span class="red-mark">*</span></label>
-                                <input type="text" class="form-control" id="Hearing_Temp_name" placeholder="Hearing Template Name" name="Latter_Temp_name">
-                            </div>
-                        </div>
-                        <div class="col-12 mt-3">
-                            <label for="set_rule" class="form-label">Template Format <span class="red-mark">*</span></label>
-                            <div id="Hearing_Templete-builder"></div>
-                        </div>
-                        <input type="hidden" name="templeteFlag" id='templeteFlag'>
-                        <input type="hidden" name="InvestingationTemplete" id='InvestingationTemplete' value='{{ isset($InvestingHearingTempleteModel) ? $InvestingHearingTempleteModel->id :'' }}'>
-                    </div>
-                </div>
-                <div class="modal-footer">
-                    <button type="button" class="btn eb-btn-neutral" data-bs-dismiss="modal">Close</button>
-                    <a href="#" class="btn eb-btn-primary save-Template InvestingHearingTempleteSave">Save changes</a>
                 </div>
             </form>
         </div>
@@ -1505,15 +1493,6 @@
                     }
                 });
             });
-            $(document).on('click','.HearingIvestigation',function (e) 
-            {
-                $("#InvestingHearing-modal").modal('show');
-                    if (templateData.Hearing_Temp_Structure) {
-                        Hearing_Templete.actions.setData(templateData.Hearing_Temp_Structure); // Use the correct data field
-                        $("#Hearing_Temp_name").val(templateData.Hearing_Temp_name);
-                    }
-                });
-            
             $("#KeyPersonnel").select2({
                 placeholder: "Select Key Personnel",
                 allowClear: true,
@@ -2017,11 +1996,6 @@
                                 {
                                     positionClass: 'toast-bottom-right'
                                 });
-                                form.reset();
-                                // Clear select2 widgets + validation styling so the
-                                // form visibly returns to its empty state after submit.
-                                $(form).find('select.select2t-none, select.select2-multi, select[multiple]').val(null).trigger('change');
-                                $(form).find('.is-invalid, .is-valid').removeClass('is-invalid is-valid');
                                 // Reload so dependent dropdowns/lists across the
                                 // page (e.g. Offenses category list after creating
                                 // a new Disciplinary Category) reflect the new
@@ -2161,105 +2135,7 @@
                     });
                 }
             });
-            $('#ApprovalRole').validate({
-                rules: {
-                    Approval_role_id:
-                    {
-                        required: true,
-                    }
-                },
-                messages: {
-                    Approval_role_id:
-                    {
-                        required: "Please Select Approval Role.",
-                    }
-                },
-                submitHandler: function(form) {
-                    var formData = new FormData(form);
-                    $.ajax({
-                        url: "{{ route('GrievanceAndDisciplinery.config.DiscriplineryApprovalRole') }}", // Your route for file upload
-                        type: "POST",
-                        data: formData,
-                        processData: false,
-                        contentType: false,
-                        success: function(response) {
-                            if (response.success) {
-                                toastr.success(response.message, "Success",
-                                {
-                                    positionClass: 'toast-bottom-right'
-                                });
-                                form.reset();
-                                // Clear select2 widgets + validation styling so the
-                                // form visibly returns to its empty state after submit.
-                                $(form).find('select.select2t-none, select.select2-multi, select[multiple]').val(null).trigger('change');
-                                $(form).find('.is-invalid, .is-valid').removeClass('is-invalid is-valid');
-                                // Reload so dependent dropdowns/lists across the
-                                // page (e.g. Offenses category list after creating
-                                // a new Disciplinary Category) reflect the new
-                                // data. 900ms gives the success toast time to show.
-                                setTimeout(function () { window.location.reload(); }, 900);
-                            }
-                            else
-                            {
-                                toastr.error(response.message, "Error",
-                                {
-                                    positionClass: 'toast-bottom-right'
-                                });
-                            }
-                        },
-                        error: function(response) {
-                            var errors = response.responseJSON;
-                            var errs = '';
-                            $.each(errors.errors, function(key, error) {
-                                errs += error + '<br>';
-                            });
-                            toastr.error(errs, {
-                                positionClass: 'toast-bottom-right'
-                            });
-                        }
-                    });
-                }
-            });
-            $('.InvestingHearingTempleteSave').click(function (e) {
-                    var Hearing_Temp_name = $('#Hearing_Temp_name').val();
-                    if($.trim(Hearing_Temp_name) === "") 
-                    {
-                        toastr.error('Please enter Template Name.', "Error", {
-                            positionClass: 'toast-bottom-right'
-                        });
-                        return false;
-                    }
-                    var HearingIdtemplete = $("#InvestingationTemplete").val() || 0;
-                        $.ajax({
-                            url: "{{ route('GrievanceAndDisciplinery.config.InvestingHearingTempleteStore') }}",
-                            type: "POST",
-                            data: {
-                                _token: "{{ csrf_token() }}",
-                                Hearing_Temp_name: Hearing_Temp_name,
-                                Hearing_Temp_Structure: Hearing_Templete.actions.getData('json'),
-                                HearingIdtemplete: HearingIdtemplete
-                            },
-                            success: function (response) {
-                                toastr.success(response.message, "Success", {
-                                    positionClass: 'toast-bottom-right'
-                                });
-                                $("#InvestingHearing-modal").modal('hide');
-                            },
-                            error: function(response)
-                            {
-                                var errors = response.responseJSON;
-                                var errs = '';
-                                $.each(errors.errors, function(key, error)
-                                {
-                                    errs += error + '<br>';
-                                });
-                                toastr.error(errs, {
-                                    positionClass: 'toast-bottom-right'
-                                });
-                            }
-                        });
-                });
-            $('#DisciplinaryCommittees').on('submit', function(e) {
+$('#DisciplinaryCommittees').on('submit', function(e) {
                 e.preventDefault();
 
                 let form = $(this);
@@ -3705,27 +3581,27 @@
 
                                     </div>
                                       <div class="col-sm-4  Grivance_Escaltion_r_${count}">
-                                            <label for="resolved_duration" class="form-label">RESOLVED DURATION <span class="red-mark">*</span></label>
+                                            <label for="resolved_duration" class="form-label">TELL THE GM AFTER (DAYS PAST THE DUE DATE) <span class="red-mark">*</span></label>
                                             <select class="form-select dd-native-select" id="resolved_duration_${count}"
                                                 name="resolved_duration[]"
                                                 aria-label="Resolved duration"
                                                 required data-parsley-errors-container="#resolved_duration_error_${count}"
                                                 data-parsley-error-message="Please select a resolved duration">
-                                                <option selected disabled>2 Business days</option>
+                                                <option selected disabled>2 days</option>
                                                 @for($i=1; $i< 11 ; $i++)
-                                                    <option value="{{ $i }}" >{{ $i }} business days</option>
+                                                    <option value="{{ $i }}" >{{ $i }} days</option>
                                                 @endfor
 
                                             </select>
                                             <div class="dd" data-target="#resolved_duration_${count}">
                                                 <button type="button" class="dd-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                                    <span class="dd-lbl">2 Business days</span>
+                                                    <span class="dd-lbl">2 days</span>
                                                     <svg class="dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
                                                 </button>
                                                 <div class="dd-panel" role="listbox" aria-label="Resolved duration">
                                                     <div class="dd-scroll">
                                                         @for($i=1; $i< 11 ; $i++)
-                                                            <div class="dd-item" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} business days</span>${tickSvg}</div>
+                                                            <div class="dd-item" role="option" data-value="{{ $i }}"><span class="dd-nm">{{ $i }} days</span>${tickSvg}</div>
                                                         @endfor
                                                     </div>
                                                 </div>

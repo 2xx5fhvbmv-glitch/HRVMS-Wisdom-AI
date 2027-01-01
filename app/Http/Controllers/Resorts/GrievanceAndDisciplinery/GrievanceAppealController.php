@@ -111,16 +111,22 @@ class GrievanceAppealController extends Controller
             return response()->json(['success' => false, 'message' => 'Only the employee who raised this grievance, or HR, can appeal it.'], 403);
         }
 
+        // M9: an appeal is against a decision, so the grievance must have one.
+        if (!in_array($grievance->status, ['resolved', 'rejected'], true)) {
+            return response()->json(['success' => false, 'message' => 'This grievance is not decided yet. It can be appealed after the decision.'], 422);
+        }
         // Idempotency: a single grievance has at most one *active* appeal at
-        // a time. If one exists in a non-terminal state, bounce.
+        // a time, and a rejected appeal is final (M9). If one exists, bounce.
         $existing = GrievanceAppeal::where('grievance_id', $grievance->id)
             ->where('resort_id', $resortId)
-            ->whereIn('status', ['Pending', 'In_Hearing'])
+            ->whereIn('status', ['Pending', 'In_Hearing', 'Rejected'])
             ->first();
         if ($existing) {
             return response()->json([
                 'success'   => false,
-                'message'   => 'An active appeal (' . $existing->appeal_no . ') already exists for this grievance.',
+                'message'   => $existing->status === 'Rejected'
+                    ? 'An appeal (' . $existing->appeal_no . ') on this grievance was already rejected. It cannot be appealed again.'
+                    : 'An active appeal (' . $existing->appeal_no . ') already exists for this grievance.',
                 'appeal_id' => base64_encode($existing->id),
             ], 422);
         }
@@ -230,6 +236,9 @@ class GrievanceAppealController extends Controller
             'outcome_notes' => 'nullable|string|max:5000',
         ]);
         $appeal = $this->loadAppealForWrite($id);
+        if (in_array($appeal->status, ['Resolved', 'Rejected', 'Withdrawn'], true)) {
+            return response()->json(['success' => false, 'message' => 'Appeal is already closed.'], 422);
+        }
         $hearing = GrievanceAppealHearing::where('id', $request->hearing_id)
             ->where('appeal_id', $appeal->id)
             ->firstOrFail();
@@ -257,7 +266,7 @@ class GrievanceAppealController extends Controller
     {
         $request->validate([
             'decision'       => 'required|in:Upheld,Overturned,Modified',
-            'final_status'   => 'required|in:Resolved,Rejected',
+            'final_status'   => 'nullable|in:Resolved,Rejected',
             'decision_notes' => 'nullable|string|max:5000',
         ]);
         $appeal = $this->loadAppealForWrite($id);
@@ -265,13 +274,29 @@ class GrievanceAppealController extends Controller
             return response()->json(['success' => false, 'message' => 'Appeal is already closed.'], 422);
         }
 
-        $appeal->update([
-            'status'         => $request->final_status,
-            'decision'       => $request->decision,
-            'decision_at'    => now(),
-            'decided_by'     => optional(Auth::guard('resort-admin')->user())->id,
-            'decision_notes' => $request->decision_notes,
-        ]);
+        // M9: the outcome decides the final status. Upheld = the first decision stands, so the appeal is rejected;
+        // Overturned / Modified = the appeal succeeds.
+        $finalStatus = $request->decision === 'Upheld' ? 'Rejected' : 'Resolved';
+        if ($request->filled('final_status') && $request->final_status !== $finalStatus) {
+            return response()->json(['success' => false, 'message' => 'The final status does not match the decision. "' . $request->decision . '" closes the appeal as ' . $finalStatus . '.'], 422);
+        }
+
+        DB::transaction(function () use ($appeal, $request, $finalStatus) {
+            $appeal->update([
+                'status'         => $finalStatus,
+                'decision'       => $request->decision,
+                'decision_at'    => now(),
+                'decided_by'     => optional(Auth::guard('resort-admin')->user())->id,
+                'decision_notes' => $request->decision_notes,
+            ]);
+            // The grievance shows the outcome; it stays closed (reopening is a separate feature). A rejected grievance
+            // whose rejection was overturned or changed counts as resolved.
+            $grievance = ['outcome_type' => 'Appeal ' . $request->decision];
+            if ($finalStatus === 'Resolved') {
+                $grievance['status'] = 'resolved';
+            }
+            GrivanceSubmissionModel::where('id', $appeal->grievance_id)->where('resort_id', $appeal->resort_id)->toBase()->update($grievance); // toBase: updated_at stays the day it was closed
+        });
 
         // Notify the submitter + HR/GM.
         if ($appeal->submitted_by) {
@@ -370,12 +395,12 @@ class GrievanceAppealController extends Controller
 
     private function notifyHrAndGm(GrievanceAppeal $appeal, $title, $message): void
     {
-        // Fan out to HR (rank 3) and GM (rank 8) employees in this resort.
-        $recipients = Employee::where('resort_id', $appeal->resort_id)
-            ->whereIn('rank', [3, 8])
+        // HR staff and the HR head (M9: the head was missed), and the GM.
+        $recipients = array_merge(Common::getResortHrEmployeeIds($appeal->resort_id), Employee::where('resort_id', $appeal->resort_id)
+            ->where('rank', 8)
             ->where('status', 'Active')
             ->pluck('id')
-            ->toArray();
+            ->toArray());
         foreach (array_unique($recipients) as $rid) {
             $this->fireBellNotification($rid, $title, $message, $appeal->id);
         }
