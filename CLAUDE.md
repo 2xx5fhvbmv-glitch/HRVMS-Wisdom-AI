@@ -92,3 +92,18 @@ guard only catches *that one* failure mode. Ask these six before shipping any ne
 - **Large form posts**: PHP drops fields past `max_input_vars` (1,000) without an error. Post per-employee lists as one JSON string (see `saveDeductionsToPayroll`).
 - **Staff shop**: consent requests expire after 7 days (`shop:expire-consents`), one re-send as a NEW `payments` row (`resent_from`), so sums over purchases must leave out `Expired`. Cash waits in `cash_pending` until the employee confirms (`settings.shop_cash_confirmation`, off until the app has the screen); only `cash_paid` counts. Products and shopkeepers with purchases are switched off (`is_active`), never deleted.
 - **Sending a payroll for approval**: Finance HOD/EXCOM (supervisors have no web login).
+
+## QA Audit Rules
+
+These rules apply only when the task is a QA audit.
+
+1. **NEVER modify any backend source code, config files, or database schemas.** Only create or edit `.md` files inside a `qa-reports/` directory.
+2. When asked to audit a feature, API endpoint, or bug, trace the exact code path across routes, controllers, services, and database queries.
+3. Output every finding into a clean `.md` file using this format:
+   - **Title & Severity** (Critical / High / Medium / Low)
+   - **Affected Files & Line Numbers** (exact paths and line numbers)
+   - **Summary of the Issue** (what is failing or missing)
+   - **Steps to Reproduce / Trigger Condition** (exact API payload, query params, or state)
+   - **Expected vs. Actual Behavior**
+   - **Root Cause Analysis** (reference the exact logic/query causing the issue)
+   - **Suggested Fix** (high-level recommendation without editing source files)
